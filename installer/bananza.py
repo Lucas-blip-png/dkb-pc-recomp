@@ -150,13 +150,16 @@ def inventory(root, reporter):
     return result
 
 
-def check_romfs_count(layout, game, count, path, reporter):
+def check_romfs_count(layout, game, count, path, reporter, packages=()):
     """A RomFS folder with fewer files than the version has is an incomplete extraction (#632: the game then fails to
-    load a resource and crashes); more files are mods or leftovers and only warn. The expected count is the base
-    RomFS with the update applied and without add-ons, which every caller leaves out of `count`. A version file
-    without the count skips the check."""
+    load a resource and crashes); more files are mods or leftovers and only warn. `packages` are the kinds of the RomFS
+    packages the caller merged (tools/extract_nup.py install_plan: 0 base, 1 update), and they choose the expected
+    count, which never includes add-ons. The update laid over the base (`romfs_file_count`) is not the update laid on
+    nothing: 41 files exist in 1.0.0 only and 3.2.0 removes them, so a container that carries the update alone holds
+    `romfs_file_count_update_only` (#634). A version file without the count for those packages skips the check."""
     data = json.loads((layout.tools / 'data' / f'expected-{game}.json').read_text(encoding='utf-8'))
-    expected = data.get('romfs_file_count')
+    update_only = tuple(packages) == (1,)
+    expected = data.get('romfs_file_count_update_only' if update_only else 'romfs_file_count')
     if expected is None or count == expected:
         return
     params = dict(path=str(path), count=count, expected=expected, version=data.get('display_version', game))
@@ -266,9 +269,10 @@ def translator_identity(layout):
 
 def nup_source(layout, paths, select):
     """What a .nup install takes from the container, from its table of contents alone: the target (by the recorded
-    SHA-256 of main), the ExeFS hashes checked against the target's, the RomFS file list in inventory() order, and
-    a digest of the packed file lists for the selected add-ons. Nothing is decompressed or written. `paths` is one
-    file, or the base, update and add-on content files that make the container (tools/extract_nup.py Combined)."""
+    SHA-256 of main), the ExeFS hashes checked against the target's, the RomFS file list in inventory() order, the
+    kinds of the RomFS packages that list was merged from (check_romfs_count), and a digest of the packed file lists
+    for the selected add-ons. Nothing is decompressed or written. `paths` is one file, or the base, update and add-on
+    content files that make the container (tools/extract_nup.py Combined)."""
     tool = tool_module(layout, 'extract_nup.py')
     path = ', '.join(map(str, paths))
     try:
@@ -277,6 +281,7 @@ def nup_source(layout, paths, select):
         raise InstallError('dkb.nup_invalid', path=str(path), detail=str(e)) from None
     try:
         plan = tool.install_plan(container, select)
+        romfs_kinds = tuple(p.kind for p in plan['romfs'])
         exefs = {'/'.join(parts): idx for parts, idx in tool.merged_entries(container, [plan['exefs']], 'exefs')}
         romfs = tool.packed_entries(tool.merged_entries(container, plan['romfs'], 'romfs'))
         package = plan['exefs']
@@ -326,7 +331,7 @@ def nup_source(layout, paths, select):
                                capture_output=True, text=True)
         if probe.returncode:
             raise InstallError('dkb.nup_zstd', path=str(path))
-    return game, hashes, files, aoc_source_sha256
+    return game, hashes, files, aoc_source_sha256, romfs_kinds
 
 
 def unsafe_temp_chars(path):
@@ -387,13 +392,14 @@ def preflight(layout, options, dest, temp, rep):
     if dest_source:
         nup_arg = None
         exefs_arg, romfs_arg = dest / 'exefs', dest / 'romfs'
-    aoc_source_sha256 = None
+    aoc_source_sha256, romfs_kinds = None, ()
     if nup_arg:
         if source_missing:
             raise InstallError('dkb.need_nup')
         rep.progress('check', 'dkb_base')
-        game, hashes, files, aoc_source_sha256 = nup_source(layout, nup_arg, select)
-        inputs, sources = tuple(nup_arg), {'nup': str(nup_arg[0]), 'nup_package': select}
+        game, hashes, files, aoc_source_sha256, romfs_kinds = nup_source(layout, nup_arg, select)
+        inputs, sources = tuple(nup_arg), {'nup': str(nup_arg[0]), 'nup_package': select,
+                                           'nup_romfs_kinds': list(romfs_kinds)}
         if len(nup_arg) > 1:   # one file keeps the state it always had
             sources['nup_extra'] = [str(p) for p in nup_arg[1:]]
     else:
@@ -412,6 +418,9 @@ def preflight(layout, options, dest, temp, rep):
         # packed into the install. A resume without folders keeps the choice the last run recorded.
         if getattr(options, 'romfs_in_place', False) or (not options.romfs and recorded.get('romfs_in_place')):
             sources['romfs_in_place'] = True
+    # Which RomFS packages the count in check_romfs_count covers: base and update for folders or a container holding
+    # both, and the update alone for a container that carries no base package. A resume reads the shape it recorded.
+    romfs_kinds = tuple(sources.get('nup_romfs_kinds') or romfs_kinds)
     in_place = bool(sources.get('romfs_in_place'))
     if getattr(options, 'romfs_in_place', False) and not in_place:
         raise InstallError('dkb.in_place_folder', path=', '.join(map(str, nup_arg)))
@@ -465,13 +474,14 @@ def preflight(layout, options, dest, temp, rep):
         ensure_plain(romfs / 'index.json')
         ensure_plain(romfs / 'romfs.bin')
         manifest = pack_manifest(romfs)
-        check_romfs_count(layout, game, len(manifest['files']), romfs, rep)
+        check_romfs_count(layout, game, len(manifest['files']), romfs, rep, romfs_kinds)
         files = None
         romfs_id = digest(manifest)
         romfs_size = 0 if dest_source else manifest['romfs_size']   # verified where it is: nothing is copied
     else:
         files = files if nup_arg else inventory(romfs, rep)
-        check_romfs_count(layout, game, len(files), ', '.join(map(str, nup_arg)) if nup_arg else romfs, rep)
+        check_romfs_count(layout, game, len(files), ', '.join(map(str, nup_arg)) if nup_arg else romfs, rep,
+                          romfs_kinds)
         romfs_id = digest(files)
         romfs_size = 0 if in_place else sum(e['size'] + 15 for e in files)   # in place: nothing copied or packed
     missing = [p for p in (layout.clang, layout.ninja, layout.recomp / 'gen.py',
