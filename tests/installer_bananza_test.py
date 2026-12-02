@@ -1464,7 +1464,9 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
         code, events = self.run_install()
         self.assertEqual(code, 0, events)
         state = b.statefile.load(self.dest, b.STATE)
-        self.assertEqual((state['game'], state['sources']), ('dkb100', {'nup': str(path.resolve()), 'nup_package': 'latest'}))
+        self.assertEqual(state['game'], 'dkb100')
+        self.assertEqual(state['sources'], {'nup': str(path.resolve()), 'nup_package': 'latest',
+                                            'nup_romfs_kinds': [0]})
         reference = self.loose_pack(self.romfs)
         self.assertEqual(b.sha256(self.dest/'romfs/romfs.bin'), b.sha256(reference/'romfs.bin'))
         self.assertEqual(json.loads((self.dest/'romfs/index.json').read_text())['files'],
@@ -1491,7 +1493,7 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
         self.assertEqual(code, 0, events)
         state = b.statefile.load(self.dest, b.STATE)
         self.assertEqual(state['sources'], {'nup': str(base.resolve()), 'nup_extra': [str(dlc.resolve())],
-                                            'nup_package': 'latest'})
+                                            'nup_package': 'latest', 'nup_romfs_kinds': [0]})
         self.assertEqual((self.dest/'aoc-0'/'romfs.bin').read_bytes(), b'dlc')
         extract = next(c for step, c in self.calls if step == 'dkb_data')
         self.assertEqual([str(x) for x in extract[extract.index(str(base.resolve())):][:2]],
@@ -1501,6 +1503,38 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
         self.options.nup = None
         self.assertEqual(self.run_install()[0], 0)
         self.assertEqual(self.calls, [])
+
+    def test_update_only_nup_is_counted_without_a_base_package(self):
+        # A container that carries the update and no base holds fewer files than the update laid over the base, because
+        # the base brings files the update removes: the count that applies is romfs_file_count_update_only (#634).
+        self.update_fixture()
+        path = Path(self.work.name) / 'update.nup'
+        path.write_bytes(build_nup([(1, self.TITLE | 0x800, 458752,
+                                    {'exefs': tree(self.exefs), 'romfs': tree(self.romfs)})]))
+        self.options.exefs = self.options.romfs = None
+        self.options.nup = path
+        files = [p for p in self.romfs.rglob('*') if p.is_file()]
+        expected = self.root / 'tools/data/expected-dkb458752.json'
+        data = json.loads(expected.read_text())
+        # The base count stays above what the container holds: reading it, as before, refuses this install.
+        expected.write_text(json.dumps({**data, 'romfs_file_count': len(files) + 1,
+                                        'romfs_file_count_update_only': len(files)}))
+        code, events = self.run_install()
+        self.assertEqual(code, 0, events)
+        state = b.statefile.load(self.dest, b.STATE)
+        self.assertEqual(state['sources']['nup_romfs_kinds'], [1])
+
+        # A resume that falls back to the install folder counts the shape the state recorded, so the update-only number
+        # is chosen without the container at hand.
+        expected.write_text(json.dumps({**data, 'romfs_file_count': len(files) + 1,
+                                        'romfs_file_count_update_only': len(files) + 2}))
+        path.unlink()
+        self.calls.clear()
+        self.options.nup = None
+        code, events = self.run_install()
+        error = next(e for e in events if e['type'] == 'error')
+        self.assertEqual((code, error['id'], error['params']['count'], error['params']['expected']),
+                         (1, 'dkb.romfs_incomplete', len(files), len(files) + 2))
 
     def check_nup_dlc_change(self, split):
         base = self.write_nup()
