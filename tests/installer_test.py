@@ -329,6 +329,15 @@ class EventsTest(unittest.TestCase):
         non_ascii = [k for k, v in catalog.items() if not v.isascii()]
         self.assertEqual(non_ascii, [])
 
+    def test_no_catalog_text_is_utf8_encoded_twice(self):
+        # Text that went through UTF-8 twice reads as Latin-1 pairs: Ð or Ñ (Cyrillic), Â, Ã or a CJK lead such as
+        # è, then a character from U+0080 to U+00BF, the second byte of the original sequence.
+        twice = re.compile('[Â-ô][\u0080-¿]')
+        for path in sorted((ROOT / 'installer' / 'text').glob('*.json')):
+            catalog = json.loads(path.read_text(encoding='utf-8'))
+            with self.subTest(path.name):
+                self.assertEqual([k for k, v in catalog.items() if twice.search(v)], [])
+
 
 class LauncherReporterTest(unittest.TestCase):
     """--prepare: the `progress <0..1> <text>` lines RecompLauncher's prepare step reads."""
