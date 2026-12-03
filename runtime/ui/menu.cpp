@@ -821,6 +821,16 @@ static void rows_render_options(const MenuTarget &target) {
                                          UI_MENU_DLSS_MODE_ULTRA_PERF};
         opt_choice("DKB_DLSS_MODE", UI_MENU_DLSS_MODE, modes, 6, UI_MENU_DLSS_MODE_DESC);
     }
+#if CFG_HAS_DLSS
+    if (!rt_game_version && !strcmp(requested, "dlss")) {
+        opt_toggle("DKB_DLSS_PRE_TONEMAP", UI_MENU_DLSS_PRE_TONEMAP, UI_MENU_DLSS_PRE_TONEMAP_DESC);
+        if (cfg_bool("DKB_DLSS_PRE_TONEMAP")) {
+            static const UiTextId dof[] = {UI_MENU_DLSS_PRE_TONEMAP_DOF_PRE, UI_MENU_DLSS_PRE_TONEMAP_DOF_POST};
+            opt_choice("DKB_DLSS_PRE_TONEMAP_DOF", UI_MENU_DLSS_PRE_TONEMAP_DOF, dof, 2,
+                       UI_MENU_DLSS_PRE_TONEMAP_DOF_DESC);
+        }
+    }
+#endif
     // The Window scaling filter (DKB_WINDOW_FILTER, live): how the finished picture is scaled to the window, with
     // every upscaler. While the window is the picture's size the row stays open with a note that the filter only
     // matters for Sharpness there (window_filter.h wf_plan: Linear, Catmull-Rom and Lanczos sharpen at any size, FSR 1
