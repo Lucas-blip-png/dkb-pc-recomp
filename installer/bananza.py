@@ -36,6 +36,9 @@ DEST_OWNER = '.dkb-install-owner.json'
 SAVES_OWNER = '.dkb-saves-owner.json'
 KEPT_SAVES = ('profile', 'dkb.ini', 'mods')
 NESTED = '.dkb-setup'   # the work folder's parent: beside the install folder, or inside it for the AppImage
+# Written last by a --prepare run that finished, and removed when the next one starts: RecompLauncher's prepare.done
+# (recomplauncher.json), so a run that stopped, or a game built before this file existed, counts as not set up
+PREPARE_DONE = '.dkb-setup-done'
 GAME = 'dkb100'
 TARGETS = (GAME, 'dkb458752')   # 1.0.0 and 3.2.0 (title version 458752); tools/data/expected-<target>.json
 NUP_SELECT = ('latest', 'base')
@@ -107,8 +110,8 @@ def plain_tree(root):
 
 def plain_destination(dest, dlls=()):
     # profile/ and caches belong to the player and are never traversed or written by setup.
-    files = (STATE, STATE + '.tmp', DEST_OWNER, DEST_OWNER + '.tmp', SAVES_OWNER, '.dkb-setup.lock', 'dkb.ini',
-             'dkb.ini.tmp', 'totk.ini',
+    files = (STATE, STATE + '.tmp', DEST_OWNER, DEST_OWNER + '.tmp', SAVES_OWNER, '.dkb-setup.lock', PREPARE_DONE,
+             'dkb.ini', 'dkb.ini.tmp', 'totk.ini',
              'totk.ini.tmp', 'romfs-index.bin', 'seed-nvn2.bin', 'dkb' + EXE, 'dkb_xlate' + EXE, 'dkb_xlate.id', *(p.name for p in dlls))
     for name in ('exefs', 'romfs', *WIDE_FOLDERS, *PROMPT_ARGS, *XBOX_PROMPT_ARGS,
                  *files, *(name + '.setup-part' for name in files)):
@@ -283,6 +286,15 @@ def nup_source(layout, paths, select):
     try:
         container = tool.open_containers(paths)
     except (tool.NupError, OSError, ValueError, UnicodeDecodeError) as e:
+        if len(paths) > 1:
+            # Name the one file that cannot be opened by itself, so RecompLauncher's row for it is the one marked
+            # wrong (events.py LauncherReporter.wrong_input); files that only fail together keep all names.
+            for one in paths:
+                try:
+                    tool.open_containers([one]).close()
+                except (tool.NupError, OSError, ValueError, UnicodeDecodeError):
+                    path = str(one)
+                    break
         raise InstallError('dkb.nup_invalid', path=str(path), detail=str(e)) from None
     try:
         plan = tool.install_plan(container, select)
@@ -370,6 +382,19 @@ def preflight(layout, options, dest, temp, rep):
     if (nup_arg or nup_package) and (options.exefs or options.romfs):
         raise InstallError('dkb.nup_and_folders')
     recorded = old['sources'] if old else {}
+    # --update or --dlc without the copy (cli.py leaves them in options.addons): RecompLauncher builds again from what
+    # the last run kept (prepare.keeps_copy), and still passes an update or DLC file the player picked. They go with
+    # the recorded .nup while it is there. Without it, a file the kept build already holds needs nothing more, and a
+    # new one needs the copy again: the extraction reads it together with the base.
+    addons = [path for _, path in getattr(options, 'addons', None) or ()]
+    if addons and not (nup_arg or options.exefs or options.romfs):
+        base = Path(recorded['nup']) if recorded.get('nup') else None
+        if base and base.is_file():
+            nup_arg = [base, *addons]
+        else:
+            kept = {os.path.normcase(p) for p in recorded.get('nup_extra', ())}
+            if any(os.path.normcase(str(p.resolve())) not in kept for p in addons):
+                raise InstallError('dkb.addon_needs_copy')
     use_recorded_source = not (nup_arg or options.exefs or options.romfs)
     if use_recorded_source and recorded.get('nup'):
         nup_arg = [Path(recorded['nup']), *map(Path, recorded.get('nup_extra', ()))]
@@ -1539,6 +1564,9 @@ def add_mod_main(options):
 
 def main(options):
     rep = LauncherReporter() if getattr(options, 'prepare', False) else Reporter()
+    if isinstance(rep, LauncherReporter):
+        rep.inputs = getattr(options, 'input_files', None) or {}
+    done = None
     locks = []
     started = time.monotonic()
     try:
@@ -1573,6 +1601,10 @@ def main(options):
         if info['old'] is not None or not info['from_saved_folder']:
             write_owner(dest / DEST_OWNER, {'game': info['game'], 'destination': str(dest)})
         locks.append(lock_temp(dest))
+        if getattr(options, 'prepare', False):
+            done = dest / PREPARE_DONE
+            ensure_plain(done)
+            done.unlink(missing_ok=True)
         plain_tree(temp)
         plain_destination(dest, layout.dlls)
         log = temp / 'logs' / time.strftime('install-%Y%m%d-%H%M%S.log')
@@ -1622,6 +1654,12 @@ def main(options):
         result = 'failed'
     if result == 'ok':
         unpack_mod_zips(dest, rep)
+        if done is not None:
+            try:
+                done.write_text(layout.release + '\n', encoding='utf-8')
+            except OSError as e:
+                rep.error('internal', {'exception': type(e).__name__, 'detail': str(e)})
+                result = 'failed'
     rep.emit('end', result=result, seconds=round(time.monotonic() - started, 1))
     rep.close()
     for lock in locks:
