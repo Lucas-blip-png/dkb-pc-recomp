@@ -1576,6 +1576,13 @@ def main(options):
         ensure_plain(options.dest.absolute())
         dest = options.dest.resolve()
         ensure_plain(dest / STATE)
+        if getattr(options, 'prepare', False):
+            # First, before anything can stop the run: a --prepare run that ends on a wrong input (preflight, the
+            # layout, the state file) must not leave the marker of an older build, or RecompLauncher counts the game
+            # as set up and Play starts that build. cli.main removes it too, for a command line it refuses.
+            done = dest / PREPARE_DONE
+            ensure_plain(done)
+            done.unlink(missing_ok=True)
         previous = statefile.load(dest, STATE)
         options = copy.copy(options)
         found = layouts.find(options.root)
@@ -1601,10 +1608,6 @@ def main(options):
         if info['old'] is not None or not info['from_saved_folder']:
             write_owner(dest / DEST_OWNER, {'game': info['game'], 'destination': str(dest)})
         locks.append(lock_temp(dest))
-        if getattr(options, 'prepare', False):
-            done = dest / PREPARE_DONE
-            ensure_plain(done)
-            done.unlink(missing_ok=True)
         plain_tree(temp)
         plain_destination(dest, layout.dlls)
         log = temp / 'logs' / time.strftime('install-%Y%m%d-%H%M%S.log')

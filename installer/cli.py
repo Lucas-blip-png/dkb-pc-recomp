@@ -79,10 +79,32 @@ def source_inputs(source):
     return None, exefs, romfs
 
 
+def forget_prepared(argv):
+    """A --prepare run removes RecompLauncher's prepare.done marker (installer/bananza.py PREPARE_DONE) before it reads
+    the rest of the command line: a run refused here, by argparse or by Parser.error, must not leave the marker of an
+    older build, or the launcher counts the game as set up and Play starts that build. --dest is read by hand because
+    the full parse can be what fails; like argparse, the last one counts. bananza.main removes the marker again and
+    reports it when that fails."""
+    dest = None
+    for i, arg in enumerate(argv):
+        if arg == '--dest' and i + 1 < len(argv):
+            dest = argv[i + 1]
+        elif arg.startswith('--dest='):
+            dest = arg[len('--dest='):]
+    if dest:
+        from .bananza import PREPARE_DONE
+        try:
+            (Path(dest) / PREPARE_DONE).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def main(argv=None):
     ensure_utf8_stdio()
     ap = Parser(prog='python -m installer', description=__doc__.splitlines()[0])
     ap.prepare = '--prepare' in (sys.argv[1:] if argv is None else argv)
+    if ap.prepare:
+        forget_prepared(sys.argv[1:] if argv is None else list(argv))
     ap.add_argument('--base', type=Path, help='base game, XCI or NSP')
     ap.add_argument('--update', type=Path,
                     help='Bananza: a separately dumped 3.2.0 update .nup for the game given with --source, or with no '

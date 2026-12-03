@@ -15,7 +15,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from installer import bananza as b
-from installer.events import Reporter
+from installer.events import Reporter, load_catalog, render
 from installer.guilogic import Catalog, Form
 from installer.layout import Layout
 
@@ -1573,6 +1573,32 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
         # Outside the launcher no marker is made.
         self.options.prepare = False
         self.assertEqual(self.run_install()[0], 0)
+        self.assertFalse(marker.exists())
+
+    def test_launcher_done_marker_goes_when_a_rerun_stops_on_a_wrong_input(self):
+        # 0.5.8 built and wrote the marker; the launcher installs 0.5.9 and runs the step again without the copy (it is
+        # gone) but with a newly picked DLC file, which needs the copy: the run stops before preflight passes, and the
+        # old marker must not tell the launcher the game is set up.
+        base = self.write_nup()
+        self.options.nup, self.options.prepare = [base], True
+        marker = self.dest / b.PREPARE_DONE
+        self.assertEqual(self.run_install()[0], 0)
+        self.assertTrue(marker.is_file())
+        base.rename(base.with_name('moved.nup'))
+        dlc = Path(self.work.name) / 'new dlc.nup'
+        dlc.write_bytes(build_nup([(2, self.TITLE + 0x1000, 1, {'romfs': {'d.bin': b'dlc'}})]))
+        self.layout = b.replace(self.layout, release='test-next')
+        self.options.nup, self.options.addons = None, [('dlc', dlc)]
+        self.options.input_files = {str(dlc.resolve()): 'dlc'}
+        code, lines = self.run_install()
+        self.assertEqual(code, 1)
+        self.assertFalse(marker.exists())
+        self.assertTrue(any(line.startswith('wrong-input game ') for line in lines), lines)
+        self.assertEqual(lines[-1], render(load_catalog(), 'dkb.addon_needs_copy'))
+        # The same for a state file the run cannot read
+        marker.write_text('test\n', encoding='utf-8')
+        (self.dest / b.STATE).write_text('{', encoding='utf-8')
+        self.assertEqual(self.run_install()[0], 1)
         self.assertFalse(marker.exists())
 
     def test_launcher_is_told_which_file_is_wrong(self):

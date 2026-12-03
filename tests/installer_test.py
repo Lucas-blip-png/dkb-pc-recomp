@@ -544,6 +544,24 @@ class SourceTest(unittest.TestCase):
             self.assertEqual(len(lines), 1)
             self.assertFalse(lines[0].startswith(('wrong-input', 'progress', '{')), lines)
 
+    def test_a_refused_launcher_command_line_removes_the_done_marker(self):
+        # A finished older build left prepare.done; a --prepare command line refused before the setup starts must not
+        # leave it, or the launcher counts the game as set up. Without --prepare it stays.
+        from installer.bananza import PREPARE_DONE
+        with tempfile.TemporaryDirectory() as d:
+            game = Path(d) / 'game'
+            game.mkdir()
+            marker = game / PREPARE_DONE
+            for args in (['--jobs', 'x', '--dest', str(game)], [f'--source={d}', f'--dest={game}']):
+                with self.subTest(args=args):
+                    marker.write_text('old\n', encoding='utf-8')
+                    self.prepare_failure(args)
+                    self.assertFalse(marker.exists())
+            marker.write_text('old\n', encoding='utf-8')
+            with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+                cli_main(['--jobs', 'x', '--dest', str(game)])
+            self.assertTrue(marker.exists())
+
 
 if __name__ == '__main__':
     unittest.main()
