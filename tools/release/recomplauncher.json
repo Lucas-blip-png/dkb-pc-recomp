@@ -19,7 +19,7 @@
     {
       "id": "dlc",
       "role": "dlc",
-      "label": "Separately dumped DLC (for a base game file)",
+      "label": "Separately dumped DLC (for a base game file; leave it empty if your update .nup already has it)",
       "optional": true,
       "formats": [{ "type": "file", "extensions": ["nup"] }]
     }
