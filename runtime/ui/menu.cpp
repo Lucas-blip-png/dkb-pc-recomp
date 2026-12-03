@@ -228,10 +228,13 @@ static uint64_t g_cost_ns, g_cost_frames;   // CPU time of layout and recording 
 
 // Sizes are tuned for 1080 lines and follow the window's height. Under 720 lines at 100% display scale they stay at the
 // 720 size; that floor grows with the window's DPI, so a small window on a 150% or 200% display (sizes are physical
-// pixels) still gets text as large as the display scale asks for.
+// pixels) still gets text as large as the display scale asks for. DKB_MENU_SCALE (percent, 100 by default, 120 in the
+// handheld profiles, cfg.c PROFILES) scales the result; the menu window stays within the screen (layout_menu).
 static float menu_scale(uint32_t h) {
     float least = 720.0f * (float)gfx_window_dpi() / 96.0f;
-    return ((float)h >= least ? (float)h : least) / 1080.0f;
+    int pct = cfg_int("DKB_MENU_SCALE");
+    if (pct < 50 || pct > 200) pct = 100;
+    return ((float)h >= least ? (float)h : least) / 1080.0f * (float)pct / 100.0f;
 }
 
 // DKB_MENU_THEME: "classic" the SavageWindRecomp colours (dark green panels, gold accents), anything else the Donkey Kong

@@ -156,6 +156,9 @@ The D-pad, stick clicks, diamonds and controller pictures stay as the game draws
 A hint with the settings shortcuts shows at the top left for 15 seconds after the game starts, until the menu is
 opened once; turn it off with **Start-up hint** in F1 > Menu (`menu_hint = 0`, or `DKB_MENU_HINT`).
 
+The menu's size follows the window's height. `menu_scale` in `dkb.ini` (percent, 50 to 200) makes it larger or
+smaller; the handheld profiles set 120, as their screens are small.
+
 By default, the original immediate Minus + Plus settings shortcut remains available and follows the current bindings.
 Enable **Fullscreen hold shortcut** in F1 > Controls > Controller (`pad_fullscreen_hold = 1`, or
 `DKB_PAD_FULLSCREEN_HOLD`) to replace that combination with fullscreen.

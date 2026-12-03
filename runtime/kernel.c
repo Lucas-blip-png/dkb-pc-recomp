@@ -1877,7 +1877,8 @@ void rt_spin_gate(Cpu *c, uint64_t head) {
     if (g_spin_on < 0) {
         const char *e = cfg_get("DKB_SPIN_HANDOFF_US");
         g_spin_handoff_ns = (uint64_t)(e && *e ? atoll(e) : 50) * 1000;
-        g_spin_on = !(cfg_get("DKB_SPIN") && !cfg_bool("DKB_SPIN"));
+        const char *spin = cfg_get("DKB_SPIN");   // read raw: DKB_SPIN has no settings-table row, which cfg_bool needs
+        g_spin_on = !(spin && !strcmp(spin, "0"));
     }
     t->sp_n++;
     t->sp_site = head;

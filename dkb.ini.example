@@ -340,6 +340,8 @@
 # menu_lang = en
 # Show a short hint about the settings menu (F1, or Minus + Plus on a controller) for 15 seconds at start-up: 0 or 1.
 # menu_hint = 1
+# Size of the F1 menu's text and rows in percent (50 to 200). 100 on a desktop; the handheld profiles use 120.
+# menu_scale = 100
 
 [audio]
 # none mixes without opening an audio device.
