@@ -26,14 +26,19 @@
   ],
   "prepare": {
     "program": ["setup.sh", "setup.command"],
-    "args": ["--prepare", "--source={input:game}", "--nup={input:update}", "--nup={input:dlc}", "--dest", "{install}/game"],
+    "args": ["--prepare", "--source={input:game}", "--update={input:update}", "--dlc={input:dlc}", "--dest", "{install}/game"],
     "label": "Building the game from your copy (it compiles everything on this computer and takes a while)",
-    "done": ["{install}/game/dkb"]
+    "done": ["{install}/game/.dkb-setup-done"],
+    "keeps_copy": true
   },
   "start": {
     "program": ["play.sh"]
   },
   "saves": ["{install}/game/profile"],
+  "folders": {
+    "game": [{ "path": "{install}/game" }],
+    "logs": [{ "path": "{install}/game/logs" }]
+  },
   "config": [
     { "id": "main", "format": "ini", "file": [{ "path": "{install}/game/dkb.ini" }] }
   ],

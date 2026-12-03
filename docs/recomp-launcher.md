@@ -21,15 +21,24 @@ The package carries `recomplauncher.json` (source: `tools/release/recomplauncher
    update and DLC file in **Add-ons**. Leave a slot empty when that content is already in your archive. For an
    extracted folder, leave both slots empty. Choose the update before the first build if you want 3.2.0.
    Switching an existing 1.0.0 install to 3.2.0 requires a fresh game folder.
-2. Runs `--prepare --source <copy> --dest <package folder>/game`, adding one `--nup=<file>` per selected add-on.
-   It uses `DKB-Setup.exe` on Windows, `setup.sh` on Linux or `setup.command` on macOS.
+2. Runs `--prepare --source <copy> --dest <package folder>/game`, adding `--update=<file>` and `--dlc=<file>` for the
+   selected add-ons. It uses `DKB-Setup.exe` on Windows, `setup.sh` on Linux or `setup.command` on macOS.
 3. Starts the installed game. The Windows and bundled Linux installers take `--play <package folder>/game`.
    The Linux and macOS source packages start `play.sh`.
 4. Backs up `game/profile` (the saves).
 
 `--source PATH` stands for `--nup` (a file) or `--exefs` and `--romfs` (a folder). `--prepare` prints
-`progress <0..1> <text>` lines for the launcher instead of JSON events. Running the step again resumes or updates the
-recorded install. More in [installer.md](installer.md), "Bananza Linux and macOS packages".
+`progress <0..1> <text>` lines for the launcher instead of JSON events. When it fails, its last line is the reason in
+plain words, after `wrong-input game|update|dlc <reason>` when a file the player picked is not one the setup reads, so
+the launcher marks that row and asks for it again. Running the step again resumes or updates the recorded install.
+A `--prepare` run removes `game/.dkb-setup-done` when it starts and writes it last (the profile's `prepare.done`).
+
+Every new release runs the step again. The build keeps the game's ExeFS, its packed RomFS and the DLC in `game/`
+(`prepare.keeps_copy`), so the launcher runs it without `--source` once the copy is gone, and the setup rebuilds from
+those. An update or DLC file picked since then needs the copy again; the step then says so with `wrong-input game`.
+Under the launcher (`RECOMPLAUNCHER=1`) the setup window never looks for a newer release, and `setup.sh` keeps uv's
+Python, its cache and the dotnet and NuGet folders under `build/` in the package folder. More in
+[installer.md](installer.md), "Bananza Linux and macOS packages".
 
 If a system package is missing, the step stops with exit code 1 before Python starts. Run `./setup.sh --check` in a
 terminal inside the package folder: it names what is missing and the command that installs it.
@@ -50,7 +59,7 @@ What another frontend can rely on, on every platform (#402):
 
 - **Setup.** `python -m installer` (`setup.sh` on Linux, `setup.command` on macOS, `DKB-Setup.exe` on Windows and the
   AppImage on Linux, which open the setup window but hand the command line to the setup when it holds `--dest`,
-  `--source`, `--prepare` or another setup-only option) takes `--source PATH` or `--nup`/`--exefs`/`--romfs`, and `--dest DIR`. With `--prepare` it
+  `--source`, `--prepare` or another setup-only option) takes `--source PATH` or `--nup`/`--exefs`/`--romfs`, `--update FILE` and `--dlc FILE` for a `.nup`'s separate update and DLC, and `--dest DIR`. With `--prepare` it
   prints `progress <0..1> <text>` lines; without, JSON events. Exit codes: 0 done, 1 failed, 2 bad command line,
   3 cancelled. Running it again on the same `--dest` resumes or updates the install. `--dest DIR --clean` deletes the
   kept build files (generated C, objects, logs) of that install and prints the freed size. `--dest DIR --uninstall` removes the install and its build files but keeps `profile/`, `dkb.ini` and `mods/` (`--delete-saves` removes those too). `--help` lists every option.
