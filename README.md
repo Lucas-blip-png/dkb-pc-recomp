@@ -106,6 +106,11 @@ stalls in heavy scenes, on first runs and on CPUs with few threads.
   F1, and batches of scripted runs that compare builds.
 - The open crashes and slowdowns, alongside.
 
+Already in the `bananza` branch for it: the handheld profiles and the bug report zip, the mod manager with Switch-layout
+mods, zips and code patches, input recordings that replay as a whole scenario, the F1 Debug tab, keyboard button
+prompts (#637), a native Metal back end for Apple Silicon (`DKB_GPU=metal`, #628), the fullscreen setting applied
+again at start (#644) and `audio_period` for devices that crackle (#576).
+
 Progress: [roadmap #10](https://github.com/Lucas-blip-png/dkb-pc-recomp/issues/10). If you own a handheld, the
 [tester guide](docs/tester-guide.md) says what to measure.
 
