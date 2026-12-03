@@ -67,6 +67,7 @@ int romfs_xbox_prompts_ready(void);
 int romfs_xbox_prompts_active(void);
 int romfs_prompt_layout(void);
 const char *romfs_prompt_style(void);
+int romfs_keyboard_prompts_state(void);   // 0 made for the bindings now, 1 folder missing, 2 other bind_ lines
 extern const char rt_port_version[];
 extern const char rt_game_display[];
 const char *rt_stale_tools(void);   // main.c: the setup tools' version when it differs from this build's, else NULL
@@ -1134,14 +1135,17 @@ static void rows_controller_layout(void) {
         style = cfg_value("DKB_PAD_PROMPTS");
     }
 
-    static const char *const styles[] = {"auto", "nintendo", "xbox", "playstation"};
+    static const char *const styles[] = {"auto", "nintendo", "xbox", "playstation", "keyboard"};
     const char *style_names[] = {menu_text(UI_MENU_AUTO), menu_text(UI_MENU_PAD_PROMPTS_NINTENDO),
-                                 menu_text(UI_MENU_PAD_PROMPTS_XBOX), menu_text(UI_MENU_PAD_PROMPTS_PLAYSTATION)};
+                                 menu_text(UI_MENU_PAD_PROMPTS_XBOX), menu_text(UI_MENU_PAD_PROMPTS_PLAYSTATION),
+                                 menu_text(UI_MENU_PAD_PROMPTS_KEYBOARD)};
+    const bool keyboard_stale = !strcasecmp(style, "keyboard") && romfs_keyboard_prompts_state() != 0;
     int current = !strcasecmp(style, "switch") ? (legacy && !layout_changed ? 2 : 1) : -1;
     const char *boot_style = romfs_prompt_style();
     const bool restart = boot_style && strcasecmp(style, boot_style) != 0;
-    opt_choice_list("DKB_PAD_PROMPTS", UI_MENU_PAD_PROMPTS, styles, style_names, 4, UI_MENU_PAD_PROMPTS_DESC,
-                    current, nullptr, nullptr, nullptr, restart);
+    opt_choice_list("DKB_PAD_PROMPTS", UI_MENU_PAD_PROMPTS, styles, style_names, 5, UI_MENU_PAD_PROMPTS_DESC,
+                    current, keyboard_stale ? menu_text(UI_MENU_PAD_PROMPTS_KEYBOARD_SETUP) : nullptr, nullptr, nullptr,
+                    restart);
 }
 
 static void rows_controller(void) {

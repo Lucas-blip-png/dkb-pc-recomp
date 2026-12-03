@@ -126,9 +126,9 @@ Every prompt is a glyph of one font, `scft/NinDev-HardKey.bfotf`, the same in ea
 
 ## Keyboard prompts (Bananza)
 
-`pad_prompts = keyboard` (set in `dkb.ini`; the F1 menu does not list it) makes every A, B, X, Y, L, R, ZL, ZR, + and - prompt show the first key bound to that button in F1 > Controls > Mouse & Keyboard, so a player on mouse and keyboard reads `E` where the game says A. It takes effect at the next start.
+`pad_prompts = keyboard` (**Keyboard** in F1 > Controls > Button Prompt Style) makes every A, B, X, Y, L, R, ZL, ZR, + and - prompt show the first key bound to that button in F1 > Controls > Mouse & Keyboard, so a player on mouse and keyboard reads `E` where the game says A. It takes effect at the next start.
 
-The overlay is made for the bindings of the moment and the runtime builds nothing, so after rebinding run `.venv-py314\Scripts\python tools\dkb_ps_prompts.py --romfs <install>\romfs --out build\<version>\romfs-patches-keyboard --keyboard dkb.ini` (a few seconds; the game looks for `romfs-patches-keyboard` next to `romfs-index.bin`). The setup does not make it. Without it the log says `pad_prompts = keyboard, but ... has no manifest.tsv` and the Switch prompts stay. `--keyboard` with no file uses the default keys.
+The overlay is made for the bindings of the moment, and the runtime builds nothing. Setup makes it from the `bind_` lines of the install's `dkb.ini` (`romfs-patches-keyboard` next to `romfs-index.bin`) and makes it again when they change. After rebinding in F1, the Button Prompt Style row says the keyboard prompts need the setup run again: its manifest records a hash of the `bind_` lines it was made from (`binds=` on the first line). To make it without setup, run `.venv-py314\Scripts\python tools\dkb_ps_prompts.py --romfs <install>\romfs --out <install>\romfs-patches-keyboard --keyboard dkb.ini` (a few seconds). Without the folder the log says `pad_prompts = keyboard, but ... has no manifest.tsv` and the Switch prompts stay. `--keyboard` with no file uses the default keys.
 
 Labels are drawn by the tool in a 5x7 pixel font, one to three characters per plate, from the first `key:` entry of the button's `bind_` line (`key:default` stands for the default keys; a line with no `key:` entry leaves the button its Switch glyph):
 

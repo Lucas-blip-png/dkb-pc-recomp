@@ -60,6 +60,7 @@ XBOX_PROMPT_ARGS = {f'romfs-patches-xbox-keys-{keys}': ('--xbox-keys', keys)
                     for keys in ('ABXY', *KEY_FOLDERS.values())}
 WIDE_FOLDERS = (tuple(f'romfs-patches-{size}{suffix}' for size in WIDE_SIZES for suffix in ('', '-hud-edges')) +
                 tuple(f'romfs-patches-{size}' for size in TALL_SIZES))
+KEYBOARD_FOLDER = 'romfs-patches-keyboard'   # the key each button has (tools/dkb_ps_prompts.py --keyboard, pad_prompts = keyboard)
 COMMIT_WARN_GIB = 24   # the game commits about 14 GB; README asks for 16 GB of RAM plus a large page file
 
 
@@ -110,7 +111,7 @@ def plain_destination(dest, dlls=()):
     files = (STATE, STATE + '.tmp', DEST_OWNER, DEST_OWNER + '.tmp', SAVES_OWNER, '.dkb-setup.lock', 'dkb.ini',
              'dkb.ini.tmp', 'totk.ini',
              'totk.ini.tmp', 'romfs-index.bin', 'seed-nvn2.bin', 'dkb' + EXE, 'dkb_xlate' + EXE, 'dkb_xlate.id', *(p.name for p in dlls))
-    for name in ('exefs', 'romfs', *WIDE_FOLDERS, *PROMPT_ARGS, *XBOX_PROMPT_ARGS,
+    for name in ('exefs', 'romfs', *WIDE_FOLDERS, *PROMPT_ARGS, *XBOX_PROMPT_ARGS, KEYBOARD_FOLDER,
                  *files, *(name + '.setup-part' for name in files)):
         plain_tree(dest / name)
 
@@ -1066,17 +1067,32 @@ class WideLayouts(Step):
         return {'outputs': {name: tree_key(ctx.dest / name) for name in WIDE_FOLDERS}}
 
 
+def bind_lines(ctx):
+    """The bind_ lines of the install's dkb.ini (not bind_skip, which is no key binding), sorted: what the keyboard prompts
+    are made from. Nothing when there is no dkb.ini (the default keys)."""
+    try:
+        text = (ctx.dest / 'dkb.ini').read_text(encoding='utf-8-sig', errors='replace')
+    except OSError:
+        return []
+    return sorted(line.strip() for line in text.splitlines()
+                  if line.strip().lower().startswith('bind_') and not line.strip().lower().startswith('bind_skip'))
+
+
 class PadPrompts(Step):
-    """Generate PlayStation, Switch-letter and Xbox button overlays from the user's font."""
+    """Generate PlayStation, Switch-letter, Xbox and keyboard button overlays from the user's font."""
     id = 'dkb_prompts'
+
+    def variants(self, ctx):
+        ini_file = ctx.dest / 'dkb.ini'
+        return {KEYBOARD_FOLDER: ('--keyboard', str(ini_file) if ini_file.is_file() else '')}
 
     def key(self, ctx):
         return digest(ctx.keys['dkb_data'], ctx.info['game'], PROMPT_ARGS, XBOX_PROMPT_ARGS,
-                      source_key(ctx.layout, 'tools/dkb_ps_prompts.py'))
+                      source_key(ctx.layout, 'tools/dkb_ps_prompts.py'), bind_lines(ctx))
 
     def current(self, ctx, record):
         try:
-            folders = PROMPT_ARGS.keys() | XBOX_PROMPT_ARGS.keys()
+            folders = PROMPT_ARGS.keys() | XBOX_PROMPT_ARGS.keys() | {KEYBOARD_FOLDER}
             return (set(record.get('outputs', {})) == folders and
                     all((ctx.dest / name / 'manifest.tsv').is_file() and
                         tree_key(ctx.dest / name) == record['outputs'][name] for name in folders))
@@ -1092,7 +1108,8 @@ class PadPrompts(Step):
                 run_tool(ctx, self.id, [ctx.layout.python, ctx.layout.tools / 'dkb_ps_prompts.py',
                                         '--romfs', ctx.dest / 'romfs', '--out', staged / name, option, value,
                                         '--installer-workspace', ctx.temp],
-                         name=f'{self.id}-xbox-{value}' if option == '--xbox-keys' else f'{self.id}-{value}')
+                         name=(f'{self.id}-xbox-{value}' if option == '--xbox-keys' else
+                               f'{self.id}-keyboard' if option == '--keyboard' else f'{self.id}-{value}'))
         except InstallError as error:
             if error.id != 'dkb.tool_failed':   # path/ownership failures still stop setup
                 raise
@@ -1112,10 +1129,12 @@ class PadPrompts(Step):
         plain_outputs(ctx)
         staged = ctx.temp / 'build' / 'ps-prompts'
         owned_dir(ctx, staged)
-        # Publish the original overlays before building the optional Xbox set.
-        if not self.prepare(ctx, staged, PROMPT_ARGS) or not self.prepare(ctx, staged, XBOX_PROMPT_ARGS):
+        # Publish the original overlays before building the optional Xbox and keyboard sets.
+        if (not self.prepare(ctx, staged, PROMPT_ARGS) or not self.prepare(ctx, staged, XBOX_PROMPT_ARGS) or
+                not self.prepare(ctx, staged, self.variants(ctx))):
             return {'prepared': False}
-        return {'outputs': {name: tree_key(ctx.dest / name) for name in (*PROMPT_ARGS, *XBOX_PROMPT_ARGS)}}
+        return {'outputs': {name: tree_key(ctx.dest / name)
+                            for name in (*PROMPT_ARGS, *XBOX_PROMPT_ARGS, KEYBOARD_FOLDER)}}
 
 
 def fsr4_platform():

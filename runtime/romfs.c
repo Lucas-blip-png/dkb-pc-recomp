@@ -605,6 +605,34 @@ static void ps_prompts_init(void) {
                spec, dir + strlen(index_dir) + 1);
 }
 
+// The keyboard prompts (romfs-patches-keyboard) against the bindings now: 0 made for them, 1 the folder is missing, 2 made
+// for other bind_ lines (the first line of its manifest.tsv ends in binds=<hex>, tools/dkb_ps_prompts.py bind_hash). The
+// manifest is read once; the bindings are hashed on each call (the menu's remapping rows change them live).
+int romfs_keyboard_prompts_state(void) {
+    static int read, found;
+    static uint64_t made_for;
+    if (!read) {
+        read = 1;
+        char path[2200];
+        uint64_t size = 0;
+        if (snprintf(path, sizeof path, "%s/romfs-patches-keyboard/manifest.tsv", index_dir) < (int)sizeof path) {
+            char *data = (char *)plat_file_read(path, &size);
+            if (data) {
+                found = 1;
+                char head[512];
+                size_t len = 0;
+                while (len < size && len < sizeof head - 1 && data[len] != '\n') head[len] = data[len], len++;
+                head[len] = 0;
+                const char *tag = strstr(head, "binds=");
+                if (tag) made_for = strtoull(tag + 6, NULL, 16);
+                else found = 2;   // made before the hash was recorded
+                free(data);
+            }
+        }
+    }
+    return !found ? 1 : found == 2 || made_for != input_bind_hash_cfg() ? 2 : 0;
+}
+
 // Bananza's Switch letters on a pad whose face buttons do not sit where the game's letters say: an X/Y or A/B swap in the
 // bind_ lines, or pad_layout = xbox_prompts. Glyph A, B, X, Y of the button font must show the label printed on the
 // button that now does that Switch button, so tools/dkb_ps_prompts.py --keys made romfs-patches-keys-<letters> (ABYX,
