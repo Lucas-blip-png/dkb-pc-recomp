@@ -1268,6 +1268,10 @@ static void stall_line(const char *what, const RtThread *t) {
            (unsigned long long)(c ? c->pc : 0), (unsigned long long)(c ? c->x[30] : 0), (unsigned long long)t->sp_site);
 }
 
+// vk_pipeline.c: the pipeline side of the same stall (jobs, the Intel cache gate, its locks); nothing without a back end.
+void vk_pipeline_stall_report(void) __attribute__((weak));
+void vk_pipeline_stall_report(void) {}
+
 static void stall_dump(uint64_t idle_ns) {
     int got = 0;
     for (int i = 0; i < 200 && !(got = plat_mutex_trylock(&G)); i++) plat_sleep_ms(1);
@@ -1323,6 +1327,7 @@ static void stall_dump(uint64_t idle_ns) {
         if (!queued) stall_line("blocked", t);
     }
     unlock();
+    vk_pipeline_stall_report();   // outside the scheduler lock
 }
 
 // A one-off report from a guest thread (runtime/patches.c edge_report): who holds each virtual core, with priority,

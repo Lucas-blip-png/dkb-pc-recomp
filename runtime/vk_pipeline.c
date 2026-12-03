@@ -4234,3 +4234,23 @@ int vk_pipeline_selftest(void) {
     printf("vk_pipeline selftest: %s\n", ok ? "passed" : "FAILED");
     return ok ? 0 : 1;
 }
+
+// The pipeline side of a stall (kernel.c stall_dump, after its own lines): jobs queued or running, the Intel cache
+// gate's state (pcache_gate_on: builds under way and a save waiting for them) and which of P.lock, the gate's lock and
+// save_lock another thread holds now. A freeze on Intel's Windows driver after the first scene loads (#645) stopped
+// with every guest thread waiting and no core busy, and the guest-side dump could not say what the host waited on.
+// Only atomic reads and try-locks released at once, so a stall inside this file cannot hang the report.
+void vk_pipeline_stall_report(void) {
+    int p_free = plat_mutex_trylock(&P.lock);
+    if (p_free) plat_mutex_unlock(&P.lock);
+    int g_free = plat_mutex_trylock(&pcg.lock);
+    if (g_free) plat_mutex_unlock(&pcg.lock);
+    int s_free = plat_mutex_trylock(&save_lock);
+    if (s_free) plat_mutex_unlock(&save_lock);
+    rt_log("stall: pipelines: %u jobs queued or running (%d from the low queue); cache gate %d, builds %d, save waiting "
+           "%d; held now:%s%s%s%s",
+           __atomic_load_n(&A.inflight, __ATOMIC_RELAXED), __atomic_load_n(&A.low_running, __ATOMIC_RELAXED),
+           __atomic_load_n(&pcg.on, __ATOMIC_RELAXED), __atomic_load_n(&pcg.builds, __ATOMIC_RELAXED),
+           __atomic_load_n(&pcg.fetching, __ATOMIC_RELAXED), p_free ? "" : " P.lock", g_free ? "" : " gate lock",
+           s_free ? "" : " save_lock", p_free && g_free && s_free ? " none" : "");
+}
