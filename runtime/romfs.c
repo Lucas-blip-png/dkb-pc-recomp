@@ -477,11 +477,11 @@ static void heapdef_overlay(void) {
     Overlay *base = NULL;
     for (size_t k = 0; k < noverlay; k++)
         if (overlays[k].index == i) base = &overlays[k];
-    PlatFile *f = base ? open_read(base->path) : image;
-    uint64_t off = base ? 0 : entry(i).offset, n = base ? base->size : entry(i).size;
+    PlatFile *f = base ? open_read(base->path) : image ? image : open_loose(i);
+    uint64_t off = base || !image ? 0 : entry(i).offset, n = base ? base->size : entry(i).size;
     void *in = n && n < (16u << 20) && f ? malloc((size_t)n) : NULL;
     int ok = in && read_at(f, in, (uint32_t)n, off) == (int64_t)n;
-    if (base && f) plat_file_close(f);
+    if (f && f != image) plat_file_close(f);
     void *out = NULL;
     size_t out_n = 0;
     ok = ok && res_heapdef_build(in, (size_t)n, &out, &out_n);
