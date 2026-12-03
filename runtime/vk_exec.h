@@ -58,6 +58,7 @@ typedef struct VkExec {
     int rt_resolved;                   // color[] and depth hold this command buffer's images for rt
     VkExecTarget color[8], depth;        // resolved targets
     uint32_t pass_w, pass_h, pass_layers;            // render area and layer count of the open (or next) pass
+    uint32_t pre_guest_w, pre_guest_h;               // unscaled guest pass dimensions prior to sidecar substitution
     int pass_noatt;                                   // the pass has no attachment: its size follows the draws (vk_exec_noatt_dims)
     int skip_shadow;                                  // the pass is left out this frame (DKB_SHADOW_RATE, DKB_CUBEMAP_RATE; resolve_rt)
     VkFormat pass_color[8], pass_depth, pass_stencil; // attachment formats of the pass (VkPipelineRenderingCreateInfo);
@@ -98,6 +99,7 @@ typedef struct VkExec {
     // High-water marks (one past the highest slot bound since state_reset) for graphics stages 0..2, viewports and
     // vertex buffers, so parallel slice snapshots copy only the populated prefix (vk_exec.c par_snap_take).
     uint8_t ubo_hi[3], ssbo_hi[3], tex_hi[3], samp_hi[3], img_hi[3], vp_hi, vbuf_hi;
+    uint8_t upscale_stage;               // VkUpscaleStage: PRE / POST / UI under pre-tonemap upscaling
 
     // ---- internal to vk_exec.c
     void *views;                         // image views created for this command buffer (freed at its fence)
@@ -139,6 +141,21 @@ void vk_exec_pass_begin(VkExec *ex);
 void vk_exec_pass_end(VkExec *ex);
 // Resolves ex->rt to color[] and depth when not yet resolved for the current pass (smaa_bypass_draw reads color[0]).
 void vk_exec_resolve_targets(VkExec *ex);
+
+typedef struct {
+    int active;
+    uint64_t scene_addr;
+    uint64_t post_epoch;
+    VkImage scene_image;
+    VkFormat scene_format;
+    const VkTexImage *scene_depth;
+    uint32_t in_w, in_h;
+    uint32_t out_w, out_h;
+    VkTexImage hdr_out;
+} VkPreTonemapInfo;
+const VkPreTonemapInfo *vk_exec_pre_tonemap(const VkExec *ex);
+void vk_exec_draw_reset_dof2(void);
+void vk_exec_draw_replay_dof2(VkExec *ex);
 // Full memory barrier (all commands, all memory); ends the open pass first. Copies and dispatches order themselves with
 // it. Skipped when nothing was recorded since the last one.
 void vk_exec_barrier(VkExec *ex);

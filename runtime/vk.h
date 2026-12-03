@@ -613,6 +613,7 @@ void vk_texture_unlock(void);
 const VkTexImage *vk_texture_by_id_locked(const dpool_ref *pool, int id, view_t *view, int *has_view);
 const VkTexImage *vk_texture_peek_by_id_locked(const dpool_ref *pool, int id, view_t *view, int *has_view, int *target);
 VkSampler vk_sampler_by_id_locked(const dpool_ref *pool, int id);
+VkSampler vk_sampler_by_id_stage_locked(const dpool_ref *pool, int id, int stage);
 // The slot's sampler with nearest filtering and no anisotropy: a depth texture read without a compare lands on one texel
 // on the Switch although the game binds a linear sampler, and MacNativeGames samples it the same way. VK_NULL_HANDLE
 // for an empty slot.
@@ -680,9 +681,11 @@ int vk_dlss_wanted(void);
 int vk_dlss_instance_exts(const char **out, int max);
 int vk_dlss_device_exts(const char **out, int max);
 int vk_dlss_record(VkCommandBuffer cb, uint64_t fence, const VkTexImage *in, const VkTexImage *out);
+int vk_dlss_record_pre_tonemap(VkCommandBuffer cb, uint64_t fence, const VkTexImage *in, const VkTexImage *out);
 int vk_dlss_warm(VkCommandBuffer cb, uint64_t fence);   // once, at the first compute dispatch: NGX and the model
                                                       // load; 1 when it recorded into cb (rebind after it)
 void vk_dlss_release(void);   // device idle, before it goes away
+#include "vk_sidecar.h"
 
 // The inputs both temporal upscalers take, DLSS above and FSR 3.1 below (vk_dlss.c): the scene's jitter, depth and camera
 // motion vectors, made from what the replay noted at the scene's draws. vk_temporal_inputs fills t for one frame of

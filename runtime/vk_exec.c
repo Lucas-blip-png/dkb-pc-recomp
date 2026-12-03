@@ -147,7 +147,7 @@ typedef struct {
     const prog_t *prog;
     int32_t prog_stages;
     uint64_t push_set0;
-    uint8_t vp_hi, vbuf_hi, ubo_hi[3], ssbo_hi[3], tex_hi[3], samp_hi[3], img_hi[3];
+    uint8_t vp_hi, vbuf_hi, ubo_hi[3], ssbo_hi[3], tex_hi[3], samp_hi[3], img_hi[3], upscale_stage;
     uint32_t push0[NVN2_ROOT_WORDS];
     float vp[16][6];
     NVNbufferRange vbuf[16];
@@ -536,15 +536,22 @@ static int bc_target(const tex_t *t, const view_t *v, int has_v, const VkTexImag
     return 1;
 }
 
-static void resolve_target(const tex_t *t, const view_t *v, int has_v, int depth_slot, VkExecTarget *o) {
+static void resolve_target(VkExec *ex, const tex_t *t, const view_t *v, int has_v, int depth_slot, VkExecTarget *o,
+                           uint32_t *gw_out, uint32_t *gh_out) {
     memset(o, 0, sizeof *o);
+    if (gw_out) *gw_out = 0;
+    if (gh_out) *gh_out = 0;
     o->tex = t;
     if (!t) return;
     const VkTexImage *img = vk_texture_get_target(t);
     // The helper thread makes no texture entry (vk_texture.c entry_of): its part is lost, and the target is not one
     // to report as unrenderable.
     if (!img && vk_spec_helper()) { vk_spec_fail(VK_SPEC_TARGET); return; }
-    if (img && !depth_slot && bc_target(t, v, has_v, img, o)) return;   // a 3D BC image: its stand-in
+    if (img && !depth_slot && bc_target(t, v, has_v, img, o)) {
+        if (gw_out) *gw_out = o->width;
+        if (gh_out) *gh_out = o->height;
+        return;   // a 3D BC image: its stand-in
+    }
     VkImageUsageFlags need = depth_slot ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     int is3d = img && img->type == VK_IMAGE_TYPE_3D && !depth_slot;   // slices drawn through 2D views (2D_ARRAY_COMPATIBLE)
     if (!img || !(img->usage & need) || (img->type != VK_IMAGE_TYPE_2D && !is3d)) {
@@ -600,9 +607,51 @@ static void resolve_target(const tex_t *t, const view_t *v, int has_v, int depth
     o->blocks = (uint8_t)blocks;
     o->width = level_extent(img->width, level), o->height = level_extent(img->height, level);
     if (blocks) o->width = (o->width + 3) / 4, o->height = (o->height + 3) / 4;   // the view's extent: 4x4 blocks
+    if (gw_out) *gw_out = o->width;
+    if (gh_out) *gh_out = o->height;
     o->samples = img->samples ? img->samples : 1;
     o->nvn_format = nvn_fmt;
-    if (!o->aspect) o->image = VK_NULL_HANDLE;
+    if (!o->aspect) { o->image = VK_NULL_HANDLE; return; }
+
+    const VkPreTonemapInfo *pre = vk_exec_pre_tonemap(ex);
+    if (ex->upscale_stage == VK_UPSCALE_STAGE_POST && pre->active && vk_pre_tonemap_active() &&
+        !blocks && !is3d && img->type == VK_IMAGE_TYPE_2D && img->samples <= 1) {
+        if (vk_pre_tonemap_dof_post() && !depth_slot && pre->hdr_out.image &&
+            img->image == pre->scene_image && img->addr == pre->scene_addr && img->format == pre->scene_format &&
+            img->width == pre->in_w && img->height == pre->in_h) {
+            vk_sidecar_ensure_general(ex->cb, pre->hdr_out.image);
+            vk_sidecar_mark_post(pre->hdr_out.image, pre->post_epoch);
+            o->image = pre->hdr_out.image;
+            o->format = pre->hdr_out.format;
+            o->width = level_extent(pre->out_w, level);
+            o->height = level_extent(pre->out_h, level);
+        } else if (img->width <= pre->in_w && img->height <= pre->in_h) {
+            uint32_t out_w = vk_sidecar_scale_dim(img->width, pre->in_w, pre->out_w);
+            uint32_t out_h = vk_sidecar_scale_dim(img->height, pre->in_h, pre->out_h);
+            uint32_t out_levels = vk_sidecar_mip_levels(img->levels, img->width, img->height, out_w, out_h);
+            VkSidecarKey sk = {
+                .guest_image = img->image,
+                .addr = img->addr,
+                .format = img->format,
+                .in_w = img->width,
+                .in_h = img->height,
+                .out_w = out_w,
+                .out_h = out_h,
+                .levels = out_levels,
+                .layers = img->layers,
+                .aspect = o->aspect,
+                .want_storage = 0,
+            };
+            VkTexImage sc_tex;
+            if (vk_sidecar_acquire(&sk, &sc_tex)) {
+                vk_sidecar_ensure_general(ex->cb, sc_tex.image);
+                vk_sidecar_mark_post(sc_tex.image, pre->post_epoch);
+                o->image = sc_tex.image;
+                o->width = level_extent(out_w, level);
+                o->height = level_extent(out_h, level);
+            }
+        }
+    }
 }
 
 /* The size of a pass without attachments: the far corner of viewport 0, else of the scissor, 1..16384, as
@@ -637,32 +686,39 @@ static void resolve_rt(VkExec *ex) {
     ex->rt_resolved = 1;
     const p_set_rt *r = &ex->rt;
     int n = r->n < 0 ? 0 : r->n > 8 ? 8 : r->n;
-    uint32_t w = UINT32_MAX, h = UINT32_MAX, layers = UINT32_MAX, samples = 0;
+    uint32_t w = UINT32_MAX, h = UINT32_MAX, gw = UINT32_MAX, gh = UINT32_MAX, layers = UINT32_MAX, samples = 0;
     for (int i = 0; i < 8; i++) {
         VkExecTarget *t = &ex->color[i];
-        resolve_target(i < n ? r->color[i] : NULL, &r->cview[i], i < n && r->has_cview[i], 0, t);
+        uint32_t tgw = 0, tgh = 0;
+        resolve_target(ex, i < n ? r->color[i] : NULL, &r->cview[i], i < n && r->has_cview[i], 0, t, &tgw, &tgh);
         ex->pass_color[i] = t->image ? t->format : VK_FORMAT_UNDEFINED;
         ex->pipe.color_fmt[i] = t->image ? t->nvn_format : 0;
         if (!t->image) continue;
         if (t->width < w) w = t->width;
         if (t->height < h) h = t->height;
+        if (tgw && tgw < gw) gw = tgw;
+        if (tgh && tgh < gh) gh = tgh;
         if (t->layers < layers) layers = t->layers;
         if (!samples) samples = t->samples;
     }
     VkExecTarget *d = &ex->depth;
-    resolve_target(r->depth, &r->dview, r->has_dview, 1, d);
+    uint32_t dgw = 0, dgh = 0;
+    resolve_target(ex, r->depth, &r->dview, r->has_dview, 1, d, &dgw, &dgh);
     ex->pass_depth = d->image && (d->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) ? d->format : VK_FORMAT_UNDEFINED;
     ex->pass_stencil = d->image && (d->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) ? d->format : VK_FORMAT_UNDEFINED;
     ex->pipe.depth_fmt = d->image ? d->nvn_format : 0;
     if (d->image) {
         if (d->width < w) w = d->width;
         if (d->height < h) h = d->height;
+        if (dgw && dgw < gw) gw = dgw;
+        if (dgh && dgh < gh) gh = dgh;
         if (d->layers < layers) layers = d->layers;
         if (!samples) samples = d->samples;
     }
     ex->pass_noatt = w == UINT32_MAX;
     if (ex->pass_noatt) {
         vk_exec_noatt_dims(ex, &w, &h);
+        gw = w, gh = h;
         layers = 1;
         static int logged;
         if (logged < 8 && ex->has_vp && (ex->vp[0][0] != 0 || ex->vp[0][1] != 0 || ex->vp[0][2] != w || ex->vp[0][3] != h))
@@ -670,6 +726,8 @@ static void resolve_rt(VkExec *ex) {
                              ex->vp[0][1], ex->vp[0][2], ex->vp[0][3]);
     }
     ex->pass_w = w, ex->pass_h = h, ex->pass_layers = layers;
+    ex->pre_guest_w = gw == UINT32_MAX ? w : gw;
+    ex->pre_guest_h = gh == UINT32_MAX ? h : gh;
     ex->pass_ncolor = (uint32_t)n;
     ex->pass_samples = samples ? samples : 1;
     ex->pipe.samples = (uint8_t)ex->pass_samples;
@@ -707,6 +765,11 @@ void vk_exec_resolve_targets(VkExec *ex) { resolve_rt(ex); }
 static VkImageView view_of(VkExec *ex, const VkExecTarget *t) {
     if (t->img && t->img->image == t->image)
         return vk_exec_target_view(t->img, t->format, t->view_type, t->aspect, t->level, t->base_layer, t->layers, t->blocks);
+    if (!t->blocks) {
+        VkImageView sv =
+            vk_sidecar_view(t->image, t->view_type, t->format, t->aspect, t->level, 1, t->base_layer, t->layers);
+        if (sv != VK_NULL_HANDLE) return sv;
+    }
     ViewEnt *v = ex->views;
     for (int i = 0; i < ex->nviews; i++)
         if (v[i].image == t->image && v[i].format == t->format && v[i].type == t->view_type && v[i].aspect == t->aspect &&
@@ -1051,7 +1114,7 @@ void vk_exec_pass_end(VkExec *ex) {
     ex->in_pass = 0;
     vk_exec_oq_pass_ended(ex);   // a sliced pass's query, begun before the pass
     for (int i = 0; i < ex->pass_ncolor && i < 8; i++)   // stand-ins of 3D BC targets go to their textures
-        if (ex->color[i].image && ex->color[i].img && ex->color[i].img->image != ex->color[i].image)
+        if (ex->color[i].blocks && ex->color[i].image && ex->color[i].img && ex->color[i].img->image != ex->color[i].image)
             bc_copy_back(ex, &ex->color[i]);
     if (vk_dump_armed && !vk_spec_helper()) vk_dump_pass_end(ex);
     uint64_t stamp = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 1;
@@ -1126,6 +1189,15 @@ VkRect2D vk_exec_scissor(const VkExec *ex) {
     if (!ex->has_scissor) return (VkRect2D){{0, 0}, {(uint32_t)w, (uint32_t)h}};
     int64_t x0 = ex->scissor.x, y0 = ex->scissor.y;
     int64_t x1 = x0 + ex->scissor.w, y1 = y0 + ex->scissor.h;
+    if (ex->upscale_stage == VK_UPSCALE_STAGE_POST && vk_exec_pre_tonemap(ex)->active && ex->pre_guest_w &&
+        ex->pre_guest_h && (ex->pass_w != ex->pre_guest_w || ex->pass_h != ex->pre_guest_h)) {
+        double sx = (double)ex->pass_w / (double)ex->pre_guest_w;
+        double sy = (double)ex->pass_h / (double)ex->pre_guest_h;
+        x0 = (int64_t)llround((double)x0 * sx);
+        y0 = (int64_t)llround((double)y0 * sy);
+        x1 = (int64_t)llround((double)x1 * sx);
+        y1 = (int64_t)llround((double)y1 * sy);
+    }
     dkb_wide_ui_scissor(ex, &x0, &x1);
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
@@ -1144,6 +1216,11 @@ static int whole_target(const VkExec *ex, const VkExecTarget *t) {
     // cannot clear a compressed image: views of BC blocks clear in a pass too
     if (ex->in_pass || t->is3d || t->blocks || t->width != ex->pass_w || t->height != ex->pass_h) return 0;
     if (!ex->has_scissor) return 1;
+    if (ex->upscale_stage == VK_UPSCALE_STAGE_POST && vk_exec_pre_tonemap(ex)->active && ex->pre_guest_w &&
+        ex->pre_guest_h && (ex->pass_w != ex->pre_guest_w || ex->pass_h != ex->pre_guest_h)) {
+        VkRect2D sc = vk_exec_scissor(ex);
+        return sc.offset.x <= 0 && sc.offset.y <= 0 && sc.extent.width >= t->width && sc.extent.height >= t->height;
+    }
     const p_scissor *s = &ex->scissor;
     return s->x <= 0 && s->y <= 0 && (int64_t)s->x + s->w >= t->width && (int64_t)s->y + s->h >= t->height;
 }
@@ -1247,11 +1324,208 @@ static void clear_ds(VkExec *ex, const p_clear_ds *c) {
     clear_attachment(ex, &a);
 }
 
+// ---- Pre-tonemap DLSS state & frame boundary scanner
+
+static VkPreTonemapInfo pre_pt;
+static const VkPreTonemapInfo pre_pt_empty;
+static struct {
+    int armed;
+    uint32_t target_rt_seq;
+    uint32_t cur_rt_seq;
+    uint64_t scene_addr;
+    uint32_t in_w, in_h, out_w, out_h;
+} pre_pt_plan;
+
+const VkPreTonemapInfo *vk_exec_pre_tonemap(const VkExec *ex) {
+    (void)ex;
+    return pre_pt.active ? &pre_pt : &pre_pt_empty;
+}
+
+static void pre_dlss_reset(void) {
+    memset(&pre_pt, 0, sizeof pre_pt);
+    memset(&pre_pt_plan, 0, sizeof pre_pt_plan);
+    vk_exec_draw_reset_dof2();
+}
+
+static const VkTexImage *scan_peek_tex(const dpool_ref *pool, uint64_t h) {
+    if (!h || !pool->addr) return NULL;
+    view_t v;
+    int hv = 0, target = -1;
+    vk_texture_lock();
+    const VkTexImage *img = vk_texture_peek_by_id_locked(pool, (int)(h & 0xfffff), &v, &hv, &target);
+    if (!img) img = vk_texture_by_id_locked(pool, (int)(h & 0xfffff), &v, &hv);
+    vk_texture_unlock();
+    return img;
+}
+
+static void pre_dlss_scan(const uint64_t *handles, int n) {
+    pre_dlss_reset();
+    if (!n || !vk_pre_tonemap_active()) return;
+
+    p_set_rt cur_rt;
+    memset(&cur_rt, 0, sizeof cur_rt);
+    dpool_ref tex_pool = {0};
+    uint64_t cs_tex0 = 0, cs_img1 = 0;
+    uint64_t scene_addr = 0;
+    uint32_t scene_w = 0, scene_h = 0;
+    uint32_t rt_seq = 0, last_scene_rt_seq = 0;
+
+    const op_hdr *ret[CALL_DEPTH];
+    uint32_t steps = 0;
+    for (int hi = 0; hi < n && !pre_pt_plan.armed; hi++) {
+        if (!handles[hi]) continue;
+        const op_hdr *h = nvn_op_first(handles[hi]);
+        int depth = 0;
+        while (h && steps++ < 1000000u) {
+            if (h->size < sizeof *h || (h->size & 7) || h->op >= OP_COUNT_) break;
+            const void *a = nvn_op_payload(h);
+            switch (h->op) {
+            case OP_END:
+                if (depth > 0) {
+                    h = ret[--depth];
+                    continue;
+                }
+                h = NULL;
+                continue;
+            case OP_JUMP:
+                h = (const op_hdr *)(uintptr_t)((const p_jump *)a)->target;
+                continue;
+            case OP_CALL:
+                if (depth >= CALL_DEPTH) { h = NULL; continue; }
+                ret[depth++] = nvn_op_next(h);
+                h = nvn_op_first(((const p_jump *)a)->target);
+                continue;
+            case OP_SET_RT: {
+                const p_set_rt *r = a;
+                if (memcmp(&cur_rt, r, sizeof cur_rt)) {
+                    cur_rt = *r;
+                    rt_seq++;
+                }
+                break;
+            }
+            case OP_SET_TEX_POOL:
+                tex_pool = ((const p_set_pool *)a)->pool;
+                break;
+            case OP_BIND_TEX: {
+                const p_bind_handles *b = a;
+                if (b->stage == GFX_STAGE_CS && b->first <= 0 && b->first + b->n > 0 && b->n <= 32)
+                    cs_tex0 = b->h[-b->first];
+                break;
+            }
+            case OP_BIND_IMG: {
+                const p_bind_handles *b = a;
+                if (b->stage == GFX_STAGE_CS && b->first <= 1 && b->first + b->n > 1 && b->n <= 32)
+                    cs_img1 = b->h[1 - b->first];
+                break;
+            }
+            case OP_DRAW:
+            case OP_DRAW_IDX:
+            case OP_DRAW_IDX_IND: {
+                if (h->op == OP_DRAW && ((const p_draw *)a)->count <= 0) break;
+                if (h->op == OP_DRAW_IDX && ((const p_draw_idx *)a)->count <= 0) break;
+                const tex_t *c0 = cur_rt.n > 0 ? cur_rt.color[0] : NULL;
+                const tex_t *dz = cur_rt.depth;
+                if (c0 && c0->d.format == NVN_FORMAT_R11G11B10F && c0->d.width >= 256 && c0->d.height >= 256) {
+                    uint64_t c0_addr = (uint64_t)(uintptr_t)c0->mem;
+                    if (!scene_addr && dz &&
+                        (dz->d.format == NVN_FORMAT_DEPTH32F || dz->d.format == NVN_FORMAT_DEPTH32F_STENCIL8) &&
+                        dz->d.width == c0->d.width && dz->d.height == c0->d.height) {
+                        scene_addr = c0_addr;
+                        scene_w = c0->d.width;
+                        scene_h = c0->d.height;
+                    }
+                    if (scene_addr && c0_addr == scene_addr && c0->d.width == scene_w && c0->d.height == scene_h)
+                        last_scene_rt_seq = rt_seq;
+                }
+                break;
+            }
+            case OP_DISPATCH: {
+                const p_dispatch *dp = a;
+                if ((int64_t)dp->x * dp->y >= 16 && dp->z == 1 && cs_tex0 && cs_img1 && scene_addr &&
+                    last_scene_rt_seq) {
+                    const VkTexImage *ta = scan_peek_tex(&tex_pool, cs_tex0);
+                    const VkTexImage *tb = scan_peek_tex(&tex_pool, cs_img1);
+                    if (ta && tb && ta->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && tb->format == ta->format &&
+                        ta->samples <= 1 && tb->samples <= 1 && ta->type == VK_IMAGE_TYPE_2D &&
+                        tb->type == VK_IMAGE_TYPE_2D && ta->width == scene_w && ta->height == scene_h) {
+                        double aspect = (double)ta->width / ta->height - (double)tb->width / tb->height;
+                        int same = tb->width == ta->width && tb->height == ta->height &&
+                                   dkb_native_aa_issued_by(dp->caller);
+                        if ((same || (tb->width > ta->width && tb->height > ta->height)) && aspect >= -0.02 &&
+                            aspect <= 0.02) {
+                            pre_pt_plan.armed = 1;
+                            pre_pt_plan.target_rt_seq = last_scene_rt_seq + 1;
+                            pre_pt_plan.scene_addr = scene_addr;
+                            pre_pt_plan.in_w = ta->width;
+                            pre_pt_plan.in_h = ta->height;
+                            pre_pt_plan.out_w = tb->width;
+                            pre_pt_plan.out_h = tb->height;
+                            h = NULL;
+                            continue;
+                        }
+                    }
+                }
+                break;
+            }
+            default:
+                break;
+            }
+            h = nvn_op_next(h);
+        }
+    }
+}
+
+static void pre_dlss_on_set_rt(VkExec *ex) {
+    if (!pre_pt_plan.armed) return;
+    pre_pt_plan.cur_rt_seq++;
+    if (pre_pt_plan.cur_rt_seq != pre_pt_plan.target_rt_seq) return;
+    pre_pt_plan.armed = 0;
+
+    resolve_rt(ex);
+    const VkExecTarget *c0 = &ex->color[0];
+    if (!c0->image || !c0->img || c0->img->addr != pre_pt_plan.scene_addr ||
+        c0->width != pre_pt_plan.in_w || c0->height != pre_pt_plan.in_h)
+        return;
+
+    VkTexImage in_tex = *c0->img;
+    in_tex.image = c0->image;
+    in_tex.format = c0->format;
+    in_tex.width = c0->width;
+    in_tex.height = c0->height;
+    const VkTexImage *scene_depth = (ex->depth.img && ex->depth.img->width == pre_pt_plan.in_w &&
+                                     ex->depth.img->height == pre_pt_plan.in_h)
+                                        ? ex->depth.img
+                                        : NULL;
+
+    VkTexImage out_tex;
+    if (!vk_sidecar_dlss_hdr_output(pre_pt_plan.out_w, pre_pt_plan.out_h, &out_tex)) return;
+    if (vk_dlss_warm(ex->cb, ex->fence)) vk_exec_draw_new_cb(ex), ex->dirty = VK_EXEC_DIRTY_ALL;
+
+    int dlss = vk_dlss_record_pre_tonemap(ex->cb, ex->fence, &in_tex, &out_tex);
+    if (dlss) vk_exec_draw_new_cb(ex), ex->dirty = VK_EXEC_DIRTY_ALL;
+    if (dlss > 0) {
+        ex->upscale_stage = VK_UPSCALE_STAGE_POST;
+        pre_pt.active = 1;
+        pre_pt.post_epoch = vk_sidecar_begin_post_epoch();
+        pre_pt.scene_addr = pre_pt_plan.scene_addr;
+        pre_pt.scene_image = in_tex.image;
+        pre_pt.scene_format = in_tex.format;
+        pre_pt.scene_depth = scene_depth;
+        pre_pt.in_w = pre_pt_plan.in_w;
+        pre_pt.in_h = pre_pt_plan.in_h;
+        pre_pt.out_w = pre_pt_plan.out_w;
+        pre_pt.out_h = pre_pt_plan.out_h;
+        pre_pt.hdr_out = out_tex;
+        if (vk_pre_tonemap_dof_post()) vk_exec_draw_replay_dof2(ex);
+    }
+}
+
 // ---- the op loop
 
 static void set_rt(VkExec *ex, const p_set_rt *r) {
     if (!memcmp(&ex->rt, r, sizeof *r)) return;   // the same targets again: the pass goes on
     vk_exec_pass_end(ex);
+    if (ex == &X && vk_pre_tonemap_active()) pre_dlss_on_set_rt(ex);
     ex->rt = *r;
     ex->rt_resolved = 0;
     ex->skip_shadow = 0;
@@ -2158,6 +2432,7 @@ static void par_snap_take(ParSnap *s, const VkExec *ex) {
     s->prim_restart = ex->prim_restart;
     s->pipe = ex->pipe;
     s->prog = ex->prog, s->prog_stages = ex->prog_stages;
+    s->upscale_stage = ex->upscale_stage;
     s->push_set0 = ex->push_set[0][0];
     if (s->push_set0) memcpy(s->push0, ex->push[0][0], sizeof s->push0);
     s->vp_hi = ex->vp_hi;
@@ -2192,6 +2467,7 @@ static void par_snap_load(VkExec *w, const ParSnap *s) {
     w->prim_restart = s->prim_restart;
     w->pipe = s->pipe;
     w->prog = s->prog, w->prog_stages = s->prog_stages;
+    w->upscale_stage = s->upscale_stage;
     w->push_set[0][0] = s->push_set0;
     if (s->push_set0) memcpy(w->push[0][0], s->push0, sizeof s->push0);
     PAR_SLICE_LOAD(w->vp, s->vp, w->vp_hi, s->vp_hi);
@@ -3711,8 +3987,12 @@ static int record_impl(VkCommandBuffer cb, const uint64_t *handles, int n, uint6
         vk_usnap_begin(handles, n, fence);
     }
     P.next = NULL;
-    if (work) work(ex, context);
-    else {
+    ex->upscale_stage = VK_UPSCALE_STAGE_PRE;
+    if (work) {
+        pre_dlss_reset();
+        work(ex, context);
+    } else {
+        pre_dlss_scan(handles, n);
         if (vk_spec_on() && par_mode > 0) {
             static int told;
             if (!told++) rt_log("vk: passes are recorded on several threads (DKB_REPLAY_THREADS): the helper threads of DKB_REPLAY_PAR take no run");
