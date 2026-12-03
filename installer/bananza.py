@@ -386,7 +386,20 @@ def preflight(layout, options, dest, temp, rep):
     # the last run kept (prepare.keeps_copy), and still passes an update or DLC file the player picked. They go with
     # the recorded .nup while it is there. Without it, a file the kept build already holds needs nothing more, and a
     # new one needs the copy again: the extraction reads it together with the base.
+    # A picked file that is gone (deleted with the copy after the first build) and that the kept build already holds
+    # changes nothing: when every picked file is in the kept build and one is gone, the run uses the recorded sources
+    # as a whole, so no file the last build read is left out. Otherwise a missing file is refused by its own path,
+    # which names its launcher row (events.py LauncherReporter.wrong_input): a new file is read together with the
+    # others, so each of them has to be there.
     addons = [path for _, path in getattr(options, 'addons', None) or ()]
+    if addons and not (nup_arg or options.exefs or options.romfs):
+        kept = {os.path.normcase(p) for p in recorded.get('nup_extra', ())}
+        if (not all(p.is_file() for p in addons) and
+                all(os.path.normcase(str(p.resolve())) in kept for p in addons)):
+            addons = []
+        for p in addons:
+            if not p.is_file():
+                raise InstallError('dkb.need_nup', path=str(p.resolve()))
     if addons and not (nup_arg or options.exefs or options.romfs):
         base = Path(recorded['nup']) if recorded.get('nup') else None
         if base and base.is_file():

@@ -35,7 +35,8 @@ A `--prepare` run removes `game/.dkb-setup-done` when it starts and writes it la
 
 Every new release runs the step again. The build keeps the game's ExeFS, its packed RomFS and the DLC in `game/`
 (`prepare.keeps_copy`), so the launcher runs it without `--source` once the copy is gone, and the setup rebuilds from
-those. An update or DLC file picked since then needs the copy again; the step then says so with `wrong-input game`.
+those. A picked update or DLC file the build already holds may be deleted with the copy. One picked since then needs
+the copy again; the step then says so with `wrong-input game`.
 Under the launcher (`RECOMPLAUNCHER=1`) the setup window never looks for a newer release, and `setup.sh` keeps uv's
 Python, its cache and the dotnet and NuGet folders under `build/` in the package folder. More in
 [installer.md](installer.md), "Bananza Linux and macOS packages".

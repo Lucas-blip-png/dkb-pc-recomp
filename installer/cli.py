@@ -173,7 +173,10 @@ def main(argv=None):
         if totk:
             ap.error('--dlc is for Bananza')
         args.addons.append(('dlc', args.dlc))
-    for name, path in args.addons:
+    # Checked here only beside the copy. Without --source the launcher builds again from what the install kept
+    # (prepare.keeps_copy) and still passes the files the player picked once, which may be deleted along with the
+    # copy: bananza.py preflight drops those the kept build already holds and refuses the others.
+    for name, path in args.addons if args.source else ():
         if not path.is_file():
             ap.error(f'--{name} {path}: no such file', wrong_input=name)
     # The launcher input each file came from, for `wrong-input` lines; a plain --nup beside the copy is none

@@ -1554,6 +1554,34 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
         self.assertEqual((self.dest/'aoc-0'/'romfs.bin').read_bytes(), b'other')
         self.assertEqual(b.statefile.load(self.dest, b.STATE)['sources']['nup_extra'], [str(other.resolve())])
 
+    def test_launcher_rerun_after_the_copy_and_the_add_on_were_deleted(self):
+        # The player deleted the dump and the DLC file after the first build; the launcher's rerun leaves the copy out
+        # (prepare.keeps_copy) and still passes the DLC's old path: the kept build already holds it.
+        base = self.write_nup()
+        dlc = Path(self.work.name) / 'dlc.nup'
+        dlc.write_bytes(build_nup([(2, self.TITLE + 0x1000, 1, {'romfs': {'d.bin': b'dlc'}})]))
+        for name in ('romfs_index.py', 'check_content.py'):
+            shutil.copy(ROOT/'tools'/name, self.root/'tools')
+        self.options.nup = [base, dlc]
+        self.assertEqual(self.run_install()[0], 0)
+        sources = b.statefile.load(self.dest, b.STATE)['sources']
+        self.options.nup, self.options.addons = None, [('dlc', dlc)]
+        for gone in (dlc, base):   # the DLC file alone, then the copy too
+            gone.unlink()
+            self.calls.clear()
+            code, events = self.run_install()
+            self.assertEqual(code, 0, events)
+            self.assertEqual(self.calls, [])
+            self.assertEqual(b.statefile.load(self.dest, b.STATE)['sources'], sources)
+            self.assertEqual((self.dest/'aoc-0'/'romfs.bin').read_bytes(), b'dlc')
+        # A missing file the kept build never had is refused by its own path, so the launcher marks the DLC row.
+        other = Path(self.work.name) / 'other dlc.nup'
+        self.options.addons, self.options.prepare = [('dlc', other)], True
+        self.options.input_files = {str(other.resolve()): 'dlc'}
+        code, lines = self.run_install()
+        self.assertEqual(code, 1)
+        self.assertTrue(any(line.startswith('wrong-input dlc ') for line in lines), lines)
+
     def test_launcher_done_marker_is_written_last_and_removed_at_the_start(self):
         self.options.prepare = True
         marker = self.dest / b.PREPARE_DONE

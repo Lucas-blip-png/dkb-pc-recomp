@@ -521,6 +521,12 @@ class SourceTest(unittest.TestCase):
             self.assertIsNone(options.nup)
             self.assertEqual(options.addons, [('update', update)])
             self.assertIsNone(options.update)
+            # The player deleted the update along with the copy after the first build, and the launcher still passes
+            # its path: the setup decides from what the install kept (bananza.py preflight), not the command line.
+            gone = Path(d) / 'deleted update.nup'
+            with patch('installer.bananza.main', return_value=0) as setup:
+                self.assertEqual(cli_main(['--prepare', f'--update={gone}', '--dest', str(Path(d) / 'game')]), 0)
+            self.assertEqual(setup.call_args.args[0].addons, [('update', gone)])
             # Nothing but --prepare and --dest, on a folder a stopped first build left without its state: still the
             # Bananza setup, which then asks for the copy, not the TotK one.
             with patch('installer.bananza.main', return_value=1) as setup:
@@ -547,7 +553,10 @@ class SourceTest(unittest.TestCase):
             lines = self.prepare_failure([f'--source={d}', '--dest', str(Path(d) / 'game')])
             self.assertTrue(lines[0].startswith('wrong-input game Invalid command line: --source '), lines)
             self.assertEqual(lines[-1], lines[0][len('wrong-input game '):])
-            lines = self.prepare_failure(['--dlc', str(Path(d) / 'gone.nup'), '--dest', str(Path(d) / 'game')])
+            copy = Path(d) / 'game.nup'
+            copy.touch()
+            lines = self.prepare_failure([f'--source={copy}', '--dlc', str(Path(d) / 'gone.nup'), '--dest',
+                                          str(Path(d) / 'game')])
             self.assertTrue(lines[0].startswith('wrong-input dlc '), lines)
             lines = self.prepare_failure(['--jobs', 'x', '--dest', d])
             self.assertEqual(len(lines), 1)
