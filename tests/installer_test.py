@@ -512,6 +512,11 @@ class SourceTest(unittest.TestCase):
             self.assertIsNone(options.nup)
             self.assertEqual(options.addons, [('update', update)])
             self.assertIsNone(options.update)
+            # Nothing but --prepare and --dest, on a folder a stopped first build left without its state: still the
+            # Bananza setup, which then asks for the copy, not the TotK one.
+            with patch('installer.bananza.main', return_value=1) as setup:
+                self.assertEqual(cli_main(['--prepare', '--dest', str(Path(d) / 'game')]), 1)
+            setup.assert_called_once()
 
     def test_update_with_totk_options_stays_the_totk_update(self):
         with tempfile.TemporaryDirectory() as d:

@@ -191,8 +191,10 @@ def main(argv=None):
         if found:
             Reporter().warning('warn.update_available', tag=found[0], url=found[1])
 
+    # --prepare is RecompLauncher's step, which only Bananza's recomplauncher.json declares: a run without the copy
+    # (prepare.keeps_copy) on a folder that has no finished state yet is the Bananza setup asking for the copy too
     if (args.game == 'bananza' or args.nup or args.addons or args.nup_package or args.exefs or args.romfs or
-            (args.game is None and (args.dest / 'dkb-install.json').is_file())):
+            (args.game is None and (args.dest / 'dkb-install.json').is_file()) or (args.prepare and not totk)):
         if args.game == 'totk':
             ap.error('--nup/--exefs/--romfs require --game bananza')
         from .bananza import main as bananza_main

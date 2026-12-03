@@ -27,7 +27,7 @@ PROGRESS_EVERY = 0.5   # seconds between two progress events of one phase
 # preflight and nup_source); LauncherReporter reports them as `wrong-input game`.
 COPY_ERRORS = ('dkb.nup_invalid', 'dkb.nup_version', 'dkb.nup_zstd', 'dkb.exefs_invalid', 'dkb.romfs_empty',
                'dkb.romfs_incomplete', 'dkb.pack_invalid', 'dkb.need_folders', 'dkb.update_unsupported',
-               'dkb.addon_needs_copy')
+               'dkb.need_nup', 'dkb.addon_needs_copy')
 
 
 def load_catalog(path=CATALOG):
