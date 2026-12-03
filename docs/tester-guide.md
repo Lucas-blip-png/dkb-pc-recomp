@@ -110,8 +110,14 @@ they are defaults for every setting `dkb.ini` does not set, all fullscreen with 
 
 These are starting points, not measurements, and your numbers replace them. Send the same measurements as for the
 Deck, with the model, the power mode (watts), the Windows version, and the profile line from the log; `fps_limit` 30, 40,
-48 and 60 and `preset = lowspec` are the useful comparisons. `device_profile = desktop` turns the profile off. The
-settings menu (F1, or the controller shortcut in [controls.md](controls.md)) works with the built-in controls.
+48 and 60 and `preset = lowspec` are the useful comparisons. `device_profile = desktop` turns the profile off.
+
+The settings menu works with the built-in controls. On all of these machines the built-in controller is an Xbox-style
+pad, so the shortcut is **View + Menu together** (the two small buttons, the Switch's Minus + Plus). The Xbox or Guide
+button may open the maker's own overlay instead (Armoury Crate on the Ally, Legion Space on the Legion Go, MSI Center M
+on the Claw) or the Game Bar; the game only gets it when that overlay leaves it alone. The profiles set
+`menu_scale = 120`, a fifth larger than on a desktop; any value from 50 to 200 works if the text is still too small
+or the menu too big. [controls.md](controls.md) has the rest of the menu's shortcuts.
 
 ## Switches for the developer's questions
 
