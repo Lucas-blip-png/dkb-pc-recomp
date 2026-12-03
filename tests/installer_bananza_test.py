@@ -1629,6 +1629,22 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
         self.assertEqual(self.run_install()[0], 1)
         self.assertFalse(marker.exists())
 
+    def test_launcher_is_told_the_update_has_the_wrong_version(self):
+        # Every file opens and they open together, but the separate update holds an ExeFS of no supported version:
+        # the update's row is the wrong one, not the game's.
+        base = self.write_nup()
+        exefs = tree(self.exefs)
+        exefs['main'] = b'another version'
+        update = Path(self.work.name) / 'update.nup'
+        update.write_bytes(build_nup([(1, self.TITLE | 0x800, 393216, {'exefs': exefs, 'romfs': {'p.bin': b'p'}})]))
+        self.options.nup, self.options.prepare = [base, update], True
+        self.options.input_files = {str(update.resolve()): 'update'}
+        code, lines = self.run_install()
+        self.assertEqual(code, 1)
+        wrong = [line for line in lines if line.startswith('wrong-input ')]
+        self.assertEqual(len(wrong), 1, lines)
+        self.assertTrue(wrong[0].startswith(f'wrong-input update {update.resolve()} holds Bananza '), wrong)
+
     def test_launcher_is_told_which_file_is_wrong(self):
         base = self.write_nup()
         bad = Path(self.work.name) / 'not a dlc.nup'

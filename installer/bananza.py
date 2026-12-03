@@ -301,17 +301,21 @@ def nup_source(layout, paths, select):
         exefs = {'/'.join(parts): idx for parts, idx in tool.merged_entries(container, [plan['exefs']], 'exefs')}
         romfs = tool.packed_entries(tool.merged_entries(container, plan['romfs'], 'romfs'))
         package = plan['exefs']
+        # A wrong version or ExeFS is the fault of the file that holds the ExeFS package (the update when there is
+        # one), so the errors below name that file alone and RecompLauncher marks its row (events.py
+        # LauncherReporter.wrong_input). RomFS errors keep every name: the RomFS is merged from all of them.
+        owner = str(package.container.path) if len(paths) > 1 else path
         version = package.display_version or str(package.version)
         recorded = lambda name: container.file_identity(exefs[name])[1].hex() if name in exefs else None
         game = next((g for g in TARGETS if (layout.tools / 'data' / f'expected-{g}.json').is_file() and
                      json.loads((layout.tools / 'data' / f'expected-{g}.json').read_text(encoding='utf-8'))
                      ['exefs_sha256']['main'] == recorded('main')), None)
         if game is None:
-            raise InstallError('dkb.nup_version', path=str(path), version=version, title_version=package.version)
+            raise InstallError('dkb.nup_version', path=owner, version=version, title_version=package.version)
         hashes = json.loads((layout.tools / 'data' / f'expected-{game}.json').read_text(encoding='utf-8'))['exefs_sha256']
         for name, value in hashes.items():
             if recorded(name) != value:
-                raise InstallError('dkb.exefs_invalid', path=f'{path} (exefs/{name})')
+                raise InstallError('dkb.exefs_invalid', path=f'{owner} (exefs/{name})')
         if any(name.startswith('subsdk') for name in exefs):
             raise InstallError('dkb.update_unsupported')
 

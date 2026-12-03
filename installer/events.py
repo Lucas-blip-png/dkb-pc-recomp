@@ -215,7 +215,10 @@ class LauncherReporter(Reporter):
 
     def wrong_input(self, e):
         """The launcher input an error says is wrong: 'update' or 'dlc' when its path is the file given with --update
-        or --dlc, 'game' for any other error about the player's copy, None otherwise. A file given with a plain --nup
+        or --dlc, 'game' for any other error about the player's copy, None otherwise. The path is the one file at
+        fault where installer/bananza.py nup_source can tell (a file that does not open alone, the file holding the
+        ExeFS package for dkb.nup_version and dkb.exefs_invalid); errors about the RomFS, merged from every file
+        (dkb.romfs_empty, dkb.romfs_incomplete), name them all and so mark the game row. A file given with a plain --nup
         beside the copy is no launcher input (`inputs` maps it to None), so an error naming it has the plain line
         only."""
         if e['id'] not in COPY_ERRORS:
