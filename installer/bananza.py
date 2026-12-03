@@ -36,6 +36,9 @@ DEST_OWNER = '.dkb-install-owner.json'
 SAVES_OWNER = '.dkb-saves-owner.json'
 KEPT_SAVES = ('profile', 'dkb.ini', 'mods')
 NESTED = '.dkb-setup'   # the work folder's parent: beside the install folder, or inside it for the AppImage
+# Written last by a --prepare run that finished, and removed when the next one starts: RecompLauncher's prepare.done
+# (recomplauncher.json), so a run that stopped, or a game built before this file existed, counts as not set up
+PREPARE_DONE = '.dkb-setup-done'
 GAME = 'dkb100'
 TARGETS = (GAME, 'dkb458752')   # 1.0.0 and 3.2.0 (title version 458752); tools/data/expected-<target>.json
 NUP_SELECT = ('latest', 'base')
@@ -108,8 +111,8 @@ def plain_tree(root):
 
 def plain_destination(dest, dlls=()):
     # profile/ and caches belong to the player and are never traversed or written by setup.
-    files = (STATE, STATE + '.tmp', DEST_OWNER, DEST_OWNER + '.tmp', SAVES_OWNER, '.dkb-setup.lock', 'dkb.ini',
-             'dkb.ini.tmp', 'totk.ini',
+    files = (STATE, STATE + '.tmp', DEST_OWNER, DEST_OWNER + '.tmp', SAVES_OWNER, '.dkb-setup.lock', PREPARE_DONE,
+             'dkb.ini', 'dkb.ini.tmp', 'totk.ini',
              'totk.ini.tmp', 'romfs-index.bin', 'seed-nvn2.bin', 'dkb' + EXE, 'dkb_xlate' + EXE, 'dkb_xlate.id', *(p.name for p in dlls))
     for name in ('exefs', 'romfs', *WIDE_FOLDERS, *PROMPT_ARGS, *XBOX_PROMPT_ARGS, KEYBOARD_FOLDER,
                  *files, *(name + '.setup-part' for name in files)):
@@ -284,23 +287,36 @@ def nup_source(layout, paths, select):
     try:
         container = tool.open_containers(paths)
     except (tool.NupError, OSError, ValueError, UnicodeDecodeError) as e:
+        if len(paths) > 1:
+            # Name the one file that cannot be opened by itself, so RecompLauncher's row for it is the one marked
+            # wrong (events.py LauncherReporter.wrong_input); files that only fail together keep all names.
+            for one in paths:
+                try:
+                    tool.open_containers([one]).close()
+                except (tool.NupError, OSError, ValueError, UnicodeDecodeError):
+                    path = str(one)
+                    break
         raise InstallError('dkb.nup_invalid', path=str(path), detail=str(e)) from None
     try:
         plan = tool.install_plan(container, select)
         exefs = {'/'.join(parts): idx for parts, idx in tool.merged_entries(container, [plan['exefs']], 'exefs')}
         romfs = tool.packed_entries(tool.merged_entries(container, plan['romfs'], 'romfs'))
         package = plan['exefs']
+        # A wrong version or ExeFS is the fault of the file that holds the ExeFS package (the update when there is
+        # one), so the errors below name that file alone and RecompLauncher marks its row (events.py
+        # LauncherReporter.wrong_input). RomFS errors keep every name: the RomFS is merged from all of them.
+        owner = str(package.container.path) if len(paths) > 1 else path
         version = package.display_version or str(package.version)
         recorded = lambda name: container.file_identity(exefs[name])[1].hex() if name in exefs else None
         game = next((g for g in TARGETS if (layout.tools / 'data' / f'expected-{g}.json').is_file() and
                      json.loads((layout.tools / 'data' / f'expected-{g}.json').read_text(encoding='utf-8'))
                      ['exefs_sha256']['main'] == recorded('main')), None)
         if game is None:
-            raise InstallError('dkb.nup_version', path=str(path), version=version, title_version=package.version)
+            raise InstallError('dkb.nup_version', path=owner, version=version, title_version=package.version)
         hashes = json.loads((layout.tools / 'data' / f'expected-{game}.json').read_text(encoding='utf-8'))['exefs_sha256']
         for name, value in hashes.items():
             if recorded(name) != value:
-                raise InstallError('dkb.exefs_invalid', path=f'{path} (exefs/{name})')
+                raise InstallError('dkb.exefs_invalid', path=f'{owner} (exefs/{name})')
         if any(name.startswith('subsdk') for name in exefs):
             raise InstallError('dkb.update_unsupported')
 
@@ -371,6 +387,32 @@ def preflight(layout, options, dest, temp, rep):
     if (nup_arg or nup_package) and (options.exefs or options.romfs):
         raise InstallError('dkb.nup_and_folders')
     recorded = old['sources'] if old else {}
+    # --update or --dlc without the copy (cli.py leaves them in options.addons): RecompLauncher builds again from what
+    # the last run kept (prepare.keeps_copy), and still passes an update or DLC file the player picked. They go with
+    # the recorded .nup while it is there. Without it, a file the kept build already holds needs nothing more, and a
+    # new one needs the copy again: the extraction reads it together with the base.
+    # A picked file that is gone (deleted with the copy after the first build) and that the kept build already holds
+    # changes nothing: when every picked file is in the kept build and one is gone, the run uses the recorded sources
+    # as a whole, so no file the last build read is left out. Otherwise a missing file is refused by its own path,
+    # which names its launcher row (events.py LauncherReporter.wrong_input): a new file is read together with the
+    # others, so each of them has to be there.
+    addons = [path for _, path in getattr(options, 'addons', None) or ()]
+    if addons and not (nup_arg or options.exefs or options.romfs):
+        kept = {os.path.normcase(p) for p in recorded.get('nup_extra', ())}
+        if (not all(p.is_file() for p in addons) and
+                all(os.path.normcase(str(p.resolve())) in kept for p in addons)):
+            addons = []
+        for p in addons:
+            if not p.is_file():
+                raise InstallError('dkb.need_nup', path=str(p.resolve()))
+    if addons and not (nup_arg or options.exefs or options.romfs):
+        base = Path(recorded['nup']) if recorded.get('nup') else None
+        if base and base.is_file():
+            nup_arg = [base, *addons]
+        else:
+            kept = {os.path.normcase(p) for p in recorded.get('nup_extra', ())}
+            if any(os.path.normcase(str(p.resolve())) not in kept for p in addons):
+                raise InstallError('dkb.addon_needs_copy')
     use_recorded_source = not (nup_arg or options.exefs or options.romfs)
     if use_recorded_source and recorded.get('nup'):
         nup_arg = [Path(recorded['nup']), *map(Path, recorded.get('nup_extra', ()))]
@@ -1558,6 +1600,9 @@ def add_mod_main(options):
 
 def main(options):
     rep = LauncherReporter() if getattr(options, 'prepare', False) else Reporter()
+    if isinstance(rep, LauncherReporter):
+        rep.inputs = getattr(options, 'input_files', None) or {}
+    done = None
     locks = []
     started = time.monotonic()
     try:
@@ -1567,6 +1612,13 @@ def main(options):
         ensure_plain(options.dest.absolute())
         dest = options.dest.resolve()
         ensure_plain(dest / STATE)
+        if getattr(options, 'prepare', False):
+            # First, before anything can stop the run: a --prepare run that ends on a wrong input (preflight, the
+            # layout, the state file) must not leave the marker of an older build, or RecompLauncher counts the game
+            # as set up and Play starts that build. cli.main removes it too, for a command line it refuses.
+            done = dest / PREPARE_DONE
+            ensure_plain(done)
+            done.unlink(missing_ok=True)
         previous = statefile.load(dest, STATE)
         options = copy.copy(options)
         found = layouts.find(options.root)
@@ -1641,6 +1693,12 @@ def main(options):
         result = 'failed'
     if result == 'ok':
         unpack_mod_zips(dest, rep)
+        if done is not None:
+            try:
+                done.write_text(layout.release + '\n', encoding='utf-8')
+            except OSError as e:
+                rep.error('internal', {'exception': type(e).__name__, 'detail': str(e)})
+                result = 'failed'
     rep.emit('end', result=result, seconds=round(time.monotonic() - started, 1))
     rep.close()
     for lock in locks:
