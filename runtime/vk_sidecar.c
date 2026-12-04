@@ -1,4 +1,16 @@
 // Output-resolution Vulkan sidecar render-target pool for pre-tonemap temporal upscaling.
+//
+// Ownership and lifetime:
+// - vk_sidecar.c owns every sidecar VkImage, VmaAllocation, and cached VkImageView in g_entries (guarded by g_lock).
+//   Allocations are host-only device-local images separate from NVN guest pools, keyed by guest image, address,
+//   format, extents, mip/layer counts, aspect, and storage usage so guest pool aliasing never collides.
+// - Live entries are reused across frames; post_epoch scopes which sidecars are visible in STAGE_POST_UPSCALE of
+//   the current frame.
+// - When a guest texture is destroyed (vk_sidecar_image_gone via vk_exec_image_gone) or the swapchain/mode rebuilds
+//   (vk_sidecar_invalidate via vk_present.c create_swapchain), retired entries defer-free their VkImageView and
+//   VkImage+VmaAllocation via vk_defer_view/vk_defer_image until in-flight GPU work finishes, and bump g_sidecar_gen.
+// - On device teardown (vk_sidecar_release via vk_device.c destroy_all after vkDeviceWaitIdle), all remaining views
+//   and images are destroyed immediately via vkDestroyImageView/vmaDestroyImage.
 #include "vk.h"
 
 #include <stdlib.h>
@@ -55,14 +67,19 @@ static void refresh_cfg_cache(void) {
 
 int vk_pre_tonemap_active(void) {
     refresh_cfg_cache();
-    return __atomic_load_n(&g_cfg_cache.pre_tonemap, __ATOMIC_RELAXED) && vk_dlss_wanted();
+    if (!__atomic_load_n(&g_cfg_cache.pre_tonemap, __ATOMIC_RELAXED) || !vk_dlss_wanted()) return 0;
+    if (strcmp(rt_game_target, "dkb458752") != 0) {
+        static int warned;
+        if (!__atomic_exchange_n(&warned, 1, __ATOMIC_RELAXED))
+            rt_log("dlss: pre-tonemap DLSS requires Bananza 3.2.0 (dkb458752); %s stays on standard post-tonemap DLSS",
+                   rt_game_target);
+        return 0;
+    }
+    return 1;
 }
 
 int vk_pre_tonemap_dof_post(void) {
-    refresh_cfg_cache();
-    return __atomic_load_n(&g_cfg_cache.pre_tonemap, __ATOMIC_RELAXED) &&
-           __atomic_load_n(&g_cfg_cache.dof_post, __ATOMIC_RELAXED) &&
-           vk_dlss_wanted();
+    return vk_pre_tonemap_active() && __atomic_load_n(&g_cfg_cache.dof_post, __ATOMIC_RELAXED);
 }
 
 uint32_t vk_sidecar_scale_dim(uint32_t dim, uint32_t scene_dim, uint32_t out_dim) {
@@ -404,6 +421,7 @@ uint64_t vk_sidecar_begin_post_epoch(void) {
     plat_mutex_lock(&g_lock);
     uint64_t epoch = ++g_post_epoch;
     if (!epoch) epoch = ++g_post_epoch;
+    __atomic_add_fetch(&g_sidecar_gen, 1, __ATOMIC_RELEASE);
     plat_mutex_unlock(&g_lock);
     return epoch;
 }
@@ -412,7 +430,10 @@ void vk_sidecar_mark_post(VkImage sidecar_image, uint64_t post_epoch) {
     if (sidecar_image == VK_NULL_HANDLE || !post_epoch) return;
     plat_mutex_lock(&g_lock);
     SidecarEntry *e = find_by_image_locked(sidecar_image);
-    if (e && e->post_epoch != post_epoch) e->post_epoch = post_epoch;
+    if (e && e->post_epoch != post_epoch) {
+        e->post_epoch = post_epoch;
+        __atomic_add_fetch(&g_sidecar_gen, 1, __ATOMIC_RELEASE);
+    }
     plat_mutex_unlock(&g_lock);
 }
 

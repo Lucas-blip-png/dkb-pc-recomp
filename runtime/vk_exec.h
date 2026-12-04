@@ -37,6 +37,7 @@ typedef struct {
     uint32_t level, base_layer, layers;  // subresource of the view; of a 3D image: depth planes
     uint8_t is3d;                        // a 3D image (colour only), viewed through 2D views of its slices
     uint8_t blocks;                      // a BC image viewed as one texel per block (VkTexImage.block_views)
+    uint8_t is_sidecar;                  // target image was swapped to an output-resolution sidecar
     uint32_t width, height, samples;     // extent of that level; with blocks, in blocks
     int32_t nvn_format;                  // NVNformat of the view (VkPipeState.color_fmt / depth_fmt)
     const VkTexImage *img;               // the image (fb_usage, fb_learned)
@@ -148,14 +149,20 @@ typedef struct {
     uint64_t post_epoch;
     VkImage scene_image;
     VkFormat scene_format;
-    const VkTexImage *scene_depth;
+    VkImage depth_image;
+    VkFormat depth_format;
+    VkImageAspectFlags depth_aspect;
+    VkImageUsageFlags depth_usage;
+    uint32_t depth_w, depth_h, depth_level, depth_layer;
     uint32_t in_w, in_h;
     uint32_t out_w, out_h;
     VkTexImage hdr_out;
 } VkPreTonemapInfo;
 const VkPreTonemapInfo *vk_exec_pre_tonemap(const VkExec *ex);
+int vk_exec_pre_tonemap_armed(void);
 void vk_exec_draw_reset_dof2(void);
 void vk_exec_draw_replay_dof2(VkExec *ex);
+void vk_exec_draw_fallback_dof2(VkExec *ex);
 // Full memory barrier (all commands, all memory); ends the open pass first. Copies and dispatches order themselves with
 // it. Skipped when nothing was recorded since the last one.
 void vk_exec_barrier(VkExec *ex);

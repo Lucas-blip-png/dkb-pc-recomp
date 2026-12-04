@@ -2448,7 +2448,8 @@ static VkDescriptorBufferInfo ubo_info(VkExec *ex, int st, int slot) {
         }
         const p_bind_buf *b = &ex->ubo[st][slot - 3];
         if (slot == 3 && st == NVN_STAGE_VS && b->addr && b->size >= 0x80 && b->size <= 0x10000 &&
-            ex->upscale_stage == VK_UPSCALE_STAGE_POST && vk_pre_tonemap_active() && ex->prog) {
+            ex->upscale_stage == VK_UPSCALE_STAGE_POST && vk_pre_tonemap_active() && ex->prog &&
+            !strcmp(rt_game_target, "dkb458752")) {
             const VkPreTonemapInfo *pre = vk_exec_pre_tonemap(ex);
             if (pre->active && pre->in_w && pre->in_h && pre->out_w && pre->out_h &&
                 (pre->out_w != pre->in_w || pre->out_h != pre->in_h)) {
@@ -2456,6 +2457,9 @@ static VkDescriptorBufferInfo ubo_info(VkExec *ex, int st, int slot) {
                 float sx = (float)pre->in_w / (float)pre->out_w;
                 float sy = (float)pre->in_h / (float)pre->out_h;
                 uint32_t sz = (uint32_t)(b->size < max ? b->size : max);
+                // Origins measured on Bananza 3.2.0 (dkb458752):
+                // 0x133371e274b8aaf9 / 0x7aa27135944f3c02: bloom separable H/V blur VS (c3[7].xy at 0x70/0x74).
+                // 0x451458d0a15863d8: DoF2 downsample VS (c3[8].xy at 0x80/0x8c).
                 if (b->size <= 4096 &&
                     (vs_org == 0x133371e274b8aaf9ull || vs_org == 0x7aa27135944f3c02ull)) {
                     if (shadow_ubo_scale_c3(ex, b, sz, 0x70, 1, sx, sy, &bi)) return bi;
@@ -4633,7 +4637,8 @@ static void record_fixed(VkExec *ex) {
     // colour 1.9 to 2.0 times the offset, depth 1.0). Scene draws that use the stencil alone or leave depth off (the
     // sky, some effects) are not jittered either.
     if (ex->depth.image && ex->pipe.ds.dt && vk_temporal_wanted() &&
-        !(vk_pre_tonemap_active() && ex->upscale_stage != VK_UPSCALE_STAGE_PRE))
+        (!vk_pre_tonemap_active() ||
+         (ex->upscale_stage == VK_UPSCALE_STAGE_PRE && vk_exec_pre_tonemap_armed())))
         vk_dlss_jitter(ex->depth.image, j);
     if (j[0] != dc->B.jit[0] || j[1] != dc->B.jit[1]) ex->dirty |= VK_EXEC_DIRTY_VIEWPORT;
     if (ex->dirty & VK_EXEC_DIRTY_VIEWPORT) {
@@ -5234,6 +5239,8 @@ fall:
     merge_count(why, 1);
 }
 
+static inline int dof_is_replaying(void);
+
 static int prepare_draw_impl(VkExec *ex, int prim, int32_t count, int restart) {
     DrawCtx *const dc = DC_OF(ex);
     if (ex->render_disabled || ex->skip_shadow) return 0;
@@ -5439,7 +5446,10 @@ static int prepare_draw_impl(VkExec *ex, int prim, int32_t count, int restart) {
         dc->B.st_is_pm = dc->PM.valid && !dc->MR.want;
     }
     // Before the jitter in record_fixed. A slice's draws were noted when the pass was collected (vk_exec.c par_take).
-    if (ex->depth.image && !IN_SLICE(dc) && vk_temporal_wanted()) vk_dlss_scene_draw(ex);
+    if (ex->depth.image && !IN_SLICE(dc) && vk_temporal_wanted() &&
+        (!vk_pre_tonemap_active() ||
+         (!dof_is_replaying() && ex->upscale_stage == VK_UPSCALE_STAGE_PRE && vk_exec_pre_tonemap_armed())))
+        vk_dlss_scene_draw(ex);
     record_fixed(ex);
     repeat_stats(ex, info);
     DP_MARK(DP_STATE);
@@ -5638,7 +5648,10 @@ typedef struct {
 static struct {
     int replaying;
     DofCapPass down, blend;
+    DofExecSnap saved;
 } dof_cap;
+
+static inline int dof_is_replaying(void) { return dof_cap.replaying; }
 
 static void dof_snap_save(const VkExec *ex, DofExecSnap *s) {
     s->rt = ex->rt;
@@ -5729,13 +5742,15 @@ static void dof_snap_load(VkExec *ex, const DofExecSnap *s) {
 }
 
 static int dof_post_capture(VkExec *ex, uint32_t op, const void *payload) {
+    if (ex->render_disabled || ex->skip_shadow) return 0;
     int32_t count = op == OP_DRAW ? ((const p_draw *)payload)->count : ((const p_draw_idx *)payload)->count;
     if (count <= 0 || count > 6) return 0;
     DrawCtx *const dc = DC_OF(ex);
-    if (dof_cap.replaying || OFF_MAIN(dc) || !vk_pre_tonemap_dof_post() ||
-        ex->upscale_stage != VK_UPSCALE_STAGE_PRE || !ex->prog)
+    if (dof_cap.replaying || OFF_MAIN(dc) || !vk_pre_tonemap_dof_post() || !vk_exec_pre_tonemap_armed() ||
+        ex->upscale_stage != VK_UPSCALE_STAGE_PRE || !ex->prog || strcmp(rt_game_target, "dkb458752"))
         return 0;
     uint64_t fso = stage_origin(dc, ex->prog, NVN_STAGE_FS);
+    // DoF2 FS origins measured on Bananza 3.2.0 (dkb458752): downsample (pass 0052) and CoC blend (pass 0053).
     int is_down = fso == 0x561ff6c3dd48ba51ull;
     int is_blend = fso == 0xdca1b893e55463efull;
     if (!is_down && !is_blend) return 0;
@@ -5748,6 +5763,7 @@ static int dof_post_capture(VkExec *ex, uint32_t op, const void *payload) {
     return 1;
 }
 #else
+static inline int dof_is_replaying(void) { return 0; }
 static inline int dof_post_capture(VkExec *ex, uint32_t op, const void *payload) {
     (void)ex;
     (void)op;
@@ -5933,22 +5949,45 @@ static int depth_blit_ok(VkFormat src_fmt, VkFormat dst_fmt) {
            (dfp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) != 0;
 }
 
+void vk_exec_draw_fallback_dof2(VkExec *ex) {
+    if (!dof_cap.down.valid && !dof_cap.blend.valid) return;
+    dof_snap_save(ex, &dof_cap.saved);
+    uint8_t saved_stage = ex->upscale_stage;
+    ex->upscale_stage = VK_UPSCALE_STAGE_PRE;
+    dof_cap.replaying = 1;
+
+    vk_exec_barrier(ex);
+    if (dof_cap.down.valid) {
+        dof_snap_load(ex, &dof_cap.down.snap);
+        if (dof_cap.down.op == OP_DRAW) op_draw(ex, &dof_cap.down.arg.d);
+        else op_draw_idx(ex, &dof_cap.down.arg.di);
+        vk_exec_pass_end(ex);
+        vk_exec_barrier(ex);
+    }
+    if (dof_cap.blend.valid) {
+        dof_snap_load(ex, &dof_cap.blend.snap);
+        if (dof_cap.blend.op == OP_DRAW) op_draw(ex, &dof_cap.blend.arg.d);
+        else op_draw_idx(ex, &dof_cap.blend.arg.di);
+        vk_exec_pass_end(ex);
+        vk_exec_barrier(ex);
+    }
+
+    dof_cap.replaying = 0;
+    dof_cap.down.valid = 0;
+    dof_cap.blend.valid = 0;
+    ex->upscale_stage = saved_stage;
+    dof_snap_load(ex, &dof_cap.saved);
+}
+
 void vk_exec_draw_replay_dof2(VkExec *ex) {
-    if (!dof_cap.down.valid || !dof_cap.blend.valid || !vk_pre_tonemap_dof_post()) {
-        vk_exec_draw_reset_dof2();
-        return;
-    }
+    if (!dof_cap.down.valid && !dof_cap.blend.valid) return;
     const VkPreTonemapInfo *pre = vk_exec_pre_tonemap(ex);
-    if (!pre->active || ex->upscale_stage != VK_UPSCALE_STAGE_POST) {
-        vk_exec_draw_reset_dof2();
+    if (!pre->active || ex->upscale_stage != VK_UPSCALE_STAGE_POST ||
+        !dof_cap.down.valid || !dof_cap.blend.valid) {
+        vk_exec_draw_fallback_dof2(ex);
         return;
     }
-    DofExecSnap *saved = malloc(sizeof *saved);
-    if (!saved) {
-        vk_exec_draw_reset_dof2();
-        return;
-    }
-    dof_snap_save(ex, saved);
+    dof_snap_save(ex, &dof_cap.saved);
     dof_cap.replaying = 1;
 
     // 1. DoF2 downsample: samples DLSS pInOutput (via pre->scene redirect) -> DoF2 downsample sidecar.
@@ -5962,17 +6001,18 @@ void vk_exec_draw_replay_dof2(VkExec *ex) {
     // 2. DoF2 CoC blend: nearest-blit pre-DLSS scene depth into depth sidecar, then blend onto pInOutput.
     dof_snap_load(ex, &dof_cap.blend.snap);
     vk_exec_resolve_targets(ex);
-    if (pre->scene_depth && ex->depth.image && pre->scene_depth->image != ex->depth.image) {
-        if ((pre->scene_depth->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) &&
+    if (pre->depth_image && ex->depth.image && pre->depth_image != ex->depth.image) {
+        if ((pre->depth_usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) &&
+            (pre->depth_aspect & VK_IMAGE_ASPECT_DEPTH_BIT) &&
             (ex->depth.aspect & VK_IMAGE_ASPECT_DEPTH_BIT) &&
-            depth_blit_ok(pre->scene_depth->format, ex->depth.format)) {
+            depth_blit_ok(pre->depth_format, ex->depth.format)) {
             VkImageBlit bl = {
-                .srcSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1},
+                .srcSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, pre->depth_level, pre->depth_layer, 1},
                 .dstSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, ex->depth.level, ex->depth.base_layer, 1},
             };
-            bl.srcOffsets[1] = (VkOffset3D){(int32_t)pre->scene_depth->width, (int32_t)pre->scene_depth->height, 1};
+            bl.srcOffsets[1] = (VkOffset3D){(int32_t)pre->depth_w, (int32_t)pre->depth_h, 1};
             bl.dstOffsets[1] = (VkOffset3D){(int32_t)ex->depth.width, (int32_t)ex->depth.height, 1};
-            vkCmdBlitImage(ex->cb, pre->scene_depth->image, VK_IMAGE_LAYOUT_GENERAL, ex->depth.image,
+            vkCmdBlitImage(ex->cb, pre->depth_image, VK_IMAGE_LAYOUT_GENERAL, ex->depth.image,
                            VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_NEAREST);
             ex->recorded++;
             vk_exec_barrier(ex);
@@ -5991,8 +6031,7 @@ void vk_exec_draw_replay_dof2(VkExec *ex) {
     dof_cap.replaying = 0;
     dof_cap.down.valid = 0;
     dof_cap.blend.valid = 0;
-    dof_snap_load(ex, saved);
-    free(saved);
+    dof_snap_load(ex, &dof_cap.saved);
 }
 #endif
 
@@ -6215,6 +6254,28 @@ static void copy_image_general(VkCommandBuffer cb, VkImage src, VkImage dst, uin
                            VK_ACCESS_2_TRANSFER_READ_BIT);
 }
 
+static void blit_image_general(VkCommandBuffer cb, VkImage src, uint32_t sw, uint32_t sh, VkImage dst, uint32_t dw,
+                               uint32_t dh) {
+    vk_sidecar_barrier(cb, src, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                       VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
+                       VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    vk_sidecar_barrier(cb, dst, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                       VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                       VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+                       VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    VkImageBlit bl = {
+        .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+        .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+    };
+    bl.srcOffsets[1] = (VkOffset3D){(int32_t)sw, (int32_t)sh, 1};
+    bl.dstOffsets[1] = (VkOffset3D){(int32_t)dw, (int32_t)dh, 1};
+    vkCmdBlitImage(cb, src, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_LINEAR);
+    vk_sidecar_barrier(cb, dst, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                       VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                       VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                       VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+}
+
 static int dlss_upscale(VkExec *ex, const GfxShader *cs, const VkPipeInfo *info, const p_dispatch *d) {
     if (!vk_temporal_wanted()) return 0;
     if (!game_upscaler(ex, cs, info, d)) {
@@ -6236,15 +6297,40 @@ static int dlss_upscale(VkExec *ex, const GfxShader *cs, const VkPipeInfo *info,
     if (vk_pre_tonemap_active() && ex->upscale_stage == VK_UPSCALE_STAGE_POST && vk_exec_pre_tonemap(ex)->active) {
         const VkPreTonemapInfo *pre = vk_exec_pre_tonemap(ex);
         VkTexImage sc_s;
-        if (vk_sidecar_find_post(s, pre->post_epoch, pre->in_w, pre->in_h, pre->out_w, pre->out_h, &sc_s))
-            s = &sc_s;
+        int has_sc = vk_sidecar_find_post(s, pre->post_epoch, pre->in_w, pre->in_h, pre->out_w, pre->out_h, &sc_s);
+        if (has_sc) s = &sc_s;
         ex->upscale_stage = VK_UPSCALE_STAGE_UI;
         if (s->width == t->width && s->height == t->height && s->format == t->format) {
-            copy_image_general(ex->cb, s->image, t->image, t->width, t->height);
+            if (s->image != t->image) copy_image_general(ex->cb, s->image, t->image, t->width, t->height);
             vk_fsr3fi_note_picture(ex->cb, t);
             ex->recorded++;
             return 1;
         }
+        if (has_sc) {
+            vk_exec_pass_end(ex);
+            if ((s->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) && (t->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) &&
+                blit_ok(s->format, 0) && blit_ok(t->format, 1)) {
+                static int logged;
+                if (!logged++)
+                    rt_log("dlss: pre-tonemap upscale hand-off blitting sidecar %ux%u fmt %d -> %ux%u fmt %d",
+                           s->width, s->height, (int)s->format, t->width, t->height, (int)t->format);
+                if (s->image != t->image)
+                    blit_image_general(ex->cb, s->image, s->width, s->height, t->image, t->width, t->height);
+                vk_fsr3fi_note_picture(ex->cb, t);
+                ex->recorded++;
+                return 1;
+            }
+            static int warned;
+            if (!warned++)
+                rt_log("dlss: pre-tonemap upscale hand-off blit unavailable (%ux%u fmt %d -> %ux%u fmt %d); "
+                       "falling back to the game's upscaler",
+                       s->width, s->height, (int)s->format, t->width, t->height, (int)t->format);
+        }
+        return 0;
+    }
+    if (vk_pre_tonemap_active()) {
+        // Unarmed frame (menu, cutscene, split submit): skip post-tonemap DLSS to avoid hdr 0/1 feature thrashing.
+        vk_dlss_reset_history();
         return 0;
     }
     if (vk_fsr4_wanted()) return vk_fsr4_record(ex->cb, ex->fence, s, t);   // AMD FSR 4 (vk_fsr4.c)

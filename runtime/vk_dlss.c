@@ -847,6 +847,13 @@ void vk_temporal_done(const VkTemporalIn *t, uint32_t w, uint32_t h, uint32_t ow
     vk_fsr3fi_note(t, w, h);   // AMD's frame interpolation takes the same depth and motion at this frame's present
 }
 
+void vk_dlss_reset_history(void) {
+    S.have = 0;
+    J.used = 0;
+    J.prev_ok = 0;
+    jdepth_set(VK_NULL_HANDLE);
+}
+
 #ifdef _WIN32
 static int dlss_eval_impl(VkCommandBuffer cb, uint64_t fence, const VkTexImage *in, const VkTexImage *out, int hdr,
                           int note_hudless) {
@@ -935,6 +942,7 @@ static int dlss_eval_impl(VkCommandBuffer cb, uint64_t fence, const VkTexImage *
 }
 
 int vk_dlss_record(VkCommandBuffer cb, uint64_t fence, const VkTexImage *in, const VkTexImage *out) {
+    if (vk_pre_tonemap_active()) return 0;
     return dlss_eval_impl(cb, fence, in, out, 0, 1);
 }
 
