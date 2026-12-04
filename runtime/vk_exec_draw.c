@@ -5647,6 +5647,7 @@ typedef struct {
 
 static struct {
     int replaying;
+    int overflowed;
     DofCapPass down, blend;
     DofExecSnap saved;
 } dof_cap;
@@ -5746,14 +5747,22 @@ static int dof_post_capture(VkExec *ex, uint32_t op, const void *payload) {
     int32_t count = op == OP_DRAW ? ((const p_draw *)payload)->count : ((const p_draw_idx *)payload)->count;
     if (count <= 0 || count > 6) return 0;
     DrawCtx *const dc = DC_OF(ex);
-    if (dof_cap.replaying || OFF_MAIN(dc) || !vk_pre_tonemap_dof_post() || !vk_exec_pre_tonemap_armed() ||
-        ex->upscale_stage != VK_UPSCALE_STAGE_PRE || !ex->prog || strcmp(rt_game_target, "dkb458752"))
+    if (dof_cap.replaying || dof_cap.overflowed || OFF_MAIN(dc) || !vk_pre_tonemap_dof_post() ||
+        !vk_exec_pre_tonemap_armed() || ex->upscale_stage != VK_UPSCALE_STAGE_PRE || !ex->prog ||
+        strcmp(rt_game_target, "dkb458752"))
         return 0;
     uint64_t fso = stage_origin(dc, ex->prog, NVN_STAGE_FS);
     // DoF2 FS origins measured on Bananza 3.2.0 (dkb458752): downsample (pass 0052) and CoC blend (pass 0053).
     int is_down = fso == 0x561ff6c3dd48ba51ull;
     int is_blend = fso == 0xdca1b893e55463efull;
     if (!is_down && !is_blend) return 0;
+    // Fixed 1-down + 1-blend capacity: on unexpected extra DoF2 draws, replay any captured draw into the guest target
+    // and let remaining DoF2 draws execute in place rather than dropping or overwriting.
+    if ((is_down && (dof_cap.down.valid || dof_cap.blend.valid)) || (!is_down && dof_cap.blend.valid)) {
+        dof_cap.overflowed = 1;
+        vk_exec_draw_fallback_dof2(ex);
+        return 0;
+    }
     DofCapPass *slot = is_down ? &dof_cap.down : &dof_cap.blend;
     dof_snap_save(ex, &slot->snap);
     slot->op = op;
@@ -5939,6 +5948,7 @@ void vk_exec_draw_reset_dof2(void) {
     dof_cap.down.valid = 0;
     dof_cap.blend.valid = 0;
     dof_cap.replaying = 0;
+    dof_cap.overflowed = 0;
 }
 
 static int depth_blit_ok(VkFormat src_fmt, VkFormat dst_fmt) {

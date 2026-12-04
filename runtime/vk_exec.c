@@ -1527,6 +1527,8 @@ static void pre_dlss_on_set_rt(VkExec *ex) {
         vk_exec_draw_fallback_dof2(ex);
         return;
     }
+    // End any pending feedback-loop attachment layouts and drain earlier writes before NGX reads in_tex/depth.
+    vk_exec_barrier(ex);
     if (vk_dlss_warm(ex->cb, ex->fence)) vk_exec_draw_new_cb(ex), ex->dirty = VK_EXEC_DIRTY_ALL;
 
     int dlss = vk_dlss_record_pre_tonemap(ex->cb, ex->fence, &in_tex, &out_tex);
