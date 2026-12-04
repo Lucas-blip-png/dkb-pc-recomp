@@ -82,9 +82,9 @@ typedef struct {
     view_t v;
     tex_t t;
 } TexSlot;
-// s: vk_sampler_for(&p) once looked up; sp: its point-sampled form (vk_sampler_point_by_id_locked); book_gen: the
-// sampler book generation they were looked up at (a retirement since drops them)
-typedef struct { samp_par p; VkSampler s, sp; uint32_t book_gen; uint8_t used; } SampSlot;
+// s: vk_sampler_for(&p) once looked up; s_post: stage >= STAGE_POST_UPSCALE zero-bias variant;
+// sp: its point-sampled form (vk_sampler_point_by_id_locked); book_gen: the sampler book generation
+typedef struct { samp_par p; VkSampler s, s_post, sp; uint32_t book_gen; uint8_t used; } SampSlot;
 enum { DESC_TEXTURE = 1, DESC_SAMPLER };
 typedef struct {
     uint32_t kind, serial;
@@ -106,7 +106,7 @@ enum { DESC_BUCKET_SHIFT = 20 };
 typedef struct { uint32_t n, cap; DescSlot **v; } DescBucket;
 static nvn_hmap desc_buckets = {.klen = sizeof(uint64_t)};
 // samp_par -> its ParRef (freed at shutdown): the sampler the game's state resolved to at book generation gen.
-typedef struct { VkSampler s; uint32_t gen; } ParRef;
+typedef struct { VkSampler s, s_post; uint32_t gen, gen_post; } ParRef;
 static nvn_hmap samplers = {.klen = sizeof(samp_par)};
 static SamplerBook book;   // the samplers made, one for each distinct create info (sampler_book.h); texture lock held
 static int nreleased;
@@ -2666,7 +2666,7 @@ static VkSampler sampler_admit(VkCtx *c, const SbKey *key) {
     return (VkSampler)(uintptr_t)h;
 }
 
-static VkSampler make_sampler(VkCtx *c, const samp_par *d) {
+static VkSampler make_sampler(VkCtx *c, const samp_par *d, int stage_post) {
     sampler_features(c);
     VkSamplerCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     si.magFilter = d->magf == NVN_MAG_FILTER_LINEAR ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
@@ -2713,7 +2713,7 @@ static VkSampler make_sampler(VkCtx *c, const samp_par *d) {
     // log2(renderResolution / displayResolution) - 1.0), one stop sharper than auto: -1.58 at Quality's 1.5, -1.0 with
     // no upscale (dlss_mode = dlaa). It is applied with any temporal upscaler, DLSS too, with the same gate as auto.
     static float upscale_bias = 1;   // 1: not read yet; else <= 0
-    if (upscale_bias > 0) {
+    if (!vk_pre_tonemap_active() && upscale_bias > 0) {
         upscale_bias = 0;
         const char *res = cfg_value("DKB_SCENE_RES");
         const char *mode = cfg_value("DKB_LOD_BIAS");
@@ -2729,8 +2729,28 @@ static VkSampler make_sampler(VkCtx *c, const samp_par *d) {
                        "(DKB_LOD_BIAS=%s)", (double)upscale_bias, (double)ratio, amd ? "amd" : "auto");
         }
     }
-    if (upscale_bias < 0 && si.minFilter == VK_FILTER_LINEAR && mf > NVN_MIN_FILTER_LINEAR && !d->cmp_mode)
+    if (vk_pre_tonemap_active()) {
+        if (stage_post) {
+            if (!d->cmp_mode) si.mipLodBias = 0.0f;
+        } else {
+            const char *res = cfg_value("DKB_SCENE_RES");
+            if (!rt_game_version && strcmp(res, "full")) {
+                static float pre_bias = 1.0f;
+                if (pre_bias > 0.0f) {
+                    float ratio = strcmp(res, "auto") ? (float)atof(res) : dkb_dlss_mode_ratio(cfg_value("DKB_DLSS_MODE"));
+                    if (!(ratio >= 1.0f && ratio <= 3.0f)) ratio = 1.5f;
+                    pre_bias = sb_pre_tonemap_mip_bias(0, ratio);
+                    if (pre_bias < 0.0f)
+                        rt_log("vk: mipmapped linear samplers get a pre-tonemap mip bias of %.2f for ratio %.2f "
+                               "(0.0 post-upscale)", (double)pre_bias, (double)ratio);
+                }
+                if (pre_bias < 0.0f && si.minFilter == VK_FILTER_LINEAR && mf > NVN_MIN_FILTER_LINEAR && !d->cmp_mode)
+                    si.mipLodBias = fmaxf(-lim, fminf(lim, d->lod_bias + pre_bias));
+            }
+        }
+    } else if (upscale_bias < 0 && si.minFilter == VK_FILTER_LINEAR && mf > NVN_MIN_FILTER_LINEAR && !d->cmp_mode) {
         si.mipLodBias = fmaxf(-lim, fminf(lim, d->lod_bias + upscale_bias));
+    }
     if (d->aniso > 1) {
         si.anisotropyEnable = VK_TRUE;
         si.maxAnisotropy = fminf(d->aniso, c->props.limits.maxSamplerAnisotropy);
@@ -2792,7 +2812,7 @@ void vk_sampler_register(const dpool_ref *pool, int id, const samp_par *s) {
 }
 
 // Caller holds the lock.
-static VkSampler sampler_for(VkCtx *c, const samp_par *s) {
+static VkSampler sampler_for_stage(VkCtx *c, const samp_par *s, int stage_post) {
     samp_par k;
     memset(&k, 0, sizeof k);
     k = *s;
@@ -2804,12 +2824,24 @@ static VkSampler sampler_for(VkCtx *c, const samp_par *s) {
     }
     sampler_stood_in = 0;
     // new, or a retirement since: the book answers again (a hit costs no Vulkan call)
+    if (stage_post) {
+        if (!r->s_post || r->gen_post != book.gen) {
+            VkSampler v = make_sampler(c, &k, 1);
+            if (sampler_stood_in) return v;
+            r->s_post = v, r->gen_post = book.gen;
+        }
+        return r->s_post;
+    }
     if (!r->s || r->gen != book.gen) {
-        VkSampler v = make_sampler(c, &k);
+        VkSampler v = make_sampler(c, &k, 0);
         if (sampler_stood_in) return v;   // another state's sampler: not kept, asked for again next time
         r->s = v, r->gen = book.gen;
     }
     return r->s;
+}
+
+static VkSampler sampler_for(VkCtx *c, const samp_par *s) {
+    return sampler_for_stage(c, s, 0);
 }
 
 VkSampler vk_sampler_for(const samp_par *s) {
@@ -2824,18 +2856,28 @@ VkSampler vk_sampler_for(const samp_par *s) {
 
 // A slot keeps the sampler its parameters map to until it is registered again or the book retires a sampler
 // (book_gen).
-VkSampler vk_sampler_by_id_locked(const dpool_ref *pool, int id) {
+VkSampler vk_sampler_by_id_stage_locked(const dpool_ref *pool, int id, int stage) {
     VkCtx *c = vk_ctx();
     if (!c) return VK_NULL_HANDLE;
     VkSampler v = VK_NULL_HANDLE;
     DescSlot *d = descriptor_slot(pool, id, 1u << 12, 0);
     if (d && d->kind == DESC_SAMPLER) {
         SampSlot *s = &d->u.sampler;
-        if (s->book_gen != book.gen) s->s = s->sp = VK_NULL_HANDLE, s->book_gen = book.gen;
-        if (s->s) v = s->s;
-        else if ((v = sampler_for(c, &s->p)) && !sampler_stood_in) s->s = v;   // a stand-in is not kept in the slot
+        if (s->book_gen != book.gen) s->s = s->s_post = s->sp = VK_NULL_HANDLE, s->book_gen = book.gen;
+        int post = vk_pre_tonemap_active() && stage != VK_UPSCALE_STAGE_PRE;
+        if (post) {
+            if (s->s_post) v = s->s_post;
+            else if ((v = sampler_for_stage(c, &s->p, 1)) && !sampler_stood_in) s->s_post = v;
+        } else {
+            if (s->s) v = s->s;
+            else if ((v = sampler_for_stage(c, &s->p, 0)) && !sampler_stood_in) s->s = v;
+        }
     }
     return v;
+}
+
+VkSampler vk_sampler_by_id_locked(const dpool_ref *pool, int id) {
+    return vk_sampler_by_id_stage_locked(pool, id, VK_UPSCALE_STAGE_PRE);
 }
 
 VkSampler vk_sampler_point_by_id_locked(const dpool_ref *pool, int id) {
@@ -2843,7 +2885,7 @@ VkSampler vk_sampler_point_by_id_locked(const dpool_ref *pool, int id) {
     DescSlot *d = descriptor_slot(pool, id, 1u << 12, 0);
     if (!c || !d || d->kind != DESC_SAMPLER) return VK_NULL_HANDLE;
     SampSlot *s = &d->u.sampler;
-    if (s->book_gen != book.gen) s->s = s->sp = VK_NULL_HANDLE, s->book_gen = book.gen;
+    if (s->book_gen != book.gen) s->s = s->s_post = s->sp = VK_NULL_HANDLE, s->book_gen = book.gen;
     if (!s->sp) {
         samp_par k = s->p;
         k.magf = NVN_MAG_FILTER_NEAREST;

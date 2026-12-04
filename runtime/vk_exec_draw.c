@@ -434,9 +434,9 @@ typedef struct DrawCtx {
     } RS;
     struct {
         uint64_t context, h, tok;
-        uint32_t gen, epoch, sgen;
+        uint32_t gen, epoch, sgen, sc_gen;
         uint16_t type;
-        uint8_t separate, valid;
+        uint8_t separate, valid, upscale_stage;
         VkImage image;
         VkDescriptorImageInfo out;
     } TD[TD_N];
@@ -484,8 +484,9 @@ typedef struct DrawCtx {
     struct {
         const VkPipeInfo *info;
         uint64_t serial, pass, h[MAX_DESC];
-        uint32_t gen, ep, sg, nh, tex_serial;
+        uint32_t gen, ep, sg, sc_gen, nh, tex_serial;
         int nfbl;
+        uint8_t upscale_stage;
         VkImage fbl[9];
     } TR;
 } DrawCtx;
@@ -1621,12 +1622,13 @@ DRAW_SHARED nvn_hmap views_by_image;     // VkImage -> its first ViewNode
 
 // An image view of a registered texture for a shader resource of type `rtype` (GfxShaderRes.type); VK_NULL_HANDLE when
 // the image cannot serve it (the caller binds a stand-in). Texture lock held.
-static VkImageView get_view(VkExec *ex, const VkTexImage *img, const view_t *v, int hv, uint16_t rtype, int storage) {
-    (void)ex;
+static int get_view_params(const VkTexImage *img, const view_t *v, int hv, uint16_t rtype, int storage,
+                           VkImageViewType *vt_out, uint32_t *aspect_out, uint32_t *l0_out, uint32_t *nl_out,
+                           uint32_t *y0_out, uint32_t *ny_out, uint8_t sw[4]) {
     VkImageViewType vt = res_view_type(rtype);
     int ms = (rtype & 0x200) != 0;
-    if ((img->samples > 1) != ms || (storage && ms)) return VK_NULL_HANDLE;
-    if (storage && !(img->usage & VK_IMAGE_USAGE_STORAGE_BIT)) return VK_NULL_HANDLE;
+    if ((img->samples > 1) != ms || (storage && ms)) return 0;
+    if (storage && !(img->usage & VK_IMAGE_USAGE_STORAGE_BIT)) return 0;
     int cube = vt == VK_IMAGE_VIEW_TYPE_CUBE || vt == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
     int ok = 0;
     switch (vt) {
@@ -1639,27 +1641,27 @@ static VkImageView get_view(VkExec *ex, const VkTexImage *img, const view_t *v, 
         break;
     default: ok = img->type == VK_IMAGE_TYPE_2D; break;
     }
-    if (!ok) return VK_NULL_HANDLE;
+    if (!ok) return 0;
     uint32_t l0 = hv && v->set_levels ? v->base_level : 0;
-    if (l0 >= img->levels) return VK_NULL_HANDLE;
+    if (l0 >= img->levels) return 0;
     uint32_t nl = hv && v->set_levels && v->nlevels ? v->nlevels : img->levels - l0;
     if (l0 + nl > img->levels) nl = img->levels - l0;
     if (storage) nl = 1;
     uint32_t y0 = 0, ny = 1;
     if (vt != VK_IMAGE_VIEW_TYPE_3D) {
         y0 = hv && v->set_layers ? v->min_layer : 0;
-        if (y0 >= img->layers) return VK_NULL_HANDLE;
+        if (y0 >= img->layers) return 0;
         uint32_t rest = hv && v->set_layers && v->nlayers ? v->nlayers : img->layers - y0;
         if (y0 + rest > img->layers) rest = img->layers - y0;
         if (vt == VK_IMAGE_VIEW_TYPE_1D || vt == VK_IMAGE_VIEW_TYPE_2D) ny = 1;
         else if (vt == VK_IMAGE_VIEW_TYPE_CUBE) ny = 6;
         else if (vt == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY) ny = rest / 6 * 6;
         else ny = rest;
-        if (!ny || y0 + ny > img->layers) return VK_NULL_HANDLE;
+        if (!ny || y0 + ny > img->layers) return 0;
     }
     if (storage && cube) vt = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
     uint32_t aspect = vk_exec_view_aspect(img, v, hv);
-    uint8_t sw[4] = {NVN_TEXTURE_SWIZZLE_R, NVN_TEXTURE_SWIZZLE_G, NVN_TEXTURE_SWIZZLE_B, NVN_TEXTURE_SWIZZLE_A};
+    sw[0] = NVN_TEXTURE_SWIZZLE_R, sw[1] = NVN_TEXTURE_SWIZZLE_G, sw[2] = NVN_TEXTURE_SWIZZLE_B, sw[3] = NVN_TEXTURE_SWIZZLE_A;
     if (!storage) {   // MNG nvn_mtl.m tex_swizzle_sel: view selectors replace the texture's, then the format remap
         memcpy(sw, hv && v->set_swizzle ? v->swz : img->swz, 4);
         if (img->alpha_one || img->chan[0])
@@ -1669,6 +1671,16 @@ static VkImageView get_view(VkExec *ex, const VkTexImage *img, const view_t *v, 
                     sw[i] = img->chan[sw[i] - NVN_TEXTURE_SWIZZLE_R];
             }
     }
+    *vt_out = vt, *aspect_out = aspect, *l0_out = l0, *nl_out = nl, *y0_out = y0, *ny_out = ny;
+    return 1;
+}
+
+static VkImageView get_view(VkExec *ex, const VkTexImage *img, const view_t *v, int hv, uint16_t rtype, int storage) {
+    (void)ex;
+    VkImageViewType vt;
+    uint32_t aspect, l0, nl, y0, ny;
+    uint8_t sw[4];
+    if (!get_view_params(img, v, hv, rtype, storage, &vt, &aspect, &l0, &nl, &y0, &ny, sw)) return VK_NULL_HANDLE;
     uint32_t swz = (uint32_t)sw[0] | (uint32_t)sw[1] << 8 | (uint32_t)sw[2] << 16 | (uint32_t)sw[3] << 24;
     ViewKey k = {img->image, img->format, vt, aspect, l0, nl, y0, ny, swz};
     if (!view_of.klen) nvn_hm_init(&view_of, sizeof(ViewKey)), nvn_hm_init(&views_by_image, sizeof(VkImage));
@@ -1727,6 +1739,7 @@ VkImageView vk_exec_target_view(const VkTexImage *img, VkFormat format, VkImageV
 void vk_exec_image_gone(VkImage image) {
     vk_exec_bc_gone(image);
     vk_dlss_image_gone(image);
+    vk_sidecar_image_gone(image);
     if (!views_by_image.klen) return;
     for (ViewNode *n = nvn_hm_del(&views_by_image, &image), *next; n; n = next) {
         next = n->next;
@@ -2313,6 +2326,71 @@ static void limits_init(void) {
     __atomic_store_n(&LIM.ubo_max, l->maxUniformBufferRange, __ATOMIC_RELEASE);
 }
 
+static int upd_read(const VkExec *ex, uint64_t a, void *out, size_t n);
+
+static void scaled_vp_rect(const VkExec *ex, float *x, float *y, float *w, float *h) {
+    *x = 0.0f, *y = 0.0f, *w = (float)ex->pass_w, *h = (float)ex->pass_h;
+    if (!ex->has_vp) return;
+    *x = ex->vp[0][0], *y = ex->vp[0][1], *w = ex->vp[0][2], *h = ex->vp[0][3];
+    if (ex->upscale_stage == VK_UPSCALE_STAGE_POST && vk_pre_tonemap_active() && ex->pre_guest_w &&
+        ex->pre_guest_h && (ex->pass_w != ex->pre_guest_w || ex->pass_h != ex->pre_guest_h) &&
+        vk_exec_pre_tonemap(ex)->active) {
+        if (*x == 0.0f && *y == 0.0f && fabsf(*w - (float)ex->pre_guest_w) < 0.5f &&
+            fabsf(fabsf(*h) - (float)ex->pre_guest_h) < 0.5f) {
+            *w = (float)ex->pass_w;
+            *h = copysignf((float)ex->pass_h, *h);
+        } else {
+            float sx = (float)ex->pass_w / (float)ex->pre_guest_w;
+            float sy = (float)ex->pass_h / (float)ex->pre_guest_h;
+            *x = roundf(*x * sx);
+            *y = roundf(*y * sy);
+            *w = roundf(*w * sx);
+            *h = roundf(*h * sy);
+        }
+    }
+}
+
+static int shadow_ubo_scale_c3(VkExec *ex, const p_bind_buf *b, uint32_t sz, uint32_t off, uint32_t y_stride_words,
+                               float sx, float sy, VkDescriptorBufferInfo *out) {
+    DrawCtx *const dc = DC_OF(ex);
+    VkBuffer sb;
+    VkDeviceSize so;
+    const void *snap = vk_usnap_bytes(b->addr, sz);
+    uint8_t *heap = NULL;
+    const uint8_t *src = snap;
+    if (!src) {
+        heap = malloc(sz);
+        if (!heap) return 0;
+        int have = upd_read(ex, b->addr, heap, sz);
+        if (!have) {
+            VkMemSpan sp;
+            if (vk_mem_resolve(b->addr, sz, &sp)) {
+                memcpy(heap, (const void *)(uintptr_t)b->addr, sz);
+                have = 1;
+            }
+        }
+        if (!have) {
+            free(heap);
+            return 0;
+        }
+        src = heap;
+    }
+    float vx = 0.0f, vy = 0.0f;
+    uint32_t yoff = off + y_stride_words * 4u;
+    memcpy(&vx, src + off, 4);
+    memcpy(&vy, src + yoff, 4);
+    vx *= sx;
+    vy *= sy;
+    dc->RS.volatile_ = 1;
+    uint8_t *dst = scratch(ex, sz, &sb, &so);
+    memcpy(dst, src, sz);
+    memcpy(dst + off, &vx, 4);
+    memcpy(dst + yoff, &vy, 4);
+    free(heap);
+    *out = (VkDescriptorBufferInfo){sb, so, sz};
+    return 1;
+}
+
 static VkDescriptorBufferInfo ubo_info(VkExec *ex, int st, int slot) {
     DrawCtx *const dc = DC_OF(ex);
     if (!__atomic_load_n(&LIM.ubo_max, __ATOMIC_ACQUIRE)) limits_init();
@@ -2349,6 +2427,15 @@ static VkDescriptorBufferInfo ubo_info(VkExec *ex, int st, int slot) {
         if (k) memset(&blk, 0, sizeof blk);
         for (int i = 0; i < 64; i++)
             if (ex->push_set[k][0] >> i & 1) blk.u[i] = ex->push[k][0][i];
+        if (!k && ex->upscale_stage == VK_UPSCALE_STAGE_POST && vk_pre_tonemap_active() && ex->pre_guest_w &&
+            ex->pre_guest_h && (ex->pass_w != ex->pre_guest_w || ex->pass_h != ex->pre_guest_h) &&
+            vk_exec_pre_tonemap(ex)->active &&
+            fabsf(blk.f[2] - (float)ex->pre_guest_w) < 0.5f && fabsf(blk.f[3] - (float)ex->pre_guest_h) < 0.5f) {
+            blk.f[0] = 1.0f / w, blk.f[1] = 1.0f / h, blk.f[2] = w, blk.f[3] = h;
+            blk.f[4] = 1.0f / w, blk.f[5] = 1.0f / h;
+            blk.u[22] = (uint32_t)(w > 1.0f ? w - 1.0f : 0.0f);
+            blk.u[23] = (uint32_t)(h > 1.0f ? h - 1.0f : 0.0f);
+        }
         VkBuffer b;
         VkDeviceSize o;
         dc->RS.volatile_ = 1;
@@ -2360,6 +2447,28 @@ static VkDescriptorBufferInfo ubo_info(VkExec *ex, int st, int slot) {
             return dc->MR.c4[st];
         }
         const p_bind_buf *b = &ex->ubo[st][slot - 3];
+        if (slot == 3 && st == NVN_STAGE_VS && b->addr && b->size >= 0x80 && b->size <= 0x10000 &&
+            ex->upscale_stage == VK_UPSCALE_STAGE_POST && vk_pre_tonemap_active() && ex->prog &&
+            !strcmp(rt_game_target, "dkb458752")) {
+            const VkPreTonemapInfo *pre = vk_exec_pre_tonemap(ex);
+            if (pre->active && pre->in_w && pre->in_h && pre->out_w && pre->out_h &&
+                (pre->out_w != pre->in_w || pre->out_h != pre->in_h)) {
+                uint64_t vs_org = stage_origin(dc, ex->prog, NVN_STAGE_VS);
+                float sx = (float)pre->in_w / (float)pre->out_w;
+                float sy = (float)pre->in_h / (float)pre->out_h;
+                uint32_t sz = (uint32_t)(b->size < max ? b->size : max);
+                // Origins measured on Bananza 3.2.0 (dkb458752):
+                // 0x133371e274b8aaf9 / 0x7aa27135944f3c02: bloom separable H/V blur VS (c3[7].xy at 0x70/0x74).
+                // 0x451458d0a15863d8: DoF2 downsample VS (c3[8].xy at 0x80/0x8c).
+                if (b->size <= 4096 &&
+                    (vs_org == 0x133371e274b8aaf9ull || vs_org == 0x7aa27135944f3c02ull)) {
+                    if (shadow_ubo_scale_c3(ex, b, sz, 0x70, 1, sx, sy, &bi)) return bi;
+                } else if (vk_pre_tonemap_dof_post() && b->size >= 0x90 &&
+                           vs_org == 0x451458d0a15863d8ull) {
+                    if (shadow_ubo_scale_c3(ex, b, sz, 0x80, 3, sx, sy, &bi)) return bi;
+                }
+            }
+        }
         if (b->size && vk_usnap_find(b->addr, b->size < max ? b->size : max, align, &bi)) {   // as of the submit call
             count_use(dc, VK_MCLS_SCRATCH, VK_MUSE_UBO, bi.range);
             return bi;
@@ -2599,7 +2708,22 @@ static SubRange sampled_sub(const VkExec *ex, uint64_t h) {   // texture lock he
     view_t v;
     int hv;
     const VkTexImage *img = vk_texture_by_id_locked(&ex->tex_pool, (int)(h & 0xfffff), &v, &hv);
-    return img ? sub_of(img, &v, hv) : (SubRange){0};
+    if (!img) return (SubRange){0};
+    VkTexImage sc_tex;
+    if (vk_pre_tonemap_active() && ex->upscale_stage == VK_UPSCALE_STAGE_POST) {
+        const VkPreTonemapInfo *pre = vk_exec_pre_tonemap(ex);
+        if (pre->active) {
+            if (img->image == pre->scene_image && img->addr == pre->scene_addr &&
+                img->format == pre->scene_format && img->width == pre->in_w && img->height == pre->in_h) {
+                sc_tex = pre->hdr_out;
+                img = &sc_tex;
+            } else if (vk_sidecar_find_post(img, pre->post_epoch, pre->in_w, pre->in_h, pre->out_w, pre->out_h,
+                                            &sc_tex)) {
+                img = &sc_tex;
+            }
+        }
+    }
+    return sub_of(img, &v, hv);
 }
 
 // Attachments of the open pass the shader fs samples; kept while the shader, its stage's texture bindings, the
@@ -2609,12 +2733,13 @@ static uint32_t feedback_scan(VkExec *ex, const GfxShader *fs) {
     int fast = draw_fast_on();
     int st = nvn_stage_of(gfx_shader_stage(fs));
     if (st < 0) return 0;
+    const int skip_memo = vk_pre_tonemap_active() && ex->upscale_stage == VK_UPSCALE_STAGE_POST;
     if (fast && (unsigned)st < 3) {
         descriptor_state(ex);
         uint32_t tser = st == NVN_STAGE_FS ? ex->fs_tex_serial : ex->tex_serial;
         uint32_t sg = dc->desc_last.slots_gen;
         typeof(dc->fb_memo[0]) *fm = &dc->fb_memo[st];
-        if (fm->ex == ex && fm->sh == fs && fm->tser == tser && fm->pass == ex->pass_serial &&
+        if (!skip_memo && fm->ex == ex && fm->sh == fs && fm->tser == tser && fm->pass == ex->pass_serial &&
             fm->desc == dc->descriptor_serial && fm->sg == sg)
             return fm->mask;
         const GfxShaderRes *res;
@@ -2622,7 +2747,7 @@ static uint32_t feedback_scan(VkExec *ex, const GfxShader *fs) {
         uint32_t m = 0;
         if (n) {
             uint32_t gen = sg;
-            int memo = td_mode(), locked = 0;
+            int memo = skip_memo ? 0 : td_mode(), locked = 0;
             for (int r = 0; r < n; r++)
                 for (int k = 0; k < (res[r].count ? res[r].count : 1); k++) {
                     int slot = res[r].slot + k;
@@ -2653,11 +2778,12 @@ static uint32_t feedback_scan(VkExec *ex, const GfxShader *fs) {
     }
     dc->fb_memo[0].sh = dc->fb_memo[1].sh = dc->fb_memo[2].sh = NULL;
     descriptor_state(ex);
-    if (ex->fb_fs == fs && ex->fb_serial == ex->tex_serial && ex->fb_pass == ex->pass_serial) return ex->fb_sampled;
+    if (!skip_memo && ex->fb_fs == fs && ex->fb_serial == ex->tex_serial && ex->fb_pass == ex->pass_serial)
+        return ex->fb_sampled;
     const GfxShaderRes *res;
     int n = gfx_shader_resources(fs, GFX_RES_TEX, &res);
     uint32_t m = 0, gen = vk_texture_slots_gen();   // before any lookup
-    int memo = td_mode(), locked = 0;
+    int memo = skip_memo ? 0 : td_mode(), locked = 0;
     for (int r = 0; r < n; r++)
         for (int k = 0; k < (res[r].count ? res[r].count : 1); k++) {
             int slot = res[r].slot + k;
@@ -2763,6 +2889,14 @@ static void tex_info_full(VkExec *ex, const GfxShaderRes *r, uint64_t h, int sto
                           VkDescriptorImageInfo *out, VkImage *image);
 
 
+static VkImageView get_sidecar_view(const VkTexImage *sc, const view_t *v, int hv, uint16_t rtype, int storage) {
+    VkImageViewType vt;
+    uint32_t aspect, l0, nl, y0, ny;
+    uint8_t sw[4];
+    if (!get_view_params(sc, v, hv, rtype, storage, &vt, &aspect, &l0, &nl, &y0, &ny, sw)) return VK_NULL_HANDLE;
+    return vk_sidecar_view_swz(sc->image, vt, sc->format, aspect, l0, nl, y0, ny, sw);
+}
+
 // The memo hit of tex_info_lookup without the texture lock, for the slices of a parallel pass (vk_exec.c par_record):
 // every slice thread has its own memo, and the hit reads nothing the lock guards (slot_still takes it itself when the
 // global generation moved). With four threads taking the lock for every texture of every draw, the threads spent their
@@ -2773,11 +2907,15 @@ static int tex_info_hit(VkExec *ex, const GfxShaderRes *r, uint64_t h, int separ
     if (!h || td_mode() != 1 || (dc->twv && dc->twv->n && (r->type & 0x400))) return 0;
     descriptor_state(ex);
     uint32_t gen = vk_texture_slots_gen(), ep = vk_texture_epoch(), sg = vk_sampler_gen();
-    uint64_t key = td_hash_on() ? (h ^ (uint64_t)r->type << 32 ^ (uint64_t)separate << 48) * 0x9E3779B97F4A7C15ull
-                                : h * 0x9E3779B97F4A7C15ull ^ (uint64_t)r->type << 7 ^ (uint64_t)separate;   // as tex_info_lookup
+    uint32_t scg = ex->upscale_stage == VK_UPSCALE_STAGE_POST && vk_pre_tonemap_active() ? vk_sidecar_gen() : 0;
+    uint64_t key = td_hash_on()
+                       ? (h ^ (uint64_t)r->type << 32 ^ (uint64_t)separate << 48 ^ (uint64_t)ex->upscale_stage << 50) *
+                             0x9E3779B97F4A7C15ull
+                       : h * 0x9E3779B97F4A7C15ull ^ (uint64_t)r->type << 7 ^ (uint64_t)separate ^
+                             (uint64_t)ex->upscale_stage << 24;   // as tex_info_lookup
     typeof(dc->TD[0]) *m = &dc->TD[key >> 51];
     if (!m->valid || m->context != dc->descriptor_serial || m->h != h || m->type != r->type || m->separate != separate ||
-        m->sgen != sg || !slot_still(ex, &m->gen, m->tok, h, gen))
+        m->upscale_stage != ex->upscale_stage || m->sc_gen != scg || m->sgen != sg || !slot_still(ex, &m->gen, m->tok, h, gen))
         return 0;
     // The slot's first binding in this submission by this thread: its storage check is due unless another thread has
     // made it (vk_texture_slot_checked; the token, checked above, still names the registration it was made for).
@@ -2801,15 +2939,19 @@ static void tex_info_lookup(VkExec *ex, const GfxShaderRes *r, uint64_t h, int s
         tex_info_full(ex, r, h, storage, separate, out, &image);
         return;
     }
+    uint32_t scg = ex->upscale_stage == VK_UPSCALE_STAGE_POST && vk_pre_tonemap_active() ? vk_sidecar_gen() : 0;
     // The type and the separate flag go in above the handle's 32 bits, before the multiply: xored into the product's
     // low bits they never reached the index, and a handle read through two resource types evicted itself at every
     // other lookup (half of all misses in Bananza's field).
     // DKB_DESC_TD_HASH off: bananza's index, with the type and the flag xored in after the multiply.
-    uint64_t key = td_hash_on() ? (h ^ (uint64_t)r->type << 32 ^ (uint64_t)separate << 48) * 0x9E3779B97F4A7C15ull
-                                : h * 0x9E3779B97F4A7C15ull ^ (uint64_t)r->type << 7 ^ (uint64_t)separate;
+    uint64_t key = td_hash_on()
+                       ? (h ^ (uint64_t)r->type << 32 ^ (uint64_t)separate << 48 ^ (uint64_t)ex->upscale_stage << 50) *
+                             0x9E3779B97F4A7C15ull
+                       : h * 0x9E3779B97F4A7C15ull ^ (uint64_t)r->type << 7 ^ (uint64_t)separate ^
+                             (uint64_t)ex->upscale_stage << 24;
     typeof(dc->TD[0]) *m = &dc->TD[key >> 51];
-    if (m->valid && m->context == dc->descriptor_serial && m->h == h && m->type == r->type && m->separate == separate && m->sgen == sg &&
-        slot_still(ex, &m->gen, m->tok, h, gen)) {
+    if (m->valid && m->context == dc->descriptor_serial && m->h == h && m->type == r->type && m->separate == separate &&
+        m->upscale_stage == ex->upscale_stage && m->sc_gen == scg && m->sgen == sg && slot_still(ex, &m->gen, m->tok, h, gen)) {
         if (m->epoch != ep) {   // the slot's first binding in this submission: only its storage check is due
             if (!*locked) vk_texture_lock(), *locked = 1;
             vk_texture_by_id_locked(&ex->tex_pool, (int)(h & 0xfffff), NULL, NULL);
@@ -2832,8 +2974,9 @@ static void tex_info_lookup(VkExec *ex, const GfxShaderRes *r, uint64_t h, int s
     if (!*locked) vk_texture_lock(), *locked = 1;
     tex_info_full(ex, r, h, storage, separate, out, &image);
     if (tok || !vk_texture_view_active())
-        *m = (typeof(*m)){.context = dc->descriptor_serial, .h = h, .tok = tok, .gen = gen, .epoch = ep, .sgen = sg, .type = r->type,
-                          .separate = (uint8_t)separate, .valid = 1, .image = image, .out = *out};
+        *m = (typeof(*m)){.context = dc->descriptor_serial, .h = h, .tok = tok, .gen = gen, .epoch = ep, .sgen = sg,
+                          .sc_gen = scg, .type = r->type, .separate = (uint8_t)separate, .valid = 1,
+                          .upscale_stage = ex->upscale_stage, .image = image, .out = *out};
     else
         m->valid = 0;
 }
@@ -2850,16 +2993,42 @@ static void tex_info_full(VkExec *ex, const GfxShaderRes *r, uint64_t h, int sto
         view_t v;
         int hv;
         const VkTexImage *img = vk_texture_by_id_locked(&ex->tex_pool, (int)(h & 0xfffff), &v, &hv);
-        if (img) view = get_view(ex, img, &v, hv, r->type, storage), *image = img->image;
+        const VkTexImage *use_img = img;
+        VkTexImage sc_tex;
+        int is_sidecar = 0;
+        if (img && !storage && vk_pre_tonemap_active() && ex->upscale_stage == VK_UPSCALE_STAGE_POST) {
+            const VkPreTonemapInfo *pre = vk_exec_pre_tonemap(ex);
+            if (pre->active) {
+                if (img->image == pre->scene_image && img->addr == pre->scene_addr && img->format == pre->scene_format &&
+                    img->width == pre->in_w && img->height == pre->in_h) {
+                    sc_tex = pre->hdr_out;
+                    sc_tex.alpha_one = img->alpha_one;
+                    memcpy(sc_tex.chan, img->chan, sizeof sc_tex.chan);
+                    memcpy(sc_tex.swz, img->swz, sizeof sc_tex.swz);
+                    use_img = &sc_tex;
+                    is_sidecar = 1;
+                } else if (vk_sidecar_find_post(img, pre->post_epoch, pre->in_w, pre->in_h, pre->out_w, pre->out_h,
+                                                &sc_tex)) {
+                    use_img = &sc_tex;
+                    is_sidecar = 1;
+                }
+            }
+        }
+        if (use_img) {
+            view = is_sidecar ? get_sidecar_view(use_img, &v, hv, r->type, storage)
+                              : get_view(ex, use_img, &v, hv, r->type, storage);
+            *image = use_img->image;
+        }
         if (img && storage) vk_texture_storage_bound_locked(img);
-        if (img && !storage && ex->nfbl && in_fbl(ex, img->image)) layout = VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
+        if (use_img && !storage && ex->nfbl && in_fbl(ex, *image)) layout = VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
         if (!storage && !separate) {
             // A depth texture sampled without a compare reads one texel on the Switch, whatever the sampler's filter:
             // blending neighbouring depths puts reconstructed positions in mid-air at object edges (shadow masks).
             int sid = (int)(h >> 20 & 0xfff);
             int point = img && (img->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) && !(r->type & 0x400) &&
                         vk_exec_view_aspect(img, &v, hv) != VK_IMAGE_ASPECT_STENCIL_BIT;
-            samp = point ? vk_sampler_point_by_id_locked(&ex->samp_pool, sid) : vk_sampler_by_id_locked(&ex->samp_pool, sid);
+            samp = point ? vk_sampler_point_by_id_locked(&ex->samp_pool, sid)
+                         : vk_sampler_by_id_stage_locked(&ex->samp_pool, sid, ex->upscale_stage);
         }
     }
     if (!view) {
@@ -3300,8 +3469,15 @@ static VkDescriptorSet alloc_set(VkExec *ex, VkDescriptorSetLayout layout) {
 }
 
 static void support_in(const VkExec *ex, float in[3]) {   // what gfx_support_fill reads: viewport size, point size
-    in[0] = ex->in_pass && ex->has_vp ? ex->vp[0][2] : (float)ex->pass_w;
-    in[1] = ex->in_pass && ex->has_vp ? ex->vp[0][3] : (float)ex->pass_h;
+    if (ex->in_pass && ex->has_vp) {
+        float x, y, w, h;
+        scaled_vp_rect(ex, &x, &y, &w, &h);
+        in[0] = w;
+        in[1] = h;
+    } else {
+        in[0] = (float)ex->pass_w;
+        in[1] = (float)ex->pass_h;
+    }
     in[2] = ex->point_size > 0 ? ex->point_size : 1.0f;
 }
 
@@ -4089,8 +4265,10 @@ static int tex_repeat(VkExec *ex, const VkPipeInfo *info, const TexPend *tp, int
     if (draw_fast_on()) {
         descriptor_state(ex);   // a new descriptor context bumps descriptor_serial
         uint32_t gen = dc->desc_last.slots_gen, ep = vk_texture_epoch(), sg = vk_sampler_gen();
+        uint32_t scg = ex->upscale_stage == VK_UPSCALE_STAGE_POST && vk_pre_tonemap_active() ? vk_sidecar_gen() : 0;
         int hdr_ok = k->info == info && k->serial == dc->descriptor_serial && k->gen == gen && k->ep == ep && k->sg == sg &&
-                     k->pass == ex->pass_serial && k->nfbl == ex->nfbl &&
+                     k->sc_gen == scg && k->pass == ex->pass_serial && k->upscale_stage == ex->upscale_stage &&
+                     k->nfbl == ex->nfbl &&
                      (!ex->nfbl || !memcmp(k->fbl, ex->fbl_img, sizeof(VkImage) * (size_t)ex->nfbl));
         if (hdr_ok && k->tex_serial == ex->tex_serial) return 1;
         uint32_t nh = 0;
@@ -4110,8 +4288,8 @@ static int tex_repeat(VkExec *ex, const VkPipeInfo *info, const TexPend *tp, int
             k->tex_serial = ex->tex_serial;
             return 1;
         }
-        k->info = info, k->nh = nh, k->serial = dc->descriptor_serial, k->gen = gen, k->ep = ep, k->sg = sg;
-        k->pass = ex->pass_serial, k->nfbl = ex->nfbl, k->tex_serial = ex->tex_serial;
+        k->info = info, k->nh = nh, k->serial = dc->descriptor_serial, k->gen = gen, k->ep = ep, k->sg = sg, k->sc_gen = scg;
+        k->pass = ex->pass_serial, k->upscale_stage = ex->upscale_stage, k->nfbl = ex->nfbl, k->tex_serial = ex->tex_serial;
         if (ex->nfbl) memcpy(k->fbl, ex->fbl_img, sizeof(VkImage) * (size_t)ex->nfbl);
         return 0;
     }
@@ -4126,14 +4304,16 @@ static int tex_repeat(VkExec *ex, const VkPipeInfo *info, const TexPend *tp, int
     }
     descriptor_state(ex);   // a new descriptor context bumps descriptor_serial
     uint32_t gen = vk_texture_slots_gen(), ep = vk_texture_epoch(), sg = vk_sampler_gen();
+    uint32_t scg = ex->upscale_stage == VK_UPSCALE_STAGE_POST && vk_pre_tonemap_active() ? vk_sidecar_gen() : 0;
     if (k->info == info && k->nh == nh && k->serial == dc->descriptor_serial && k->gen == gen && k->ep == ep && k->sg == sg &&
-        k->pass == ex->pass_serial && k->nfbl == ex->nfbl && !memcmp(k->fbl, ex->fbl_img, sizeof(VkImage) * (size_t)ex->nfbl) &&
+        k->sc_gen == scg && k->pass == ex->pass_serial && k->upscale_stage == ex->upscale_stage && k->nfbl == ex->nfbl &&
+        !memcmp(k->fbl, ex->fbl_img, sizeof(VkImage) * (size_t)ex->nfbl) &&
         !memcmp(k->h, h, sizeof(uint64_t) * nh)) {
         k->tex_serial = ex->tex_serial;
         return 1;
     }
-    k->info = info, k->nh = nh, k->serial = dc->descriptor_serial, k->gen = gen, k->ep = ep, k->sg = sg;
-    k->pass = ex->pass_serial, k->nfbl = ex->nfbl, k->tex_serial = ex->tex_serial;
+    k->info = info, k->nh = nh, k->serial = dc->descriptor_serial, k->gen = gen, k->ep = ep, k->sg = sg, k->sc_gen = scg;
+    k->pass = ex->pass_serial, k->upscale_stage = ex->upscale_stage, k->nfbl = ex->nfbl, k->tex_serial = ex->tex_serial;
     memcpy(k->fbl, ex->fbl_img, sizeof k->fbl), memcpy(k->h, h, sizeof(uint64_t) * nh);
     return 0;
 }
@@ -4456,11 +4636,14 @@ static void record_fixed(VkExec *ex) {
     // upscaler is told while the depth had it once (measured on 3.2.0 from consecutive inputs with a still camera:
     // colour 1.9 to 2.0 times the offset, depth 1.0). Scene draws that use the stencil alone or leave depth off (the
     // sky, some effects) are not jittered either.
-    if (ex->depth.image && ex->pipe.ds.dt && vk_temporal_wanted()) vk_dlss_jitter(ex->depth.image, j);
+    if (ex->depth.image && ex->pipe.ds.dt && vk_temporal_wanted() &&
+        (!vk_pre_tonemap_active() ||
+         (ex->upscale_stage == VK_UPSCALE_STAGE_PRE && vk_exec_pre_tonemap_armed())))
+        vk_dlss_jitter(ex->depth.image, j);
     if (j[0] != dc->B.jit[0] || j[1] != dc->B.jit[1]) ex->dirty |= VK_EXEC_DIRTY_VIEWPORT;
     if (ex->dirty & VK_EXEC_DIRTY_VIEWPORT) {
-        float x = 0, y = 0, w = (float)ex->pass_w, h = (float)ex->pass_h;
-        if (ex->has_vp) x = ex->vp[0][0], y = ex->vp[0][1], w = ex->vp[0][2], h = ex->vp[0][3];
+        float x, y, w, h;
+        scaled_vp_rect(ex, &x, &y, &w, &h);
         if (w < 1) w = 1;
         if (h < 1) h = 1;
         VkViewport v = {x, y + h, w, -h, ex->depth_range[0], ex->depth_range[1]};   // the y flip: negative height
@@ -5056,6 +5239,8 @@ fall:
     merge_count(why, 1);
 }
 
+static inline int dof_is_replaying(void);
+
 static int prepare_draw_impl(VkExec *ex, int prim, int32_t count, int restart) {
     DrawCtx *const dc = DC_OF(ex);
     if (ex->render_disabled || ex->skip_shadow) return 0;
@@ -5261,7 +5446,10 @@ static int prepare_draw_impl(VkExec *ex, int prim, int32_t count, int restart) {
         dc->B.st_is_pm = dc->PM.valid && !dc->MR.want;
     }
     // Before the jitter in record_fixed. A slice's draws were noted when the pass was collected (vk_exec.c par_take).
-    if (ex->depth.image && !IN_SLICE(dc) && vk_temporal_wanted()) vk_dlss_scene_draw(ex);
+    if (ex->depth.image && !IN_SLICE(dc) && vk_temporal_wanted() &&
+        (!vk_pre_tonemap_active() ||
+         (!dof_is_replaying() && ex->upscale_stage == VK_UPSCALE_STAGE_PRE && vk_exec_pre_tonemap_armed())))
+        vk_dlss_scene_draw(ex);
     record_fixed(ex);
     repeat_stats(ex, info);
     DP_MARK(DP_STATE);
@@ -5370,6 +5558,13 @@ static int smaa_bypass_draw(VkExec *ex, uint64_t fs_origin) {
     view_t vs;
     int hvs = 0;
     const VkTexImage *s = vk_texture_by_id(&ex->tex_pool, NVN_HANDLE_TEX(hs), &vs, &hvs);
+    VkTexImage sc_s;
+    if (s && vk_pre_tonemap_active() && ex->upscale_stage == VK_UPSCALE_STAGE_POST) {
+        const VkPreTonemapInfo *pre = vk_exec_pre_tonemap(ex);
+        if (pre->active &&
+            vk_sidecar_find_post(s, pre->post_epoch, pre->in_w, pre->in_h, pre->out_w, pre->out_h, &sc_s))
+            s = &sc_s;
+    }
     if (!s || s->samples > 1 || s->type != VK_IMAGE_TYPE_2D) return 0;
     if (!(s->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) || !(t->img->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) return 0;
     // The copy and blit take the whole image, mip 0 and layer 0, in the images' own formats: a view that picks another
@@ -5407,6 +5602,185 @@ static int smaa_bypass_draw(VkExec *ex, uint64_t fs_origin) {
     return 1;
 }
 
+#if !HELPER_COPY
+typedef struct {
+    p_set_rt rt;
+    VkExecTarget color[8], depth;
+    uint32_t pass_w, pass_h, pass_layers, pre_guest_w, pre_guest_h;
+    int pass_noatt, skip_shadow;
+    VkFormat pass_color[8], pass_depth, pass_stencil;
+    uint32_t pass_ncolor, pass_samples;
+    float vp[16][6];
+    int has_vp;
+    p_scissor scissor;
+    int has_scissor;
+    float depth_range[2];
+    uint32_t st_vmask[2], st_wmask[2], st_ref[2];
+    float point_size;
+    p_poly_offset poly_offset;
+    p_prim_restart prim_restart;
+    float blend_color[4];
+    dpool_ref tex_pool, samp_pool;
+    VkPipeState pipe;
+    const prog_t *prog;
+    int32_t prog_stages;
+    NVNbufferRange vbuf[16];
+    p_bind_buf ubo[6][18], ssbo[6][16];
+    uint64_t tex[6][128], samp[6][128], img[6][32];
+    uint32_t push[2][NVN2_ROOT_TABLES][NVN2_ROOT_WORDS];
+    uint64_t push_set[2][NVN2_ROOT_TABLES];
+    int render_disabled;
+    p_render_cond render_cond;
+    int has_render_cond;
+    uint8_t ubo_hi[3], ssbo_hi[3], tex_hi[3], samp_hi[3], img_hi[3], vp_hi, vbuf_hi;
+} DofExecSnap;
+
+typedef struct {
+    int valid;
+    uint32_t op;
+    union {
+        p_draw d;
+        p_draw_idx di;
+    } arg;
+    DofExecSnap snap;
+} DofCapPass;
+
+static struct {
+    int replaying;
+    int overflowed;
+    DofCapPass down, blend;
+    DofExecSnap saved;
+} dof_cap;
+
+static inline int dof_is_replaying(void) { return dof_cap.replaying; }
+
+static void dof_snap_save(const VkExec *ex, DofExecSnap *s) {
+    s->rt = ex->rt;
+    memcpy(s->color, ex->color, sizeof s->color);
+    s->depth = ex->depth;
+    s->pass_w = ex->pass_w, s->pass_h = ex->pass_h, s->pass_layers = ex->pass_layers;
+    s->pre_guest_w = ex->pre_guest_w, s->pre_guest_h = ex->pre_guest_h;
+    s->pass_noatt = ex->pass_noatt, s->skip_shadow = ex->skip_shadow;
+    memcpy(s->pass_color, ex->pass_color, sizeof s->pass_color);
+    s->pass_depth = ex->pass_depth, s->pass_stencil = ex->pass_stencil;
+    s->pass_ncolor = ex->pass_ncolor, s->pass_samples = ex->pass_samples;
+    memcpy(s->vp, ex->vp, sizeof s->vp);
+    s->has_vp = ex->has_vp;
+    s->scissor = ex->scissor, s->has_scissor = ex->has_scissor;
+    memcpy(s->depth_range, ex->depth_range, sizeof s->depth_range);
+    memcpy(s->st_vmask, ex->st_vmask, sizeof s->st_vmask);
+    memcpy(s->st_wmask, ex->st_wmask, sizeof s->st_wmask);
+    memcpy(s->st_ref, ex->st_ref, sizeof s->st_ref);
+    s->point_size = ex->point_size;
+    s->poly_offset = ex->poly_offset, s->prim_restart = ex->prim_restart;
+    memcpy(s->blend_color, ex->blend_color, sizeof s->blend_color);
+    s->tex_pool = ex->tex_pool, s->samp_pool = ex->samp_pool;
+    s->pipe = ex->pipe;
+    s->prog = ex->prog, s->prog_stages = ex->prog_stages;
+    memcpy(s->vbuf, ex->vbuf, sizeof s->vbuf);
+    memcpy(s->ubo, ex->ubo, sizeof s->ubo);
+    memcpy(s->ssbo, ex->ssbo, sizeof s->ssbo);
+    memcpy(s->tex, ex->tex, sizeof s->tex);
+    memcpy(s->samp, ex->samp, sizeof s->samp);
+    memcpy(s->img, ex->img, sizeof s->img);
+    memcpy(s->push, ex->push, sizeof s->push);
+    memcpy(s->push_set, ex->push_set, sizeof s->push_set);
+    s->render_disabled = ex->render_disabled;
+    s->render_cond = ex->render_cond, s->has_render_cond = ex->has_render_cond;
+    memcpy(s->ubo_hi, ex->ubo_hi, sizeof s->ubo_hi);
+    memcpy(s->ssbo_hi, ex->ssbo_hi, sizeof s->ssbo_hi);
+    memcpy(s->tex_hi, ex->tex_hi, sizeof s->tex_hi);
+    memcpy(s->samp_hi, ex->samp_hi, sizeof s->samp_hi);
+    memcpy(s->img_hi, ex->img_hi, sizeof s->img_hi);
+    s->vp_hi = ex->vp_hi, s->vbuf_hi = ex->vbuf_hi;
+}
+
+static void dof_snap_load(VkExec *ex, const DofExecSnap *s) {
+    ex->rt = s->rt;
+    memcpy(ex->color, s->color, sizeof ex->color);
+    ex->depth = s->depth;
+    ex->pass_w = s->pass_w, ex->pass_h = s->pass_h, ex->pass_layers = s->pass_layers;
+    ex->pre_guest_w = s->pre_guest_w, ex->pre_guest_h = s->pre_guest_h;
+    ex->pass_noatt = s->pass_noatt, ex->skip_shadow = s->skip_shadow;
+    memcpy(ex->pass_color, s->pass_color, sizeof ex->pass_color);
+    ex->pass_depth = s->pass_depth, ex->pass_stencil = s->pass_stencil;
+    ex->pass_ncolor = s->pass_ncolor, ex->pass_samples = s->pass_samples;
+    memcpy(ex->vp, s->vp, sizeof ex->vp);
+    ex->has_vp = s->has_vp;
+    ex->scissor = s->scissor, ex->has_scissor = s->has_scissor;
+    memcpy(ex->depth_range, s->depth_range, sizeof ex->depth_range);
+    memcpy(ex->st_vmask, s->st_vmask, sizeof ex->st_vmask);
+    memcpy(ex->st_wmask, s->st_wmask, sizeof ex->st_wmask);
+    memcpy(ex->st_ref, s->st_ref, sizeof ex->st_ref);
+    ex->point_size = s->point_size;
+    ex->poly_offset = s->poly_offset, ex->prim_restart = s->prim_restart;
+    memcpy(ex->blend_color, s->blend_color, sizeof ex->blend_color);
+    ex->tex_pool = s->tex_pool, ex->samp_pool = s->samp_pool;
+    ex->pipe = s->pipe;
+    ex->prog = s->prog, ex->prog_stages = s->prog_stages;
+    memcpy(ex->vbuf, s->vbuf, sizeof ex->vbuf);
+    memcpy(ex->ubo, s->ubo, sizeof ex->ubo);
+    memcpy(ex->ssbo, s->ssbo, sizeof ex->ssbo);
+    memcpy(ex->tex, s->tex, sizeof ex->tex);
+    memcpy(ex->samp, s->samp, sizeof ex->samp);
+    memcpy(ex->img, s->img, sizeof ex->img);
+    memcpy(ex->push, s->push, sizeof ex->push);
+    memcpy(ex->push_set, s->push_set, sizeof ex->push_set);
+    ex->render_disabled = s->render_disabled;
+    ex->render_cond = s->render_cond, ex->has_render_cond = s->has_render_cond;
+    memcpy(ex->ubo_hi, s->ubo_hi, sizeof ex->ubo_hi);
+    memcpy(ex->ssbo_hi, s->ssbo_hi, sizeof ex->ssbo_hi);
+    memcpy(ex->tex_hi, s->tex_hi, sizeof ex->tex_hi);
+    memcpy(ex->samp_hi, s->samp_hi, sizeof ex->samp_hi);
+    memcpy(ex->img_hi, s->img_hi, sizeof ex->img_hi);
+    ex->vp_hi = s->vp_hi, ex->vbuf_hi = s->vbuf_hi;
+    ex->rt_resolved = 0;
+    ex->dirty = VK_EXEC_DIRTY_ALL;
+    ex->tex_serial++;
+    ex->fs_tex_serial++;
+    ex->pipe_serial++;
+    DC_OF(ex)->bind_gen++;
+}
+
+static int dof_post_capture(VkExec *ex, uint32_t op, const void *payload) {
+    if (ex->render_disabled || ex->skip_shadow) return 0;
+    int32_t count = op == OP_DRAW ? ((const p_draw *)payload)->count : ((const p_draw_idx *)payload)->count;
+    if (count <= 0 || count > 6) return 0;
+    DrawCtx *const dc = DC_OF(ex);
+    if (dof_cap.replaying || dof_cap.overflowed || OFF_MAIN(dc) || !vk_pre_tonemap_dof_post() ||
+        !vk_exec_pre_tonemap_armed() || ex->upscale_stage != VK_UPSCALE_STAGE_PRE || !ex->prog ||
+        strcmp(rt_game_target, "dkb458752"))
+        return 0;
+    uint64_t fso = stage_origin(dc, ex->prog, NVN_STAGE_FS);
+    // DoF2 FS origins measured on Bananza 3.2.0 (dkb458752): downsample (pass 0052) and CoC blend (pass 0053).
+    int is_down = fso == 0x561ff6c3dd48ba51ull;
+    int is_blend = fso == 0xdca1b893e55463efull;
+    if (!is_down && !is_blend) return 0;
+    // Fixed 1-down + 1-blend capacity: on unexpected extra DoF2 draws, replay any captured draw into the guest target
+    // and let remaining DoF2 draws execute in place rather than dropping or overwriting.
+    if ((is_down && (dof_cap.down.valid || dof_cap.blend.valid)) || (!is_down && dof_cap.blend.valid)) {
+        dof_cap.overflowed = 1;
+        vk_exec_draw_fallback_dof2(ex);
+        return 0;
+    }
+    DofCapPass *slot = is_down ? &dof_cap.down : &dof_cap.blend;
+    dof_snap_save(ex, &slot->snap);
+    slot->op = op;
+    if (op == OP_DRAW) slot->arg.d = *(const p_draw *)payload;
+    else slot->arg.di = *(const p_draw_idx *)payload;
+    slot->valid = 1;
+    return 1;
+}
+#else
+static inline int dof_is_replaying(void) { return 0; }
+static inline int dof_post_capture(VkExec *ex, uint32_t op, const void *payload) {
+    (void)ex;
+    (void)op;
+    (void)payload;
+    return 0;
+}
+#endif
+
 static int post_fx_skip(VkExec *ex) {
     static int smaa = -1;
     if (smaa < 0) smaa = cfg_int("DKB_SMAA_BYPASS") > 0;
@@ -5419,7 +5793,7 @@ static void op_draw(VkExec *ex, const p_draw *d) {
     DrawCtx *const dc = DC_OF(ex);
     dc->c0_binst = (uint32_t)d->base_instance;
     if (indirect_reset_draw(ex, d)) return;
-    if (post_fx_skip(ex)) return;
+    if (post_fx_skip(ex) || dof_post_capture(ex, OP_DRAW, d)) return;
     if (d->count <= 0 || !prepare_draw(ex, d->prim, d->count, 0)) return;
     dc->frame->draws++;
     merge_note(ex, 0, d->prim, d->count, d->first, 0, 0, d->instances, d->base_instance);
@@ -5499,7 +5873,7 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     static const uint32_t isize[3] = {1, 2, 4};
     if (d->itype < 0 || d->itype > 2) return warn_once(W_INDEX, "index type %d is unknown: draw skipped", d->itype);
     int restart = restart_for(ex, d->prim, d->itype);
-    if (post_fx_skip(ex)) return;
+    if (post_fx_skip(ex) || dof_post_capture(ex, OP_DRAW_IDX, d)) return;
     if (d->count <= 0 || !prepare_draw(ex, d->prim, d->count, restart)) return;
     dc->frame->draws++;
     uint64_t bytes = (uint64_t)d->count * isize[d->itype];
@@ -5568,6 +5942,108 @@ static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
     VK_MEM_BOUND(ip);
     VK_MEM_BOUND(ib);
 }
+
+#if !HELPER_COPY
+void vk_exec_draw_reset_dof2(void) {
+    dof_cap.down.valid = 0;
+    dof_cap.blend.valid = 0;
+    dof_cap.replaying = 0;
+    dof_cap.overflowed = 0;
+}
+
+static int depth_blit_ok(VkFormat src_fmt, VkFormat dst_fmt) {
+    VkFormatProperties sfp, dfp;
+    vkGetPhysicalDeviceFormatProperties(vk_ctx()->phys, src_fmt, &sfp);
+    vkGetPhysicalDeviceFormatProperties(vk_ctx()->phys, dst_fmt, &dfp);
+    return (sfp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) != 0 &&
+           (dfp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) != 0;
+}
+
+void vk_exec_draw_fallback_dof2(VkExec *ex) {
+    if (!dof_cap.down.valid && !dof_cap.blend.valid) return;
+    dof_snap_save(ex, &dof_cap.saved);
+    uint8_t saved_stage = ex->upscale_stage;
+    ex->upscale_stage = VK_UPSCALE_STAGE_PRE;
+    dof_cap.replaying = 1;
+
+    vk_exec_barrier(ex);
+    if (dof_cap.down.valid) {
+        dof_snap_load(ex, &dof_cap.down.snap);
+        if (dof_cap.down.op == OP_DRAW) op_draw(ex, &dof_cap.down.arg.d);
+        else op_draw_idx(ex, &dof_cap.down.arg.di);
+        vk_exec_pass_end(ex);
+        vk_exec_barrier(ex);
+    }
+    if (dof_cap.blend.valid) {
+        dof_snap_load(ex, &dof_cap.blend.snap);
+        if (dof_cap.blend.op == OP_DRAW) op_draw(ex, &dof_cap.blend.arg.d);
+        else op_draw_idx(ex, &dof_cap.blend.arg.di);
+        vk_exec_pass_end(ex);
+        vk_exec_barrier(ex);
+    }
+
+    dof_cap.replaying = 0;
+    dof_cap.down.valid = 0;
+    dof_cap.blend.valid = 0;
+    ex->upscale_stage = saved_stage;
+    dof_snap_load(ex, &dof_cap.saved);
+}
+
+void vk_exec_draw_replay_dof2(VkExec *ex) {
+    if (!dof_cap.down.valid && !dof_cap.blend.valid) return;
+    const VkPreTonemapInfo *pre = vk_exec_pre_tonemap(ex);
+    if (!pre->active || ex->upscale_stage != VK_UPSCALE_STAGE_POST ||
+        !dof_cap.down.valid || !dof_cap.blend.valid) {
+        vk_exec_draw_fallback_dof2(ex);
+        return;
+    }
+    dof_snap_save(ex, &dof_cap.saved);
+    dof_cap.replaying = 1;
+
+    // 1. DoF2 downsample: samples DLSS pInOutput (via pre->scene redirect) -> DoF2 downsample sidecar.
+    vk_exec_barrier(ex);
+    dof_snap_load(ex, &dof_cap.down.snap);
+    if (dof_cap.down.op == OP_DRAW) op_draw(ex, &dof_cap.down.arg.d);
+    else op_draw_idx(ex, &dof_cap.down.arg.di);
+    vk_exec_pass_end(ex);
+    vk_exec_barrier(ex);
+
+    // 2. DoF2 CoC blend: nearest-blit pre-DLSS scene depth into depth sidecar, then blend onto pInOutput.
+    dof_snap_load(ex, &dof_cap.blend.snap);
+    vk_exec_resolve_targets(ex);
+    if (pre->depth_image && ex->depth.image && pre->depth_image != ex->depth.image) {
+        if ((pre->depth_usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) &&
+            (pre->depth_aspect & VK_IMAGE_ASPECT_DEPTH_BIT) &&
+            (ex->depth.aspect & VK_IMAGE_ASPECT_DEPTH_BIT) &&
+            depth_blit_ok(pre->depth_format, ex->depth.format)) {
+            VkImageBlit bl = {
+                .srcSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, pre->depth_level, pre->depth_layer, 1},
+                .dstSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, ex->depth.level, ex->depth.base_layer, 1},
+            };
+            bl.srcOffsets[1] = (VkOffset3D){(int32_t)pre->depth_w, (int32_t)pre->depth_h, 1};
+            bl.dstOffsets[1] = (VkOffset3D){(int32_t)ex->depth.width, (int32_t)ex->depth.height, 1};
+            vkCmdBlitImage(ex->cb, pre->depth_image, VK_IMAGE_LAYOUT_GENERAL, ex->depth.image,
+                           VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_NEAREST);
+            ex->recorded++;
+            vk_exec_barrier(ex);
+        } else {
+            static int warned;
+            if (!warned++) rt_log("vk_exec: DoF2 post depth blit unavailable, disabling depth test on DoF2 blend");
+            ex->pipe.ds.dt = 0;
+            ex->pipe_serial++;
+        }
+    }
+    if (dof_cap.blend.op == OP_DRAW) op_draw(ex, &dof_cap.blend.arg.d);
+    else op_draw_idx(ex, &dof_cap.blend.arg.di);
+    vk_exec_pass_end(ex);
+    vk_exec_barrier(ex);
+
+    dof_cap.replaying = 0;
+    dof_cap.down.valid = 0;
+    dof_cap.blend.valid = 0;
+    dof_snap_load(ex, &dof_cap.saved);
+}
+#endif
 
 // ---- dispatch and uniform buffer updates
 
@@ -5763,6 +6239,53 @@ static void seen_log(void) {
            (unsigned long long)spirv_hash(s->cs), s->aw, s->ah, s->af, s->bw, s->bh, s->bf);
 }
 
+static void copy_image_general(VkCommandBuffer cb, VkImage src, VkImage dst, uint32_t w, uint32_t h) {
+    vk_sidecar_barrier(cb, src, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                       VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+                           VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                       VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_SHADER_WRITE_BIT |
+                           VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                       VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    vk_sidecar_barrier(cb, dst, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                       VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                       VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+                       VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    VkImageCopy rg = {
+        .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+        .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+        .extent = {w, h, 1},
+    };
+    vkCmdCopyImage(cb, src, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
+    vk_sidecar_barrier(cb, dst, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                       VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                       VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+                           VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                       VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
+                           VK_ACCESS_2_TRANSFER_READ_BIT);
+}
+
+static void blit_image_general(VkCommandBuffer cb, VkImage src, uint32_t sw, uint32_t sh, VkImage dst, uint32_t dw,
+                               uint32_t dh) {
+    vk_sidecar_barrier(cb, src, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                       VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
+                       VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    vk_sidecar_barrier(cb, dst, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                       VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                       VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+                       VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    VkImageBlit bl = {
+        .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+        .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+    };
+    bl.srcOffsets[1] = (VkOffset3D){(int32_t)sw, (int32_t)sh, 1};
+    bl.dstOffsets[1] = (VkOffset3D){(int32_t)dw, (int32_t)dh, 1};
+    vkCmdBlitImage(cb, src, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_LINEAR);
+    vk_sidecar_barrier(cb, dst, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                       VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                       VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                       VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+}
+
 static int dlss_upscale(VkExec *ex, const GfxShader *cs, const VkPipeInfo *info, const p_dispatch *d) {
     if (!vk_temporal_wanted()) return 0;
     if (!game_upscaler(ex, cs, info, d)) {
@@ -5779,6 +6302,45 @@ static int dlss_upscale(VkExec *ex, const GfxShader *cs, const VkPipeInfo *info,
         static int warned;
         if (!warned++) rt_log("dlss: the upscaler's images do not resolve to single-sampled 2D sampled and storage images: "
                               "the game's upscaler runs for them");
+        return 0;
+    }
+    if (vk_pre_tonemap_active() && ex->upscale_stage == VK_UPSCALE_STAGE_POST && vk_exec_pre_tonemap(ex)->active) {
+        const VkPreTonemapInfo *pre = vk_exec_pre_tonemap(ex);
+        VkTexImage sc_s;
+        int has_sc = vk_sidecar_find_post(s, pre->post_epoch, pre->in_w, pre->in_h, pre->out_w, pre->out_h, &sc_s);
+        if (has_sc) s = &sc_s;
+        ex->upscale_stage = VK_UPSCALE_STAGE_UI;
+        if (s->width == t->width && s->height == t->height && s->format == t->format) {
+            if (s->image != t->image) copy_image_general(ex->cb, s->image, t->image, t->width, t->height);
+            vk_fsr3fi_note_picture(ex->cb, t);
+            ex->recorded++;
+            return 1;
+        }
+        if (has_sc) {
+            vk_exec_pass_end(ex);
+            if ((s->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) && (t->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) &&
+                blit_ok(s->format, 0) && blit_ok(t->format, 1)) {
+                static int logged;
+                if (!logged++)
+                    rt_log("dlss: pre-tonemap upscale hand-off blitting sidecar %ux%u fmt %d -> %ux%u fmt %d",
+                           s->width, s->height, (int)s->format, t->width, t->height, (int)t->format);
+                if (s->image != t->image)
+                    blit_image_general(ex->cb, s->image, s->width, s->height, t->image, t->width, t->height);
+                vk_fsr3fi_note_picture(ex->cb, t);
+                ex->recorded++;
+                return 1;
+            }
+            static int warned;
+            if (!warned++)
+                rt_log("dlss: pre-tonemap upscale hand-off blit unavailable (%ux%u fmt %d -> %ux%u fmt %d); "
+                       "falling back to the game's upscaler",
+                       s->width, s->height, (int)s->format, t->width, t->height, (int)t->format);
+        }
+        return 0;
+    }
+    if (vk_pre_tonemap_active()) {
+        // Unarmed frame (menu, cutscene, split submit): skip post-tonemap DLSS to avoid hdr 0/1 feature thrashing.
+        vk_dlss_reset_history();
         return 0;
     }
     if (vk_fsr4_wanted()) return vk_fsr4_record(ex->cb, ex->fence, s, t);   // AMD FSR 4 (vk_fsr4.c)
