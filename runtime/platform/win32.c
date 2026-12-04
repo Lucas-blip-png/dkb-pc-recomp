@@ -724,8 +724,8 @@ uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t m
     DWORD gran;
     _Static_assert(sizeof(PVOID) == sizeof(uint64_t), "page addresses are written straight into a uint64_t array");
     int op = plat_op_begin(PLAT_OP_WRITE_WATCH, addr, n);
-    UINT r = GetWriteWatch(reset ? WRITE_WATCH_FLAG_RESET : 0, (void *)(uintptr_t)addr, (SIZE_T)n, (PVOID *)pages, &got,
-                           &gran);
+    UINT r = GetWriteWatch((reset & PLAT_WW_RESET) ? WRITE_WATCH_FLAG_RESET : 0, (void *)(uintptr_t)addr, (SIZE_T)n,
+                           (PVOID *)pages, &got, &gran);
     plat_op_end(op, 0);
     return r ? UINT64_MAX : got;
 }
