@@ -190,6 +190,25 @@ so the set's first sliced pass already has them, and an id whose texture no long
 `par_start`. A texture the pass's `par_start` copied that a slice still misses is a hazard (one learned after the pass
 began is not), so a target set whose twins cannot be made is left alone after eight.
 
+### Feedback restarts inside sliced passes (`DKB_PAR_FB`)
+
+On RADV the feedback mode is the pass restart (`VK_FEEDBACK_RESTART`). A slice starts with every attachment counted as
+written, so the first of its draws that samples an attachment of the pass asks for a restart, which a slice cannot
+make: a hazard. On the heavy wide view of the Lagoon Layer (3.2.0, RX 7900 XT) the eight hazards that ban a target set
+all came from that restart (`vk_exec_pass_end` inside a slice, called by `feedback_prepare`), within three frames of the
+level loading, and the two biggest passes, about 2,900 of 7,900 draws a frame, stayed on the submitting thread for the
+rest of the run. `DKB_PAR_FB=1` ends a collection before a draw that samples an attachment the collected draws may have
+written and starts the next one at it, so the pass ends behind the slices and begins again behind a full barrier as the
+unsliced replay does; the slices start from what the collection knows was written. The first version counted every
+fragment output as written, also targets the pass's shaders never write, and ended the big G-buffer pass's collections
+18 times a frame where the unsliced replay restarts 7 times: each small piece became a sliced pass of its own and the
+replay took 2.3 ms a frame longer. Taking the writes from the draw's fragment shader and slicing a piece only when it
+took `PAR_MIN_DRAWS` or more the last time fixed that. In an in-run A/B on that view (120 fps limit, 6 threads) the
+replay went from 11.50 to 9.08 ms in frames of 6,000 draws or more and the frame interval from 21.40 to 20.24 ms. Less
+than the replay saves reaches the frame: while the big pass's slices record, the workers hold the texture lock in
+`bind_resources` for longer stretches (`DKB_LOCK_HOLDS=1`), and the render thread's time outside the replay grows by
+about 1 ms in those frames (measured on 0.5.7, where the same change gave 23.18 -> 21.67 ms in frames of 7,500 draws or more).
+
 ### The key of the draw history
 
 With all of that, the big passes were still unsliced, and the log line for them (6838ba9) gave the reason: "targets not

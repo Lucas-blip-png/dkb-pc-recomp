@@ -143,7 +143,22 @@ static struct {
     int oq;
     VkQueryControlFlags oq_flags;
     uint8_t dlss_done, inline_binds;
+    uint8_t fbchk;
+    uint32_t fbd, fball;
+    uint32_t sfb[PAR_MAX_SLICES];
+    uint8_t schk[PAR_MAX_SLICES];
 } PC;
+
+/* DKB_PAR_FB (vk_exec.c par_fb_check): off here, as by default, so the collection must behave as without it */
+static _Thread_local int par_fb_stop;
+static int par_fb_check(VkExec *ex) {
+    (void)ex;
+    return 0;
+}
+uint32_t vk_exec_draw_fb_writes(VkExec *ex, uint32_t need) {
+    (void)ex, (void)need;
+    return 0;
+}
 
 static int g_par_indirect_on = 1;
 static int g_par_slice_size = 2;

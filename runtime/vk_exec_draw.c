@@ -2727,7 +2727,9 @@ static uint32_t feedback_prepare(VkExec *ex, const GfxShader *fs) {
                 vk_tex_fb_learn((VkTexImage *)t->img);
                 vk_spec_world_changed();
             }
+        if (IN_SLICE(dc)) vk_exec_par_fb_site(1);   // the restart a slice cannot make (DKB_PAR_FB, par_hazards)
         pass_restart(ex);   // learned targets now in the feedback layout; the full barrier cleared fb_dirty
+        if (IN_SLICE(dc)) vk_exec_par_fb_site(0);
         dc->frame->fb_restarts++;
     }
     return mode == VK_FEEDBACK_LAYOUT ? m & ex->fbl_mask : 0;
@@ -2752,6 +2754,118 @@ static void feedback_barrier(VkExec *ex) {
 
 // Marks the attachments the draw with state s writes: colour targets with a nonzero effective write mask, depth with
 // depth writes or the stencil test on.
+#ifndef VK_EXEC_DRAW_HELPER
+// DKB_PAR_FB (vk_exec.c par_fb_check), on the replay thread while it collects a sliced pass: the attachments of the open
+// pass that the next draw's fragment shader samples (feedback_scan), 0x1ff when the shader is not known yet. The
+// collection's inline binds do not bump tex_serial, so the scan's per-stage memo is bypassed (its per-handle memo is
+// keyed by the handle and the slot's token); shader_for looks the shader up from ex as prepare_draw would.
+// Most draws of a big pass repeat the program and fragment textures of the draw before, and the lookup and scan cost
+// about as much as a quarter of a draw's recording: the answer (and the fragment shader, for vk_exec_draw_fb_writes) is
+// kept while the program, the fragment stage's texture handles, the texture pool, the texture slots' generation and
+// the pass stay the same (the inputs feedback_scan reads; a shader variant chosen by other state samples the same slots
+// and writes the same outputs, which DKB_PAR_FB_CHECK=1 checks). An unknown shader (0x1ff) is not kept.
+static struct {
+    const prog_t *prog;
+    const GfxShader *fs;   // NULL: the program has no fragment stage
+    uint64_t prog_serial, pool;
+    uint32_t pass, gen, mask;
+    uint8_t hi, ok;
+    uint64_t tex[128];
+} fbs_memo;
+static struct { uint64_t serial; const GfxShader *fs; } fbs_prog[256];   // fbs_lookup: a fragment shader by program
+// Fills fbs_memo for ex's state; 0 while the fragment shader is not known yet.
+static int fbs_lookup(VkExec *ex) {
+    DrawCtx *const dc = DC_OF(ex);
+    // DKB_PAR_FB_CHECK=1: every answer the memo keeps is worked out again and compared (a line per difference).
+    static int chk = -1;
+    static uint64_t chk_n, chk_bad;
+    if (chk < 0) {
+        const char *e = cfg_get("DKB_PAR_FB_CHECK");   // not cfg_value: no row in the settings table
+        chk = e && *e && strcmp(e, "0") != 0;
+        if (chk) rt_log("vk: DKB_PAR_FB_CHECK: the sampled-attachment memo of sliced collections is checked");
+    }
+    uint32_t gen = vk_texture_slots_gen();   // before any lookup
+    uint8_t hi = ex->tex_hi[NVN_STAGE_FS];
+    int hit = fbs_memo.ok && fbs_memo.prog == ex->prog && fbs_memo.prog_serial == ex->prog->serial &&
+              fbs_memo.pass == ex->pass_serial && fbs_memo.gen == gen && fbs_memo.pool == ex->tex_pool.addr &&
+              fbs_memo.hi == hi && !memcmp(fbs_memo.tex, ex->tex[NVN_STAGE_FS], sizeof(uint64_t) * hi);
+    if (hit && !chk) return 1;
+    // The fragment shader by program: shader_for picks a variant by the bound textures and the pipeline state, but
+    // every variant of a program's stage samples the same slots and writes the same outputs, which is all this needs;
+    // a draw with new textures for the same program then skips the lookup (most misses of the memo above).
+    uint64_t ps = ex->prog->serial;
+    typeof(fbs_prog[0]) *pe = ps ? &fbs_prog[(ps * 0x9E3779B97F4A7C15ull) >> 56] : NULL;
+    int has_fs = 0, fs_wait = 0;
+    const GfxShader *fs;
+    if (pe && pe->serial == ps && !chk) fs = pe->fs, has_fs = pe->fs != NULL;
+    else {
+        fs = shader_for(ex, NVN_STAGE_FS, &has_fs, &fs_wait, 0);
+        if (has_fs && (!fs || fs_wait)) {
+            fbs_memo.ok = 0;
+            return 0;
+        }
+        if (!has_fs) fs = NULL;
+        if (pe && chk && pe->serial == ps && pe->fs != fs) {   // DKB_PAR_FB_CHECK: another variant must answer the same
+            uint32_t a = fs ? gfx_shader_outputs(fs, NULL) : 0, b = pe->fs ? gfx_shader_outputs(pe->fs, NULL) : 0;
+            const GfxShaderRes *ra, *rb;
+            int na = fs ? gfx_shader_resources(fs, GFX_RES_TEX, &ra) : 0, nb = pe->fs ? gfx_shader_resources(pe->fs, GFX_RES_TEX, &rb) : 0;
+            int same = a == b && na == nb && (!fs) == (!pe->fs);
+            for (int r = 0; same && r < na; r++) same = ra[r].slot == rb[r].slot && ra[r].count == rb[r].count;
+            if (!same && chk_bad++ < 32)
+                rt_log("vk: DKB_PAR_FB_CHECK: program %llu has fragment variants with other outputs (%#x, %#x) or texture "
+                       "slots (%d, %d)", (unsigned long long)ps, a, b, na, nb);
+        }
+        if (pe) pe->serial = ps, pe->fs = fs;
+    }
+    uint32_t m;
+    if (!fs) m = 0;
+    else {
+        int st = nvn_stage_of(gfx_shader_stage(fs));
+        if ((unsigned)st < 3) dc->fb_memo[st].sh = NULL;
+        m = feedback_scan(ex, fs);
+        if ((unsigned)st < 3) dc->fb_memo[st].sh = NULL;
+        ex->fb_fs = NULL;   // the slow path's memo, for the same reason
+    }
+    if (hit) {
+        chk_n++;
+        uint32_t om = fs ? gfx_shader_outputs(fs, NULL) : 0xffu;
+        uint32_t mm = fbs_memo.fs ? gfx_shader_outputs(fbs_memo.fs, NULL) : 0xffu;
+        if ((m != fbs_memo.mask || om != mm) && chk_bad++ < 32)
+            rt_log("vk: DKB_PAR_FB_CHECK: memo said sampled %#x outputs %#x, the scan %#x and %#x (pass serial %u, "
+                   "program %llu; %llu of %llu checks differ)", fbs_memo.mask, mm, m, om, (unsigned)ex->pass_serial,
+                   (unsigned long long)ex->prog->serial, (unsigned long long)chk_bad, (unsigned long long)chk_n);
+        if (!(chk_n & ((1u << 20) - 1)))
+            rt_log("vk: DKB_PAR_FB_CHECK: %llu memo answers checked, %llu differ", (unsigned long long)chk_n,
+                   (unsigned long long)chk_bad);
+    }
+    fbs_memo.prog = ex->prog, fbs_memo.prog_serial = ex->prog->serial, fbs_memo.pass = ex->pass_serial, fbs_memo.fs = fs;
+    fbs_memo.gen = gen, fbs_memo.pool = ex->tex_pool.addr, fbs_memo.hi = hi, fbs_memo.mask = m, fbs_memo.ok = 1;
+    memcpy(fbs_memo.tex, ex->tex[NVN_STAGE_FS], sizeof(uint64_t) * hi);
+    return 1;
+}
+
+uint32_t vk_exec_draw_fb_sampled(VkExec *ex) {
+    if (!ex->prog || !ex->in_pass) return 0;
+    return fbs_lookup(ex) ? fbs_memo.mask : 0x1ff;
+}
+
+// What the next draw may write of the open pass's attachments in need: feedback_written's rule on ex->pipe with the draw's
+// fragment shader (its outputs); without a known shader every output counts, a superset of what the draw marks.
+// Counting every output made a G-buffer pass of Bananza (3.2.0) stop its collections at 18 draws a frame where its
+// replay restarts at 7: a target the shaders of the pass never write was taken as written.
+uint32_t vk_exec_draw_fb_writes(VkExec *ex, uint32_t need) {
+    const GfxShader *keep = ex->pipe.fs, *fs = NULL;
+    if (ex->prog && ex->in_pass && fbs_lookup(ex)) fs = fbs_memo.fs;
+    ex->pipe.fs = fs;   // target_wmask reads the shader's outputs; put back below
+    uint32_t w = 0;
+    if ((need & 0x100) && ex->depth.image && ((ex->pipe.ds.dt && ex->pipe.ds.dw) || ex->pipe.ds.st)) w |= 0x100;
+    for (uint32_t i = 0; i < ex->pass_ncolor && i < 8; i++)
+        if ((need >> i & 1) && ex->color[i].image && vk_pipeline_target_wmask(&ex->pipe, (int)i)) w |= 1u << i;
+    ex->pipe.fs = keep;
+    return w;
+}
+#endif
+
 static void feedback_written(VkExec *ex, const VkPipeState *s) {
     if (vk_ctx()->feedback == VK_FEEDBACK_OFF) return;
     if (ex->depth.image && !(ex->fb_dirty & 0x100) && ((s->ds.dt && s->ds.dw) || s->ds.st)) ex->fb_dirty |= 0x100;
