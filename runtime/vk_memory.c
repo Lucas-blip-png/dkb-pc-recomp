@@ -966,7 +966,16 @@ int vk_mem_descriptor_key(uint64_t addr, uint64_t size, VkDescKey *out) {
     return ok;
 }
 
+static inline __attribute__((always_inline)) int mem_resolve(uint64_t addr, uint64_t size, VkMemSpan *out);
+
+// DKB_FENCE_EARLY: while a tail records, its spans in CPU-visible pools are collected (vk_mem_fe_span).
 int vk_mem_resolve(uint64_t addr, uint64_t size, VkMemSpan *out) {
+    int ok = mem_resolve(addr, size, out);
+    if (__builtin_expect(vk_fe_collect, 0) && ok && out->pool) vk_mem_fe_span(addr, size);
+    return ok;
+}
+
+static inline __attribute__((always_inline)) int mem_resolve(uint64_t addr, uint64_t size, VkMemSpan *out) {
     int fast = mem_fast_on();
     // The fast path sets every field on a hit; DKB_RESOLVE_CHECK=1 memcmp()s the whole struct, so it needs the padding zeroed too.
     if (!fast || __builtin_expect(resolve_check_on(), 0)) memset(out, 0, sizeof *out);
@@ -1953,6 +1962,105 @@ static void shadow_blocked_update(void) {
     spend_merged = p;
 }
 
+// ---- DKB_FENCE_EARLY (vk_exec.c, vk_sync.c vk_sync_submit_guest): the tail of a split submission runs on the GPU
+// after the guest's fence (F) may already have released the guest, which may then rewrite memory the tail still reads.
+// The tail reads guest buffer memory through the shadow storage (directly, or through VRAM mirror copies queued in its
+// own prologue, which read the shadow when they run); the shadow changes only in shadow_put, on the CPU, at a later
+// submission's sync. So the tail's resolves of CPU-visible pools are collected while it records (vk_mem_fe_span),
+// published once it is submitted as the guard (vk_mem_fe_guard, the ranges and the tail's value), and shadow_put
+// waits for the GPU to reach that value before it changes a page inside a guarded range. A wait, or any check that
+// finds the value reached, ends the guard. GPU work of later submissions is ordered after the tail by the full barrier
+// that ends every submission (vk_exec.c record_impl), so only the CPU's shadow writes need this.
+volatile int vk_fe_tail, vk_fe_collect;
+volatile uint32_t vk_fe_gen;
+volatile uint32_t vk_fe_mask;
+_Thread_local int vk_fe_ub_skip;
+void vk_fe_dirty(int why) {
+    if (vk_fe_tail) __atomic_or_fetch(&vk_fe_mask, 1u << why, __ATOMIC_RELAXED);
+}
+static PlatMutex fe_col_lock = PLAT_MUTEX_INIT;   // fe_col: the replay thread and the slice workers resolve
+static SRange *fe_col;                            // the tail's spans, as collected
+static int fe_ncol, fe_ccol;
+static SRange *fe_g;                              // shadow_lock: the guard, sorted and merged
+static int fe_ng, fe_cg;
+static uint64_t fe_gval;                          // shadow_lock: the value the guard lasts until
+static uint64_t fe_waits, fe_wait_ns, fe_spans, fe_clears;   // shadow_lock: since vk_mem_fe_stats
+
+void vk_mem_fe_span(uint64_t addr, uint64_t size) {
+    if (!size) size = 1;
+    plat_mutex_lock(&fe_col_lock);
+    if (fe_ncol && fe_col[fe_ncol - 1].lo == addr && fe_col[fe_ncol - 1].hi >= addr + size) {   // the same binding again
+        plat_mutex_unlock(&fe_col_lock);
+        return;
+    }
+    if (fe_ncol == fe_ccol) grow((void **)&fe_col, &fe_ccol, sizeof *fe_col);
+    fe_col[fe_ncol++] = (SRange){addr, addr + size, 0};
+    plat_mutex_unlock(&fe_col_lock);
+}
+
+// The replay thread, with the submission lock held, once the tail of value `value` is on the queue. A guard still up
+// from an earlier tail the GPU has not finished keeps its ranges (the new value is later in queue order, so a wait for
+// it covers both).
+void vk_mem_fe_guard(uint64_t value) {
+    plat_mutex_lock(&fe_col_lock);
+    int n = fe_ncol;
+    SRange *col = fe_col;
+    fe_col = NULL, fe_ncol = fe_ccol = 0;
+    plat_mutex_unlock(&fe_col_lock);
+    plat_mutex_lock(&shadow_lock);
+    uint64_t gpu = 0;
+    if (fe_ng) vkGetSemaphoreCounterValue(vk_ctx()->device, vk_ctx()->timeline, &gpu);
+    int keep = fe_ng && gpu < fe_gval ? fe_ng : 0;
+    if (fe_ng && !keep) fe_clears++;
+    while (fe_cg < keep + n) grow((void **)&fe_g, &fe_cg, sizeof *fe_g);
+    if (n) memcpy(fe_g + keep, col, (size_t)n * sizeof *col);
+    int all = keep + n, m = 0;
+    if (all) qsort(fe_g, (size_t)all, sizeof *fe_g, shadow_range_cmp);
+    for (int i = 0; i < all; i++) {
+        if (m && fe_g[i].lo <= fe_g[m - 1].hi) {
+            if (fe_g[i].hi > fe_g[m - 1].hi) fe_g[m - 1].hi = fe_g[i].hi;
+        } else fe_g[m++] = fe_g[i];
+    }
+    fe_ng = m, fe_gval = value;
+    fe_spans += (uint64_t)n;
+    plat_mutex_unlock(&shadow_lock);
+    free(col);
+}
+
+// shadow_lock held: the CPU is about to change the shadow's [a, b). Inside a guarded range, the GPU must have finished
+// the tail first.
+static void fe_guard_check(uint64_t a, uint64_t b) {
+    int lo = 0, hi = fe_ng;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (fe_g[mid].hi <= a) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo == fe_ng || fe_g[lo].lo >= b) return;
+    VkCtx *c = vk_ctx();
+    uint64_t gpu = 0;
+    vkGetSemaphoreCounterValue(c->device, c->timeline, &gpu);
+    if (gpu < fe_gval) {
+        uint64_t t0 = qpc();
+        VkSemaphoreWaitInfo wi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1,
+                                  .pSemaphores = &c->timeline, .pValues = &fe_gval};
+        VkResult r = vkWaitSemaphores(c->device, &wi, UINT64_MAX);
+        if (r != VK_SUCCESS) {
+            vk_device_fault_report(r);
+            rt_fatal("vk: wait for the tail of value %llu failed (%d)", (unsigned long long)fe_gval, (int)r);
+        }
+        fe_waits++, fe_wait_ns += qpc() - t0;
+    } else fe_clears++;
+    fe_ng = 0;
+}
+
+void vk_mem_fe_stats(uint64_t *waits, uint64_t *wait_ns, uint64_t *spans, uint64_t *clears) {
+    plat_mutex_lock(&shadow_lock);
+    *waits = fe_waits, *wait_ns = fe_wait_ns, *spans = fe_spans, *clears = fe_clears;
+    fe_waits = fe_wait_ns = fe_spans = fe_clears = 0;
+    plat_mutex_unlock(&shadow_lock);
+}
+
 // Copies guest [a, b) into the shadow, page by page, leaving out the pages that already match. Most pages the write
 // watch reports are the GPU's own bytes coming back: vk_gpu_written copies a fence's writes from the shadow into guest
 // memory, which sets the pages' write-watch bits, so the next sync would copy the same bytes in again (on the Hilltop
@@ -1966,6 +2074,7 @@ static void shadow_put(PoolRec *r, uint64_t a, uint64_t b) {
     uint64_t t0 = qpc();
     s_cmp_bytes += b - a;
     if (!RT_KNOB_ON(cmp)) {
+        if (__builtin_expect(fe_ng, 0)) fe_guard_check(a, b);   // DKB_FENCE_EARLY
         memcpy(d, (const void *)(uintptr_t)a, b - a);
         s_copied += b - a;
         s_put_ticks += qpc() - t0;
@@ -1974,6 +2083,7 @@ static void shadow_put(PoolRec *r, uint64_t a, uint64_t b) {
     for (uint64_t x = a; x < b;) {
         uint64_t e = (x | 0xfff) + 1 < b ? (x | 0xfff) + 1 : b;
         if (memcmp(d + (x - a), (const void *)(uintptr_t)x, e - x)) {
+            if (__builtin_expect(fe_ng, 0)) fe_guard_check(x, e);   // DKB_FENCE_EARLY: a tail may still read it
             memcpy(d + (x - a), (const void *)(uintptr_t)x, e - x);
             s_copied += e - x;
         }
@@ -2161,6 +2271,18 @@ void vk_mem_gpu_pending(uint64_t addr, uint64_t size) {
     plat_mutex_lock(&shadow_lock);
     if (nspend == cspend) grow((void **)&spend, &cspend, sizeof *spend);
     spend[nspend++] = (SRange){addr, addr + size, s_syncs_done};
+    plat_mutex_unlock(&shadow_lock);
+}
+
+void vk_mem_gpu_pending_drop(uint64_t addr, uint64_t size) {
+    if (!shadow_on || !size) return;
+    plat_mutex_lock(&shadow_lock);
+    for (int i = 0; i < nspend; i++)
+        if (spend[i].lo == addr && spend[i].hi == addr + size) {
+            memmove(spend + i, spend + i + 1, (size_t)(nspend - i - 1) * sizeof *spend);
+            nspend--, spend_merged = -1;
+            break;
+        }
     plat_mutex_unlock(&shadow_lock);
 }
 
@@ -6905,6 +7027,7 @@ void vk_mem_gpu_wrote(const VkMemSpan *sp, uint64_t size) {
     vk_spec_event();   // a bind the GPU writes through: never the helper thread's
     PoolRec *r = sp->pool;
     if (!r || ms_get(r) != MS_ON || sp->buffer != r->mbuf || !size) return;
+    if (__builtin_expect(vk_fe_tail, 0) && !vk_fe_ub_skip) vk_fe_dirty(VK_FE_MIRROR);
     if (fetch_test) ft_stamp(r, sp->offset, size);   // DKB_STAGED_FETCH_TEST
     static _Thread_local struct { const PoolRec *r; uint64_t off, size; uint32_t sub, tag; } seen[128];
     __typeof__(seen[0]) *k = &seen[((uintptr_t)r >> 6 ^ sp->offset >> 4) & 127];
@@ -6928,6 +7051,7 @@ void vk_mem_gpu_wrote_many(void *pool, VkBuffer buffer, const uint64_t (*runs)[2
     vk_spec_event();
     PoolRec *r = pool;
     if (!r || ms_get(r) != MS_ON || buffer != r->mbuf || !n) return;
+    if (__builtin_expect(vk_fe_tail, 0)) vk_fe_dirty(VK_FE_MIRROR);
     const uint64_t base = r->import_lo;
     if (fetch_test)
         for (uint32_t i = 0; i < n; i++)
@@ -6976,6 +7100,7 @@ int vk_mem_gpu_kept(const VkMemSpan *sp, uint64_t size) {
     vk_spec_event();
     PoolRec *r = sp->pool;
     if (!r || ms_get(r) != MS_ON || sp->buffer != r->mbuf || !size) return 0;
+    if (__builtin_expect(vk_fe_tail, 0)) vk_fe_dirty(VK_FE_MIRROR);
     if (fetch_test) ft_stamp(r, sp->offset, size);   // DKB_STAGED_FETCH_TEST: a kept write changes the mirror too
     const uint64_t page = 1ull << GEN_PAGE_SHIFT, a = r->import_lo + sp->offset, b = a + size;
     uint64_t pa = (a + page - 1) & ~(page - 1), pb = b & ~(page - 1);

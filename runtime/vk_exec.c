@@ -3575,6 +3575,71 @@ stop:
     return h;
 }
 
+// ---- DKB_FENCE_EARLY: the guest's fence before the upscaler (vk.h; vk_sync.c vk_sync_submit_guest)
+// A heavy frame of Bananza is one serial chain: the render thread replays the frame's submission, the game's main thread
+// waits in nvnSyncWait for its fence, runs ~1 ms and only then lets the render thread replay the next frame. The last
+// part of the submission is FSR 4 (4.2-5.0 ms of GPU at 4K, which replaces the game's upscaler dispatch), then the 4K
+// HUD and the HDR output pass, so the guest's fence, and the whole next frame, waited for them. Here the walk stops
+// before the upscaler dispatch (op_dispatch asks, vk_exec_fe_request), the first half ends as a submission does and
+// signals F; vk_exec_record_resume replays the rest as a submission of its own, F + 1, and the guest's sync gets F when
+// the tail recorded nothing the guest can observe (vk_fe_mask stays 0), else F + 1 as before.
+//
+// Why the guest cannot tell, when the tail is clean:
+// - Everything the guest can observe of a submission's GPU work reaches it through completion side effects keyed to the
+//   value the work was recorded under (ex->fence): the write-back of GPU writes into CPU-visible buffers (cb_done,
+//   vk_gpu_written_many), counter reports, events, occlusion results, mirror write-backs (vk_mem_mirror_end), and the
+//   write-back of mirrored render targets (vk_texture.c, stamped with vk_exec_recording_fence). The first half's are
+//   keyed F and done before F counts as done; anything the tail would add is keyed F + 1, and every kind of it marks the
+//   tail dirty (note_written, vk_mem_gpu_wrote*, gpu_written_entry for mirrored textures, the transfer ops below), so a
+//   guest that could see it waits for F + 1. A dirty tail is the old behaviour. Exceptions, the tail's effects that need
+//   no GPU result, which take effect at F instead (vk_sync.c fe_commit, queued only once the tail is on the GPU queue):
+//   counter reports other than samples passed (the callback writes a host time), event signals, and inline uniform
+//   updates (the command holds the bytes: their guest copy is written at F, and the shadow sync leaves those ranges
+//   alone until F + 1, then takes a guest write made in between). In Bananza the tail is FSR 4, ~40 HUD/HDR draws, 60
+//   inline uniform updates, 14 timestamp reports and 5 event signals: all of that kind.
+// - The guest's wait for F writes small mirrored targets back (cpu_synced): their copies are queued right behind the
+//   first half (vk_texture_copy_small), else they would queue behind the tail and the wait would last until it ends.
+// - Reads the guest makes that wait for a writer's fence (ReadTexels, guest reads of render-target storage) find the
+//   tail's targets stamped F + 1 and wait for that.
+// - The tail reads guest memory the guest may rewrite once released at F: through the shadow storage, which only
+//   shadow_put changes, at a later submission's sync; vk_memory.c guards the tail's ranges there until the GPU reached
+//   F + 1 (vk_mem_fe_guard). Uniform blocks come from the first half's snapshot (vk_usnap_refence), textures and
+//   mirrors change only through GPU copies queued behind the tail.
+// - GPU order: the tail ends, as every submission does, with a full barrier (record_impl: ALL_COMMANDS to ALL_COMMANDS),
+//   so the commands of every later submission (the next frame's passes, which overwrite the upscaler's inputs and the
+//   HUD's target, the present's blit) start after the tail is done; no double buffering is needed. Both halves are
+//   submitted under one hold of the submission lock, so no other submission comes between them, and both are on the
+//   queue before nvnQueueSubmitCommands returns, before any guest thread can hold a sync of F.
+// - Object lifetimes: the tail's views, descriptor pools, scratch and upscaler contexts are keyed F + 1 (it is a
+//   submission of its own); the first half's views are freed at F and the tail makes its own (views_to_fence resets the
+//   list). Guest releases after F defer to the values issued by then, which include F + 1.
+// Not armed with the asynchronous replay (values are reserved at enqueue), without the shadow storage (the GPU would
+// read guest memory itself) or with DKB_OBJMV (per-submission object store).
+static struct {
+    int armed;                       // this recording may stop before the upscaler dispatch (vk_exec_fe_arm)
+    int req, stopped;                // op_dispatch asked to stop there; the walk stopped
+    const op_hdr *h;                 // the dispatch the walk stopped at: the second half starts with it
+    int depth, hi;                   // its call depth, and the index of the handle it is in
+    const op_hdr *ret[CALL_DEPTH];   // where the calls it is inside return to
+} FE;
+
+void vk_exec_fe_arm(int on) {
+    FE.armed = on && !vk_objmv_on, FE.req = 0;   // DKB_OBJMV keeps a per-submission object store: never split
+    if (on) FE.stopped = 0;
+}
+int vk_exec_fe_stopped(void) { return FE.stopped; }
+int vk_exec_fe_wanted(void) { return FE.armed && !FE.req && x_here; }
+int vk_exec_fe_request(void) {
+    if (!FE.armed || FE.req || !x_here) return 0;
+    FE.req = 1;
+    return 1;
+}
+
+static void fe_stop(const op_hdr *h, int depth) {
+    FE.stopped = 1, FE.h = h, FE.depth = depth;
+    for (int k = 0; k < depth; k++) FE.ret[k] = walk_ret[k];
+}
+
 static void walk(VkExec *ex, const op_hdr *h, int depth) {
     for (;;) {
         while (h == P.next && !depth) h = par_step(ex, h);
@@ -3629,6 +3694,7 @@ static void walk(VkExec *ex, const op_hdr *h, int depth) {
             if (depth >= CALL_DEPTH) rt_fatal("vk: command buffer calls nested deeper than %d", CALL_DEPTH);
             if (ex == &X) walk_ret[depth] = nvn_op_next(h);
             walk(ex, nvn_op_first(((const p_jump *)a)->target), depth + 1);
+            if (FE.stopped && ex == &X && x_here && FE.armed) return;   // DKB_FENCE_EARLY: stopped inside the call
             break;
         case OP_SET_RT: set_rt(ex, a); break;
         case OP_CLEAR_COLOR: clear_color(ex, a); break;
@@ -3659,10 +3725,23 @@ static void walk(VkExec *ex, const op_hdr *h, int depth) {
             // fall through
         case OP_SIGNAL_EVENT: case OP_REPORT_COUNTER: case OP_RESET_COUNTER: case OP_RENDER_ENABLE: case OP_RENDER_COND:
         case OP_CLEAR_BUF:
+            // DKB_FENCE_EARLY: in the tail, an op whose result the guest can see (a buffer written, a report, an event, a
+            // render condition read from guest memory) makes it dirty; image copies and clears are left to
+            // gpu_written_entry (mirrored storage), buffer-to-image copies read through the shadow guard.
+            // Counter reports other than samples passed and event signals take effect at the first half's value
+            // (vk_exec_xfer.c); render conditions and enables only read.
+            if (__builtin_expect(vk_fe_tail, 0) && h->op != OP_COPY_T2T && h->op != OP_CLEAR_TEX && h->op != OP_COPY_B2T &&
+                h->op != OP_SIGNAL_EVENT && h->op != OP_RENDER_COND && h->op != OP_RENDER_ENABLE &&
+                !(h->op == OP_REPORT_COUNTER && ((const p_report_counter *)a)->type != NVN_COUNTER_TYPE_SAMPLES_PASSED))
+                vk_fe_dirty(VK_FE_XFER);
             vk_exec_op_xfer(ex, h->op, a);
             break;
         default:
             if (!state_op(ex, h->op, a)) rt_fatal("vk: op %s has no replay handler", nvn_op_name(h->op));
+        }
+        if (__builtin_expect(FE.req, 0) && !FE.stopped && ex == &X) {   // DKB_FENCE_EARLY: op_dispatch recorded nothing
+            fe_stop(h, depth);
+            return;
         }
         if ((h->op == OP_DRAW || h->op == OP_DRAW_IDX || h->op == OP_DRAW_IDX_IND) && ex->in_pass) pass_draws++;
         // A held part goes to the queue as soon as its slices are recorded, not only at the next sliced pass or split:
@@ -3674,7 +3753,7 @@ static void walk(VkExec *ex, const op_hdr *h, int depth) {
 }
 
 static int record_impl(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t fence, uint64_t submitted_ticks,
-                       VkExecWorkFn work, void *context) {
+                       VkExecWorkFn work, void *context, int resume) {
     VkExec *ex = &X;
     if (!x_ready) state_reset(ex), vk_dump_init(), vk_objmv_init(), x_ready = 1;
     ex->cb = cb;
@@ -3700,15 +3779,16 @@ static int record_impl(VkCommandBuffer cb, const uint64_t *handles, int n, uint6
     // DKB_OBJMV (vk_objmv.c vk_objmv_submit), on every path, the work callbacks' too: it forgets the camera hash before
     // this submission's snapshot copies, and the store and the mirror of the object blocks run only with a temporal
     // upscaler. A part recorded by a helper has its draws seen out of order: the frame is left out.
-    const int objmv = vk_objmv_on && vk_objmv_submit(!par, fence);
+    const int objmv = !resume && vk_objmv_on && vk_objmv_submit(!par, fence);
     if (memory) {
         wb_tag_walk = 0;
         vk_mem_wb_tag(0);
         // Cached copies of the c4 blocks for draw merge; for DKB_OBJMV also of the camera, object and palette blocks
         // its store reads (vk_usnap.c cpu_reads)
-        vk_usnap_cpu_reads(!n ? 0 : objmv ? 2 : vk_exec_draw_merge_on());
+        if (!resume) vk_usnap_cpu_reads(!n ? 0 : objmv ? 2 : vk_exec_draw_merge_on());
         vk_mem_mirror_begin();
-        vk_usnap_begin(handles, n, fence);
+        if (!resume) vk_usnap_begin(handles, n, fence);
+        else vk_usnap_refence(fence);   // DKB_FENCE_EARLY: the first half's snapshot, as of the submit call
     }
     P.next = NULL;
     if (work) work(ex, context);
@@ -3718,12 +3798,24 @@ static int record_impl(VkCommandBuffer cb, const uint64_t *handles, int n, uint6
             if (!told++) rt_log("vk: passes are recorded on several threads (DKB_REPLAY_THREADS): the helper threads of DKB_REPLAY_PAR take no run");
         }
         P.rec += par;
-        for (int i = 0; i < n; i++) {
+        if (resume) {   // DKB_FENCE_EARLY: from the upscaler dispatch out through the calls it was inside, then the rest
+            vk_exec_draw_new_cb(ex);
+            for (int k = FE.depth; k >= 0; k--) {
+                for (int j = 0; j < k; j++) walk_ret[j] = FE.ret[j];
+                la_handles = handles, la_n = n, la_i = FE.hi;
+                walk(ex, k == FE.depth ? FE.h : FE.ret[k], k);
+            }
+        }
+        for (int i = resume ? FE.hi + 1 : 0; i < n; i++) {
             if (!handles[i]) rt_fatal("vk: command handle %d of a submission is null", i);
             const op_hdr *first = nvn_op_first(handles[i]);
             if (par) P.state = PS_SCAN, P.next = first;
             la_handles = handles, la_n = n, la_i = i;
             walk(ex, first, 0);
+            if (FE.stopped && FE.armed) {   // DKB_FENCE_EARLY: the first half ends before the upscaler
+                FE.hi = i;
+                break;
+            }
         }
         par_close(ex);
         walk_at = NULL, la_handles = NULL;   // the ops may go with the submission
@@ -3741,7 +3833,7 @@ static int record_impl(VkCommandBuffer cb, const uint64_t *handles, int n, uint6
         uint64_t ph = perf_ph_begin_cpu();   // DKB_TRACE=perf: a part of the replay (perf.c ph_frame)
         ex->recorded += vk_mem_mirror_end(ex->cb, fence);
         perf_ph_end(PERF_PH_MIRROR_END, ph);
-        vk_usnap_end(fence);
+        if (!(FE.stopped && FE.armed)) vk_usnap_end(fence);   // a first half's snapshot goes on in its tail
     }
     views_to_fence(ex, fence);
     ex->cb = VK_NULL_HANDLE;
@@ -3756,10 +3848,15 @@ static int record_impl(VkCommandBuffer cb, const uint64_t *handles, int n, uint6
 }
 
 int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t fence, uint64_t submitted_ticks) {
-    return record_impl(cb, handles, n, fence, submitted_ticks, NULL, NULL);
+    return record_impl(cb, handles, n, fence, submitted_ticks, NULL, NULL, 0);
+}
+
+int vk_exec_record_resume(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t fence, uint64_t submitted_ticks) {
+    if (!FE.stopped || FE.armed || !FE.h || FE.hi >= n) rt_fatal("vk: DKB_FENCE_EARLY: a second half without a first");
+    return record_impl(cb, handles, n, fence, submitted_ticks, NULL, NULL, 1);
 }
 
 int vk_exec_record_work(VkCommandBuffer cb, uint64_t fence, uint64_t submitted_ticks, VkExecWorkFn work, void *context) {
     if (!work) rt_fatal("vk: work recording without a callback");
-    return record_impl(cb, NULL, 0, fence, submitted_ticks, work, context);
+    return record_impl(cb, NULL, 0, fence, submitted_ticks, work, context, 0);
 }

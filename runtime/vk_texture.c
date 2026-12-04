@@ -1410,6 +1410,7 @@ static void gpu_written_entry(Tex *e) {
         uint64_t f = vk_exec_recording_fence();
         if (f > e->wr_fence) e->wr_fence = f;
         if (e->pub.mirrored) {
+            if (__builtin_expect(vk_fe_tail, 0)) vk_fe_dirty(VK_FE_TEX);   // DKB_FENCE_EARLY: storage the CPU may read
             e->gpu_dirty = 1;
             // CPU writes up to here are older than this render. DKB_GPU_WRITE_SNAP (on by default; "ab" for an A/B)
             // takes the stamp from this submission's write-watch snapshot, one query per 2 MiB region and submission,
@@ -2209,6 +2210,7 @@ static struct { uint64_t addr, size, last; } ahead[AHEAD_N];   // texture lock
 static int nahead;   // ranges in use; read without the lock as a hint
 static uint64_t ahead_subs, ahead_copies, ahead_used, ahead_logged;   // texture lock
 static int wb_ahead = -1;
+static int fe_reuse;   // DKB_FENCE_EARLY: vk_texture_copy_small queued copies wb_copies may stand on
 static int wb_queueable(const Tex *e);
 static int wb_queue(Tex *e);
 
@@ -2489,7 +2491,7 @@ static uint64_t wb_copies(Tex **hit, int k) {
     // this call stands on must sit in the array in the hits' order: a reused copy only before this call queued a new
     // one (the new ones go after every existing copy), and only past the copy reused for the hit before it. Otherwise
     // the hit gets its own copy, or an older hit sharing its storage could land over a newer one.
-    int reuse = on && wb_ahead > 0 && RT_KNOB_ON(wb_ahead), last = -1;
+    int reuse = on && ((wb_ahead > 0 && RT_KNOB_ON(wb_ahead)) || fe_reuse), last = -1;
     uint64_t ahead_seq = 0;   // the newest batch holding a copy of a hit's newest render queued earlier (copy_ahead)
     for (int i = 0; i < k; i++) {
         int pos = -1;
@@ -2544,6 +2546,46 @@ static void wb_note(const Tex *e, int skipped) {
            e->t.d.format, (unsigned long long)e->t.L.size,
            !p ? "none" : (fl & NVN_MEMORY_POOL_FLAGS_CPU_CACHED) ? "cpu-cached" : (fl & NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED) ? "cpu-uncached" : "other",
            (unsigned long long)wb_limit);
+}
+
+// DKB_FENCE_EARLY (vk_sync.c vk_sync_submit_guest): right after the first half of a split submission (value fence),
+// before its tail is recorded, the copies vk_texture_write_back_small(fence) would make at the guest's wait are queued
+// (upload batch, flushed now): in queue order they come between the first half and the tail, so the wait's write-back
+// lands once they are done instead of queueing new copies behind the tail (about 4 ms of FSR 4 and HUD at 4K).
+// wb_copies takes them as copies of the targets' newest render (fe_reuse), as it takes DKB_WB_AHEAD's; the CPU's
+// rewrites of the storage in between are kept at the landing (vk_texture_wb_poll), as for every queued copy.
+void vk_texture_copy_small(uint64_t fence) {
+    if (!__atomic_load_n(&nowned, __ATOMIC_ACQUIRE)) return;
+    lock();
+    wb_cfg_init();
+    fe_reuse = 1;
+    plat_mutex_lock_shared(&owned_lock);
+    int n = 0, first = nwbp;
+    for (int i = 0; i < nowned; i++) n += owned[i]->gpu_dirty && owned[i]->t.L.size <= wb_limit;
+    Tex **hit = n ? malloc(sizeof *hit * (size_t)n) : NULL;
+    if (n && !hit) rt_fatal("vk: out of memory for a texture write-back");
+    n = 0;
+    for (int i = 0; i < nowned; i++) {
+        Tex *e = owned[i];
+        if (e->gpu_dirty && e->t.L.size <= wb_limit && e->gpu_fence <= fence && wb_queueable(e) && !wb_pending(e))
+            hit[n++] = e;
+    }
+    plat_mutex_unlock_shared(&owned_lock);
+    for (int i = 1; i < n; i++)   // oldest render first, as write_back_small sorts them
+        for (int j = i; j > 0 && hit[j - 1]->gpu_seq > hit[j]->gpu_seq; j--) {
+            Tex *x = hit[j];
+            hit[j] = hit[j - 1], hit[j - 1] = x;
+        }
+    for (int i = 0; i < n; i++) wb_queue(hit[i]);
+    int queued = nwbp > first;
+    if (queued) {   // one batch number for them all, as vk_texture_copy_ahead does
+        uint64_t seq = 0;
+        for (int i = first; i < nwbp; i++) seq = wbp[i].seq > seq ? wbp[i].seq : seq;
+        for (int i = first; i < nwbp; i++) wbp[i].seq = seq;
+    }
+    free(hit);
+    unlock();
+    if (queued) vk_upload_flush(0);
 }
 
 void vk_texture_write_back_small(uint64_t fence) {
