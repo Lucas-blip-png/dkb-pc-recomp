@@ -810,6 +810,50 @@ void vk_sync_shutdown(void);               // finish, stop the completion thread
 // command buffer it holds at the end (0: that one stays empty and is not submitted). A weak vk_sync.c version accepts
 // empty streams only.
 int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t fence, uint64_t submitted_ticks);
+// DKB_FENCE_EARLY (0 off, the default; 1 on; ab alternates with the A/B blocks of DKB_AB). A guest submission whose
+// replay reaches the game's upscaler dispatch with a temporal upscaler chosen (FSR 4, FSR 3.1, DLSS) is replayed as two
+// host submissions under one hold of the submission lock: the first (value F) stops before that dispatch, the second
+// (F + 1, "the tail") replays it and everything after it (the upscaler, the 4K HUD, the HDR output pass). The guest's
+// fence (QueueFenceSync) gets F when the tail recorded nothing the guest can observe, else F + 1 (vk_sync.c
+// vk_sync_submit_guest). The race and ordering argument is in vk_exec.c above vk_exec_fe_arm.
+// vk_exec_fe_arm(1) before the first half's recording, (0) after it; vk_exec_fe_stopped: that recording stopped before
+// the upscaler; vk_exec_record_resume records the second half from there (handles as given to the first half).
+void vk_exec_fe_arm(int on);
+int vk_exec_fe_stopped(void);
+int vk_exec_fe_wanted(void);    // vk_exec_draw.c op_dispatch: the walk would stop at the upscaler
+int vk_exec_fe_request(void);   // it is the upscaler: the walk stops before it (1), nothing is recorded for it here
+int vk_exec_record_resume(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t fence, uint64_t submitted_ticks);
+// While the tail is recorded (vk_fe_tail), every guest-visible effect it records is noted by kind (vk_fe_dirty): a GPU
+// write into CPU-visible buffer memory (note_written), a transfer op with a guest-visible result (copy into a buffer,
+// buffer fill, counter report or reset, event signal, render condition), a GPU write into a mirrored texture (one with
+// CPU-visible storage), and a GPU write into a VRAM-mirrored pool. vk_fe_collect: the tail's buffer resolves of
+// CPU-visible pools are kept (vk_mem_fe_span) and guard the shadow storage once the tail is submitted (vk_mem_fe_guard):
+// a CPU write the shadow sync would copy into a guarded range first waits for the GPU to reach the tail's value.
+enum { VK_FE_WRITE, VK_FE_XFER, VK_FE_TEX, VK_FE_MIRROR, VK_FE_N };
+extern volatile int vk_fe_tail, vk_fe_collect;
+extern volatile uint32_t vk_fe_gen;   // bumped before each tail: descriptor memos taken before it resolve again
+void vk_sync_fe_last(uint64_t v[2]);  // the two values of the last guest submission when it was split, else 0, 0
+// The tail's guest-visible effects that need no GPU result take effect at the first half's value F instead of the
+// tail's (vk_exec.c above vk_exec_fe_arm): counter reports other than samples passed (the counter callback writes a
+// host time), event signals, and the inline uniform updates (their bytes are in the command; vk_fe_ub_note keeps them,
+// and their guest copy is written at F; the shadow does not take the guest's bytes of them until the tail is done).
+extern uint64_t vk_fe_first;   // F while a tail records, else 0
+// vk_completion_add for a value whose submission may already be done: run here and now when it is (the caller then
+// sees its effect before the value can be reported done to anyone it tells), else queued in value order.
+void vk_completion_add_early(uint64_t fence, void (*fn)(void *), void *arg);
+void vk_fe_ub_note(uint64_t dst, const void *data, uint64_t size);
+void vk_fe_effect(void (*fn)(void *), void *arg);   // a completion callback of the tail, run at F once the tail is queued
+void vk_texture_copy_small(uint64_t fence);   // the guest wait's small target copies, queued behind the first half
+void vk_mem_gpu_pending_drop(uint64_t addr, uint64_t size);   // a vk_mem_gpu_pending range whose write-back is not made
+extern volatile uint32_t vk_fe_mask;   // the kinds noted since vk_fe_tail was set (bit per VK_FE_*)
+// Set by op_update_ub on its own thread around its mirror write: an inline uniform update's guest copy is written at
+// the first half's value (vk_fe_ub_note), so its mirror write is not a tail write the guest could miss.
+extern _Thread_local int vk_fe_ub_skip;
+void vk_fe_dirty(int why);
+void vk_mem_fe_span(uint64_t addr, uint64_t size);
+void vk_mem_fe_guard(uint64_t value);
+void vk_mem_fe_stats(uint64_t *waits, uint64_t *wait_ns, uint64_t *spans, uint64_t *clears);   // since the last call
+void vk_usnap_refence(uint64_t fence);   // the tail goes on with the first half's snapshot: its GPU writes drop at fence
 // Record internal GPU work through the same submission and completion lifetime as NVN command handles. CPU
 // recording is synchronous. Only the queue owner or an exclusively drained/idle backend may call it, without
 // simultaneous producers. Preserve queued-fence order; never nest submission or replay inside the callback.

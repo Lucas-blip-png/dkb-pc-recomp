@@ -130,6 +130,9 @@ void vk_mem_count(int cls,int use,uint64_t bytes) {(void)cls;(void)use;(void)byt
 void vk_mem_bound_note(void *pool) {(void)pool;abort();}
 VkCaps vk_caps;
 int vk_spec_fail(int why) {(void)why;abort();}
+volatile int vk_fe_tail;   // DKB_FENCE_EARLY: no split submission here
+volatile uint32_t vk_fe_gen;
+void vk_fe_dirty(int why) {(void)why;abort();}
 static void count_use(DrawCtx *dc,int cls,int use,uint64_t bytes) {(void)dc;(void)cls;CHECK(bytes==expected_count_bytes,"descriptor range retained");counts++;last_use=use;}
 static void *scratch(VkExec *ex,uint64_t n,VkBuffer *b,VkDeviceSize *o) {(void)ex;(void)n;(void)b;(void)o;abort();}
 static void limits_init(void) {abort();}

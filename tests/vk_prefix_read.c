@@ -83,6 +83,7 @@ void vk_usnap_begin(const uint64_t *handles, int n, uint64_t f) {
 }
 void vk_usnap_end(uint64_t f) { NEED(!x_here && f == X.fence); snapshot_end++; }
 void vk_usnap_cpu_reads(int on) { (void)on; }
+void vk_usnap_refence(uint64_t f) { (void)f; abort(); }   // DKB_FENCE_EARLY: no split submission here
 int vk_exec_draw_merge_on(void) { return 0; }
 void vk_exec_pass_end(VkExec *ex) { NEED(ex == &X); ex->in_pass = 0; }
 static void par_flush(VkExec *ex) { (void)ex; }
