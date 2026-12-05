@@ -1922,7 +1922,10 @@ def main(options):
         result = 'failed'
     except KeyboardInterrupt:
         result = 'cancelled'
-    except (OSError, ValueError, KeyError,    if result == 'ok':
+    except (OSError, ValueError, KeyError, TypeError, ImportError) as e:
+        rep.error('internal', {'exception': type(e).__name__, 'detail': str(e)})
+        result = 'failed'
+    if result == 'ok':
         unpack_mod_zips(dest, rep)
         if done is not None:
             marker_tmp = done.with_name(done.name + '.tmp')
