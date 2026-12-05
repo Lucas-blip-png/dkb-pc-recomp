@@ -85,7 +85,10 @@ connected joins as player 2 instead of taking player 1 over. The exception is a 
 was opened: it takes player 1 over (`input_poll2` in `runtime/input.c`), which covers streaming setups such as Sunshine or
 Steam Remote Play and a paired pad lying idle. Player 2 uses the gamepad table of its own layout and the
 `bind_` lines, and rumbles its own gamepad (the game's vibration for npad No.2, including in single-player, where the game reads
-it too); it has no motion of its own. `coop = 0` (`DKB_COOP=0`) keeps one controller. Without a
+it too). Her motion comes from her own gamepad, into its own fusion (`motion_global2` in `runtime/motion_fusion.c`), so
+her aim never follows player 1's controller; her gyro is not calibrated and no bias is saved for it. Under Steam Input,
+as for player 1, the sensors come from the real controller behind Steam's virtual pad. `coop = 0` (`DKB_COOP=0`) keeps
+one controller. Without a
 gamepad on player 1 (keyboard only) there is no player 2. GameShare is not supported.
 
 ## Xbox button prompts

@@ -498,11 +498,14 @@ static volatile int32_t six_running2;  // player 2 (Pauline)
 // Which player's fusion a six-axis handle feeds: -1 none, 0 player 1, 1 player 2. The handle packs style in the low
 // byte, npad id in the next and the device index above that (ov_six_axis_handles). Player 2 is npad No.2 with the
 // full-key style, exactly as in vibration_side(); its samples go to motion_global2(), not player 1's fusion.
+//
+// Her handle is routed whether or not she is in the game: a Stop after she disconnects must still clear six_running2,
+// and a Start before the first player2() poll would otherwise be lost. The reads are gated in six_fill instead.
 static int six_axis_player(const uint32_t *h, const char *fn) {
     uint32_t v = *need_handle(h, fn);
     if ((v >> 16 & 0xff) == SIX_AXIS_DEVICE) {
         if ((v & 0xff) == pad_style_index() && (v >> 8 & 0xff) == pad_id()) return 0;
-        if ((v & 0xff) == STYLE_INDEX_FULL_KEY && (v >> 8 & 0xff) == 1 && allowed2 && p2_on) {
+        if ((v & 0xff) == STYLE_INDEX_FULL_KEY && (v >> 8 & 0xff) == 1) {
             static volatile int32_t logged2;
             if (!plat_xchg32(&logged2, 1)) rt_log("hid: player 2 six-axis sensor is live");
             return 1;
@@ -551,7 +554,8 @@ static int six_fill(MotionState *s, int max, const uint32_t *h, const char *fn) 
     if (!s) rt_fatal("nn::hid::detail::%s: null output", fn);
     int player = six_axis_player(h, fn);
     int running = player == 0 ? six_running : player == 1 ? six_running2 : 0;
-    int live = player >= 0 && running && input_motion_enabled();
+    // Her samples stop when she is not in the game; her Start/Stop are routed regardless (six_axis_player).
+    int live = player >= 0 && running && input_motion_enabled() && (player == 0 || p2_on);
     int n = live ? motion_read(player == 1 ? motion_global2() : motion_global(), s, max, kern_now_ns()) : 0;
     if (!n) {
         static const MotionState rest = {.acc = {0, 0, -1}, .dir = {1, 0, 0, 0, 1, 0, 0, 0, 1}};
