@@ -3962,6 +3962,26 @@ static int pre_nwtmp, pre_cwtmp, pre_nstmp, pre_cstmp, pre_cache_valid;
 // snapshot that already holds this part's writes.
 static MRange *pre_wraw, *pre_sraw;
 static int pre_nwraw, pre_cwraw, pre_nsraw, pre_csraw;
+// The ranges a held part's write-back took in the submission being recorded (vk_mem_mirror_wb_held), sorted by pool
+// and offset and disjoint (replay thread). The write-back thread submits that copy when it gets to it, so it can run
+// after a later part wrote the same bytes again and put that part's bytes into guest memory. A differential
+// write-back skips the bytes equal to its snapshot, trusting guest memory to hold them: when one part clears a range and
+// the next writes the old values back, the late held copy leaves the zeros in guest memory and the end of the
+// submission, comparing with a snapshot taken before both parts, skips them. So those ranges are written back whole
+// (raw-only) for the rest of the submission.
+static MRange *held_w;
+static int nheld_w, cheld_w;
+static void mr_normalize(MRange **arr, int *n);
+
+static int held_overlaps(const PoolRec *r, uint64_t a, uint64_t b) {
+    int lo = 0, hi = nheld_w;
+    while (lo < hi) {   // the first range of r ending above a
+        int m = lo + (hi - lo) / 2;
+        if ((uintptr_t)held_w[m].r < (uintptr_t)r || (held_w[m].r == r && held_w[m].off + held_w[m].size <= a)) lo = m + 1;
+        else hi = m;
+    }
+    return lo < nheld_w && held_w[lo].r == r && held_w[lo].off < b;
+}
 static uint32_t pre_cache_upto;
 
 static int pre_find_first_seg(const PreSeg *seg, int n, const PoolRec *r, uint64_t a) {
@@ -7502,8 +7522,10 @@ static void pre_collect_uncovered(uint32_t upto, MRange **wtmp, int *nwtmp, int 
             continue;
         }
         wbl[i].pre_scanned = 1;
-        if (a < b && !pre_map_covers(&wpre_map, wbl[i].r, a, b))
-            range_add(wtmp, nwtmp, cwtmp, wbl[i].r, a, b - a);
+        if (a < b && !pre_map_covers(&wpre_map, wbl[i].r, a, b)) {
+            if (nheld_w && held_overlaps(wbl[i].r, a, b)) range_add(&pre_wraw, &pre_nwraw, &pre_cwraw, wbl[i].r, a, b - a);
+            else range_add(wtmp, nwtmp, cwtmp, wbl[i].r, a, b - a);
+        }
     }
     int s_adv = 1;
     for (int i = stw_scan; i < nstw; i++) {
@@ -7545,8 +7567,11 @@ static void pre_collect_uncovered(uint32_t upto, MRange **wtmp, int *nwtmp, int 
                 continue;
             }
             w->a[i].pre_scanned = 1;
-            if (a < b && !pre_map_covers(&wpre_map, w->a[i].r, a, b))
-                range_add(wtmp, nwtmp, cwtmp, w->a[i].r, a, b - a);
+            if (a < b && !pre_map_covers(&wpre_map, w->a[i].r, a, b)) {
+                if (nheld_w && held_overlaps(w->a[i].r, a, b))
+                    range_add(&pre_wraw, &pre_nwraw, &pre_cwraw, w->a[i].r, a, b - a);
+                else range_add(wtmp, nwtmp, cwtmp, w->a[i].r, a, b - a);
+            }
         }
         for (int i = w->scan_s; i < w->ns; i++) {
             if (w->s[i].tag > upto) { w_def = deferred = 1; ss_adv = 0; continue; }
@@ -8131,7 +8156,9 @@ void vk_mem_mirror_wb_held(uint64_t fence, uint32_t upto, uint64_t min_bytes) {
     WbJob j = {fence, upto, msub, min_bytes, NULL, 0, NULL, 0, 0};
     int cown = 0;
     if (wb_take_tagged(wbl, &nwbl, upto, &j.own, &j.nown, &cown)) wbl_scan = 0;
-    if (mirror_diff_cur && wpre_map.n) {
+    // The slice threads' lists are taken here even with no snapshot yet, so that held_w holds every range this job
+    // writes back (the write-back thread would otherwise take some later, unseen by the replay thread).
+    if (mirror_diff_cur) {
         for (WbLocal *w = __atomic_load_n(&wb_locals, __ATOMIC_ACQUIRE); w; w = w->next) {
             plat_mutex_lock(&w->lock);
             if (wb_take_tagged(w->a, &w->n, upto, &j.own, &j.nown, &cown)) w->scan_a = 0;
@@ -8142,6 +8169,12 @@ void vk_mem_mirror_wb_held(uint64_t fence, uint32_t upto, uint64_t min_bytes) {
         PreMap taken = {0};
         pre_cut_copy(&wpre_map, j.own, j.nown, &taken);
         j.pre = taken.seg, j.npre = taken.n;
+        // What is left of the map over these ranges are later parts' snapshots: raw-only, as are the ones to come.
+        pre_map_rawify_batch(&wpre_map, j.own, j.nown);
+        while (cheld_w < nheld_w + j.nown) grow((void **)&held_w, &cheld_w, sizeof *held_w);
+        memcpy(held_w + nheld_w, j.own, (size_t)j.nown * sizeof *held_w);
+        nheld_w += j.nown;
+        mr_normalize(&held_w, &nheld_w);
     }
     plat_mutex_lock(&WB.lock);
     if (!WB.t) {
@@ -8201,6 +8234,7 @@ int vk_mem_mirror_end(VkCommandBuffer cb, uint64_t fence) {
                  VK_ACCESS_2_HOST_READ_BIT | VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
         nwbl = 0;
     }
+    nheld_w = 0;
     if (st_cur) {   // from here on the job's ranges keep the next submissions' uploads off those bytes
         plat_mutex_lock(&st_lock);
         st_cur->ended = 1;
