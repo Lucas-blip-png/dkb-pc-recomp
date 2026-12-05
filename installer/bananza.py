@@ -1848,8 +1848,11 @@ def main(options):
             # layout, the state file) must not leave the marker of an older build, or RecompLauncher counts the game
             # as set up and Play starts that build. cli.main removes it too, for a command line it refuses.
             done = dest / PREPARE_DONE
+            done_tmp = done.with_name(done.name + '.tmp')
             ensure_plain(done)
+            ensure_plain(done_tmp)
             done.unlink(missing_ok=True)
+            done_tmp.unlink(missing_ok=True)
         previous = statefile.load(dest, STATE)
         options = copy.copy(options)
         found = layouts.find(options.root)
@@ -1919,16 +1922,22 @@ def main(options):
         result = 'failed'
     except KeyboardInterrupt:
         result = 'cancelled'
-    except (OSError, ValueError, KeyError, TypeError, ImportError) as e:
-        rep.error('internal', {'exception': type(e).__name__, 'detail': str(e)})
-        result = 'failed'
-    if result == 'ok':
+    except (OSError, ValueError, KeyError,    if result == 'ok':
         unpack_mod_zips(dest, rep)
         if done is not None:
+            marker_tmp = done.with_name(done.name + '.tmp')
             try:
-                done.write_text(layout.release + '\n', encoding='utf-8')
+                # Publish atomically so RecompLauncher never sees a partially written completion marker.
+                marker_tmp.write_text(layout.release + '\n', encoding='utf-8')
+                os.replace(marker_tmp, done)
             except OSError as e:
-                rep.error('internal', {'exception': type(e).__name__, 'detail': str(e)})
+                try:
+                    marker_tmp.unlink(missing_ok=True)
+                except OSError as cleanup:
+                    detail = f'{e}; could not remove temporary completion marker: {cleanup}'
+                else:
+                    detail = str(e)
+                rep.error('internal', {'exception': type(e).__name__, 'detail': detail})
                 result = 'failed'
     rep.emit('end', result=result, seconds=round(time.monotonic() - started, 1))
     rep.close()
