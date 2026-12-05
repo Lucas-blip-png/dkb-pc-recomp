@@ -3933,9 +3933,13 @@ static int pipeline_save(int try_only) {
     }
     size_t size = 0;
     void *data = NULL;
+    uint64_t t0 = plat_now_ms();
     int got = vkGetPipelineCacheData(P.device, P.cache, &size, NULL) == VK_SUCCESS && size && (data = malloc(size)) &&
               vkGetPipelineCacheData(P.device, P.cache, &size, data) == VK_SUCCESS;
     pcache_fetch_end();
+    if (got && (rt_trace & RT_TRACE_PERF))
+        rt_log("vk_pipeline: cache copied for the save: %.1f MiB in %llu ms%s", size / 1048576.0,
+               (unsigned long long)(plat_now_ms() - t0), try_only ? " (autosave)" : "");
     if (got && !plat_file_write_atomic(P.cache_path, data, size)) rt_log("vk_pipeline: cannot write %s", P.cache_path);
     free(data);
     plat_mutex_unlock(&save_lock);
@@ -3955,18 +3959,37 @@ void vk_pipeline_save(void) {
 
 // The game never shuts the device down (boot.c and the window end the process), so the cache is saved while it
 // runs: at most every 20 s, and only after new pipelines were built. New pipeline keys are appended every 2 s.
+// The save also waits until no new pipeline was built for DKB_PCACHE_QUIET ms (default 3000; 0 saves as soon as one
+// was), or for 2 minutes after the first build since the last save. vkGetPipelineCacheData holds the driver's lock
+// on the cache while it copies it (a 164 MiB cache took about 70 ms on NVIDIA's Linux driver), and a build into the
+// cache waits for that lock. New pipelines come in bursts: opening Bananza's map for the first time builds a few over
+// several frames, the save their count started then ran in the middle of the burst, and the replay waited for a
+// build stuck behind the copy, every thread of the game idle for 80 ms.
 static void autosave_once(void) {
-    static uint64_t last_n, last_ms, last_keys;
+    static uint64_t last_n, last_ms, last_keys, seen_n, seen_ms, burst_ms;
+    static int quiet = -1;
     if (!P.ready) return;
     uint64_t now = plat_now_ms();
     if (*(volatile uint32_t *)&K.pend_n && now - last_keys >= 2000) last_keys = now, keys_flush();
     gfx_shader_record_flush(0);
-    if (now - last_ms < 20000) return;
     VkPipeStats s;
     vk_pipeline_stats(&s);
-    if (s.graphics + s.compute == last_n) return;
+    uint64_t n = s.graphics + s.compute;
+    if (quiet < 0) {
+        const char *e = cfg_get("DKB_PCACHE_QUIET");
+        quiet = e && *e ? atoi(e) : 3000;
+        if (quiet < 0) quiet = 0;
+        if (quiet != 3000)
+            rt_log("vk_pipeline: the cache autosave waits %d ms without a new pipeline (DKB_PCACHE_QUIET)", quiet);
+    }
+    if (n != seen_n) {   // a build since the last tick
+        if (!burst_ms) burst_ms = now;   // the first build since the last save
+        seen_n = n, seen_ms = now;
+    }
+    if (now - last_ms < 20000 || n == last_n) return;
+    if (now - seen_ms < (uint64_t)quiet && now - burst_ms < 120000) return;
     if (!pipeline_save(1)) return;   // a build is in flight under the cache gate; retry on the next tick
-    last_n = s.graphics + s.compute, last_ms = now;
+    last_n = n, last_ms = now, burst_ms = 0;
 }
 
 // On its own thread: the save (vkGetPipelineCacheData and the file write, about 60 ms) and the key appends (a flush to
