@@ -554,8 +554,9 @@ static int six_fill(MotionState *s, int max, const uint32_t *h, const char *fn) 
     if (!s) rt_fatal("nn::hid::detail::%s: null output", fn);
     int player = six_axis_player(h, fn);
     int running = player == 0 ? six_running : player == 1 ? six_running2 : 0;
-    // Her samples stop when she is not in the game; her Start/Stop are routed regardless (six_axis_player).
-    int live = player >= 0 && running && input_motion_enabled() && (player == 0 || p2_on);
+    // Her samples stop when she is not in the game; her Start/Stop are routed regardless (six_axis_player). p2_on alone
+    // is not enough: player2() is what updates it, and that call stops once allowed2 is cleared.
+    int live = player >= 0 && running && input_motion_enabled() && (player == 0 || (allowed2 && p2_on));
     int n = live ? motion_read(player == 1 ? motion_global2() : motion_global(), s, max, kern_now_ns()) : 0;
     if (!n) {
         static const MotionState rest = {.acc = {0, 0, -1}, .dir = {1, 0, 0, 0, 1, 0, 0, 0, 1}};
