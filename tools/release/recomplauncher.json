@@ -66,13 +66,25 @@
     {
       "id": "fps_limit",
       "label": "Frame rate limit",
-      "help": "60 is the console's rate. 30 or 40 for handhelds and slower PCs.",
+      "help": "60 is the console's rate. 30 or 40 for handhelds and slower PCs. Above 60 needs Allow higher frame rates.",
       "choices": [
         { "label": "30", "set": { "fps_limit": "30" } },
         { "label": "40", "set": { "fps_limit": "40" } },
-        { "label": "60", "set": { "fps_limit": "60" } }
+        { "label": "60", "set": { "fps_limit": "60" } },
+        { "label": "120", "set": { "fps_limit": "120" } },
+        { "label": "Monitor refresh", "set": { "fps_limit": "display" } }
       ],
       "defaults": { "fps_limit": "60" }
+    },
+    {
+      "id": "realtime",
+      "label": "Allow higher frame rates",
+      "help": "Experimental. Game time follows the clock, so the frame rate limit can go above 60 (held to 120 at most). Turn it off if a scene misbehaves. Takes effect at the next start.",
+      "choices": [
+        { "label": "Off", "set": { "realtime": "0" } },
+        { "label": "On", "set": { "realtime": "1" } }
+      ],
+      "defaults": { "realtime": "0" }
     },
     {
       "id": "preset",
