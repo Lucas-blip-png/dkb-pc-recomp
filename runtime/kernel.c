@@ -396,13 +396,15 @@ static int cores_enabled(void) {
         // -> 29.7-31.5 ms), and the process CPU time stayed within the run-to-run spread (166-183 s against 177-178 s
         // in 94 s).
         // Linux and macOS have their own spin-then-sleep locks and other wake-up costs and are not measured, so they
-        // keep it off unless set. Set explicitly, the cap is half the usable processors, as before.
+        // keep it off unless set; so do the handheld profiles (cfg.c PROFILES), where the CPU and GPU share one power
+        // budget and polling CPU time can take clock from the GPU (#671: a Legion Go's GPU drops to 800 MHz when the
+        // game's CPU time rises). Set explicitly, the cap is half the usable processors, as before.
         const char *e = cfg_get("DKB_MUTEX_SPIN");
         uint32_t cpus = plat_cpu_usable();
         int set = e && *e;
         int32_t safe = (int32_t)cpus - NCORE - 2, half = cpus >= 2 ? (int32_t)(cpus / 2) : 0;
 #ifdef _WIN32
-        int def_on = g_cores_on && safe > 0;
+        int def_on = g_cores_on && safe > 0 && !strcmp(cfg_device_profile(), "desktop");
 #else
         int def_on = 0;
 #endif
