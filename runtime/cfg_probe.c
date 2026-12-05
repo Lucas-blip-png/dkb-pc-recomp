@@ -395,6 +395,16 @@ int probe_cfg(void) {
               input_map_pad_buttons((uint8_t[PAD_COUNT]){[PAD_EAST] = 1}, PAD_LAYOUT_XBOX) == 1ull << B_B &&
               input_map_pad_buttons((uint8_t[PAD_COUNT]){[PAD_SOUTH] = 1}, PAD_LAYOUT_NINTENDO) == 1ull << B_B,
           "bind: pad:default keeps each layout's own button");
+    // The mouse wheel is a pair of keys (a notch reads as held for a short pulse in the back ends)
+    CHECK(input_key_name(KEY_WHEEL_UP) && !strcmp(input_key_name(KEY_WHEEL_DOWN), "wheel_down"), "wheel: key names");
+    CHECK(input_map_bind("ZR", "key:wheel_up, pad:default") == 1 && input_map_bind("ZL", "key:wheel_down") == 1,
+          "wheel: bind lines parse");
+    memset(dn, 0, sizeof dn);
+    dn[KEY_WHEEL_UP] = 1;
+    CHECK(input_map_buttons(dn) == 1ull << B_ZR, "wheel: wheel_up is ZR");
+    dn[KEY_WHEEL_UP] = 0, dn[KEY_WHEEL_DOWN] = 1;
+    CHECK(input_map_buttons(dn) == 1ull << B_ZL, "wheel: wheel_down is ZL");
+    input_map_reset();
     // The 3D map screen's tables (input_map_configure, DKB_BIND_MAP_*; the flag is set by runtime/dkb_map.c)
     plat_setenv("DKB_BIND_MAP_A", "key:mouse_l");
     plat_setenv("DKB_BIND_MAP_ZL", "key:mouse_m");

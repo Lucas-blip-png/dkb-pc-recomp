@@ -1098,12 +1098,16 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
         if (ikb_foreground()) {
             uint8_t down[KEY_COUNT] = {0};
             // Mouse buttons count only while the cursor is captured, and a button already held when the capture began
-            // (the click that refocused the window) is ignored until it is released.
+            // (the click that refocused the window) is ignored until it is released. The wheel counts only while captured.
             static int was_captured;
             static uint8_t mouse_ignore[KEY_COUNT];
             int cap = ikb_captured();
             for (int k = 1; k < KEY_COUNT; k++) {
                 down[k] = ikb_down(k);
+                if (k == KEY_WHEEL_UP || k == KEY_WHEEL_DOWN) {
+                    if (!cap) down[k] = 0;
+                    continue;
+                }
                 if (k < KEY_MOUSE_L || k > KEY_MOUSE_X2) continue;
                 if (cap && !was_captured) mouse_ignore[k] = down[k];
                 if (!down[k]) mouse_ignore[k] = 0;

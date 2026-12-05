@@ -60,7 +60,7 @@ static const char *const key_names[KEY_COUNT] = {   // each group starts at its 
     [KEY_NUM0] = "num0", "num1", "num2", "num3", "num4", "num5", "num6", "num7", "num8", "num9",
     [KEY_NUM_ADD] = "num_add", "num_sub", "num_mul", "num_div", "num_decimal",
     [KEY_MINUS] = "minus", "equals", "lbracket", "rbracket", "semicolon", "apostrophe", "comma", "period", "slash",
-    "backslash", "grave"};
+    "backslash", "grave", "wheel_up", "wheel_down"};
 
 // The tables while the 3D map screen is open (runtime/dkb_map.c): the normal ones with each action that has a
 // DKB_BIND_MAP_<action> line rebound. map_any is 0 without such a line, then the normal tables serve the map too.

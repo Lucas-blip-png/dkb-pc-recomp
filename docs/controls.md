@@ -139,6 +139,7 @@ Labels are drawn by the tool in a 5x7 pixel font, one to three characters per pl
 | lshift, rshift | hollow up arrow | lctrl, rctrl | CT |
 | lalt, capslock | AL, CL | up, down, left, right | arrows |
 | mouse_l, mouse_r, mouse_m | M1, M2, M3 | mouse_x1, mouse_x2 | M4, M5 |
+| wheel_up, wheel_down | WU, WD | | |
 | f2 to f7, f9, f12 | F2 to F7, F9, F12 | num0 to num9 | N0 to N9 |
 | num_add, num_sub, num_mul, num_div, num_decimal | N+, N-, N*, N/, N. | insert, delete, home, end | IN, DL, HM, ED |
 | pageup, pagedown | PU, PD | minus, equals, brackets, semicolon, apostrophe, comma, period, slash, backslash, grave | - = [ ] ; ' , . / \ ` |
@@ -182,7 +183,7 @@ Under *Controls*, open *Controller* to remap controller buttons or *Mouse & Keyb
 The tab writes `dkb.ini` lines, one per Switch button or stick direction: `bind_<button> = <entry>, <entry>, ...`. The button is `A B X Y L R ZL ZR PLUS MINUS LEFT UP RIGHT DOWN LCLICK RCLICK`, or a stick direction `LSTICK_LEFT LSTICK_UP LSTICK_RIGHT LSTICK_DOWN` (movement, W A S D by default) and `RSTICK_...` (camera, the arrow keys). An entry is `pad:<name>` or `key:<name>`:
 
 - pad names: `south east west north l r zl zr start back lstick rstick dpad_left dpad_up dpad_right dpad_down lpaddle1 rpaddle1 lpaddle2 rpaddle2 touchpad` (`zl`, `zr` are the triggers; the paddles are the back buttons of an Xbox Elite, DualSense Edge or Steam Controller, upper pair 1, lower pair 2; `touchpad` is the DualSense and DualShock 4 touchpad click; no Switch button has the paddles or the touchpad by default)
-- key names: `a` to `z`, `0` to `9`, `f2` to `f7`, `f9`, `f12`, `num0` to `num9`, `space tab enter backspace lshift rshift lctrl rctrl lalt capslock insert delete home end pageup pagedown up down left right`, `num_add num_sub num_mul num_div num_decimal`, `minus equals lbracket rbracket semicolon apostrophe comma period slash backslash grave`, `mouse_l mouse_r mouse_m mouse_x1 mouse_x2`
+- key names: `a` to `z`, `0` to `9`, `f2` to `f7`, `f9`, `f12`, `num0` to `num9`, `space tab enter backspace lshift rshift lctrl rctrl lalt capslock insert delete home end pageup pagedown up down left right`, `num_add num_sub num_mul num_div num_decimal`, `minus equals lbracket rbracket semicolon apostrophe comma period slash backslash grave`, `mouse_l mouse_r mouse_m mouse_x1 mouse_x2`, `wheel_up wheel_down` (one wheel notch reads as the key held for 80 ms from the last notch, so the game sees a press; like the mouse buttons it counts only while the cursor is captured, and the horizontal wheel is ignored)
 - `key:default` and `pad:default` keep that part's defaults (`pad:default` is each layout's own button).
 - `none` leaves the button unbound.
 
@@ -203,12 +204,14 @@ bind_Y = pad:north, key:mouse_l
 
 "Map open" is the game's own map state, from the moment its enter handler runs until its exit handler runs (`recomp/patches-dkb458752.txt` and `patches-dkb100.txt`, patch set `mapstate`, on by default; `DKB_MAP_STATE=0` turns the detection off). The log has one `input: map opened` or `input: map closed` line per change. The pause menu is not the map. Opening any `StageData/*.alsarc*` file (a stage loading) also counts as closed, so a missed exit cannot leave the map bindings on; leaving the map by teleporting from its places list has not been tested.
 
-The inputs the binding syntax has: every key above and the five mouse buttons (`mouse_l mouse_r mouse_m mouse_x1 mouse_x2`). It has no mouse wheel and no Esc (Esc stays the menu key, see Remapping). So of the map wishes A = left mouse, B = Esc, X = middle mouse, Y = C, ZL = wheel down, ZR = wheel up, D-pad = arrow keys, Minus = Tab, everything but B = Esc and the two wheel entries can be written now:
+The inputs the binding syntax has: every key above, the five mouse buttons (`mouse_l mouse_r mouse_m mouse_x1 mouse_x2`) and the wheel (`wheel_up wheel_down`). It has no Esc (Esc stays the menu key, see Remapping). So of the map wishes A = left mouse, B = Esc, X = middle mouse, Y = C, ZL = wheel down, ZR = wheel up, D-pad = arrow keys, Minus = Tab, everything but B = Esc can be written now:
 
 ```
 bind_map_A = key:mouse_l, pad:default
 bind_map_X = key:mouse_m, pad:default
 bind_map_Y = key:c, pad:default
+bind_map_ZL = key:wheel_down, pad:default
+bind_map_ZR = key:wheel_up, pad:default
 bind_map_LEFT = key:left, pad:default
 bind_map_UP = key:up, pad:default
 bind_map_RIGHT = key:right, pad:default

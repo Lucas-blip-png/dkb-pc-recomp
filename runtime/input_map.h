@@ -30,6 +30,9 @@ enum {
     // the punctuation keys of a US keyboard, by position; the character on the key follows the keyboard layout
     KEY_MINUS, KEY_EQUALS, KEY_LBRACKET, KEY_RBRACKET, KEY_SEMICOLON, KEY_APOSTROPHE, KEY_COMMA, KEY_PERIOD, KEY_SLASH,
     KEY_BACKSLASH, KEY_GRAVE,
+    // The mouse wheel: a notch reads as the key held for INPUT_WHEEL_PULSE_NS (the back ends), like a button press.
+    // After the punctuation keys so the ids the menu's text table follows (UI_KEY_*) stay where they are.
+    KEY_WHEEL_UP, KEY_WHEEL_DOWN,
     KEY_COUNT
 };
 
@@ -48,6 +51,10 @@ enum {
 // Gamepad layouts (DKB_PAD_LAYOUT): which face button is Switch A. Nintendo: by position, east A, south B, west Y,
 // north X. Xbox: south A, east B, west X, north Y, as an Xbox pad labels them (cross A, circle B on a PlayStation pad).
 enum { PAD_LAYOUT_NINTENDO, PAD_LAYOUT_XBOX, PAD_LAYOUT_COUNT };
+
+// How long a wheel notch holds KEY_WHEEL_UP or KEY_WHEEL_DOWN, counted from the last notch. The game polls its pad at 60 Hz
+// (16.7 ms), so the pulse spans several polls and none is missed; notches in quick succession keep it held.
+#define INPUT_WHEEL_PULSE_NS 80000000ull
 
 enum { INPUT_BINDING_MAX = 96, INPUT_PAD_BINDING_MAX = 48 };
 
