@@ -157,6 +157,13 @@ void vk_exec_draw_new_cb(VkExec *ex);
 // Parallel passes (vk_exec.c par_start): vk_exec_par_hazard, on a thread recording a slice, marks that the slice
 // needed something only the primary may do (the call is then dropped and the pass's targets are not sliced again).
 void vk_exec_par_hazard(void);
+// DKB_PAR_FB (vk_exec.c par_hazards), vk_exec_draw.c feedback_prepare: 1 around a feedback restart, so that a slice's
+// hazards from it alone are told apart from the others.
+void vk_exec_par_fb_site(int on);
+// DKB_PAR_FB (vk_exec.c par_fb_check), replay thread: attachments the next draw's fragment shader samples (0x1ff: not
+// known yet), and a superset of those it writes.
+uint32_t vk_exec_draw_fb_sampled(VkExec *ex);
+uint32_t vk_exec_draw_fb_writes(VkExec *ex, uint32_t need);
 // The barrier before a dispatch, or the game's barrier (OP_BARRIER): when only compute work (dispatches, and the
 // copies their bindings record) was recorded since the last barrier, a compute-to-compute barrier, which needs no
 // flush of the colour and depth caches; else vk_exec_barrier. vk_exec_note_dispatch, right after a dispatch, notes
