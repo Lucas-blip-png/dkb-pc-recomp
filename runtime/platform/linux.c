@@ -939,7 +939,7 @@ int plat_mem_state(uint64_t addr, uint64_t limit, uint64_t *end) {
     return v == PS_FREE ? PLAT_MEM_FREE : v == PS_RESERVED ? PLAT_MEM_RESERVED : v - PS_NONE;
 }
 
-// PLAT_WW_FAST in reset (DKB_WW_FAST, memory.c): the filter is PAGE_IS_WRITTEN alone, which the kernel answers on a
+// PLAT_WW_FAST in how (DKB_WW_FAST, memory.c): the filter is PAGE_IS_WRITTEN alone, which the kernel answers on a
 // fast path (fs/proc/task_mmu.c pagemap_scan_pmd_entry: only the uffd bit of each PTE) instead of classifying every
 // PTE (pagemap_page_category). On a Ryzen 7 5700X3D with Linux 7.3 that took 0.6-1.0 us per scanned MiB against
 // 3.2-4.0 with the filter below. That filter also leaves out the pages that were never populated or were zapped
@@ -947,11 +947,10 @@ int plat_mem_state(uint64_t addr, uint64_t limit, uint64_t *end) {
 // marker as it reports them, so each is reported once more (a superset: an extra copy, never a missed write) and is
 // then like any other page, a read of it mapping the zero page protected. Kernels before 6.10 read the present-PTE bit
 // of swap entries on that path and could miss a written page that was swapped out: there the flag is ignored.
-uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset) {
+uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int how) {
     if (!max || !n) return 0;
     if (ww_fd < 0) return UINT64_MAX;
-    int fast = (reset & PLAT_WW_FAST) && ww_fast_ok;
-    reset &= PLAT_WW_RESET;
+    int fast = (how & PLAT_WW_FAST) && ww_fast_ok, reset = how & PLAT_WW_RESET;
     struct page_region r[256];
     uint64_t got = 0;
     for (uint64_t at = addr, end = addr + n; at < end && got < max;) {

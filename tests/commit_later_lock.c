@@ -134,8 +134,8 @@ void plat_mem_probe_hooks(int (*f)(uint64_t, int, uint64_t), int (*m)(uint64_t, 
                           void (*r)(uint64_t, uint64_t, uintptr_t)) {
     (void)f; (void)m; (void)r;
 }
-uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset) {
-    (void)addr; (void)n; (void)pages; (void)max; (void)reset;
+uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int how) {
+    (void)addr; (void)n; (void)pages; (void)max; (void)how;
     return 0;
 }
 void plat_mem_walk(void (*cb)(uint64_t, uint64_t, int, void *), void *arg) { (void)cb; (void)arg; }
