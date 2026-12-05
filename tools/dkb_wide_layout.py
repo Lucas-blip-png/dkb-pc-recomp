@@ -54,6 +54,15 @@ BACKGROUNDS = {
     'TransitionSkip': {'P_CrackIn_00': 'cover', 'P_CrackOut_00': 'cover'},
 }
 
+# Live 3D captures in a pane smaller than the frame, with their authored size. The capture pass is drawn through the
+# game camera, whose aspect is now the display's, so on a wider display its content is already wide; the pane keeps the
+# UV window it was authored with, so mapped onto the authored quad the characters were squeezed by 1/factor (#658: DK
+# and Pauline in the skills menu's status tab and the wardrobe, which shows the same capture). Widening the quad by the
+# factor about its own centre gives them their proportions back; the pane's position is kept.
+CAPTURES = {
+    'MenuSkill': {'P_3d_00': (1150, 1150)},
+}
+
 # Authored x and the edge (-1 left, +1 right). Move containers once, not their
 # children; world-space markers, aiming, centered messages and menus are untouched.
 HUD_ANCHORS = {
@@ -172,6 +181,7 @@ def patch_archive(raw, layout, factor, hud_edges=False, version='dkb100', tall=F
     if version == 'dkb458752' and layout == 'DialogConfirm':
         backgrounds = {name: mode for name, mode in backgrounds.items() if name != 'P_LightBgColor_01'}
     anchors = HUD_ANCHORS.get(layout, {}) if hud_edges else {}
+    captures = CAPTURES.get(layout, {}) if not tall else {}
     dx = 960 * (factor - 1)
     found = set()
     for name, lo, hi in entries:
@@ -194,6 +204,12 @@ def patch_archive(raw, layout, factor, hud_edges=False, version='dkb100', tall=F
                         raise ValueError(f'{layout}/{pane}: unexpected HUD baseline {x}')
                     found.add(pane)
                     struct.pack_into('<f', data, pos + 44, x + side * dx)
+                if pane in captures:
+                    w, h = struct.unpack_from('<2f', data, pos + 76)
+                    if (w, h) != captures[pane] or pane in found:
+                        raise ValueError(f'{layout}/{pane}: unexpected capture size {w}x{h}')
+                    found.add(pane)
+                    struct.pack_into('<f', data, pos + 76, w * factor)
                 if pane in backgrounds:
                     x, y = struct.unpack_from('<2f', data, pos + 44)
                     w, h = struct.unpack_from('<2f', data, pos + 76)
@@ -205,7 +221,7 @@ def patch_archive(raw, layout, factor, hud_edges=False, version='dkb100', tall=F
                     if backgrounds[pane] == 'cover' or tall:
                         struct.pack_into('<f', data, pos + 80, h * factor)
             pos += size
-    expected = set(backgrounds) | set(anchors)
+    expected = set(backgrounds) | set(anchors) | set(captures)
     if found != expected:
         raise ValueError(f'{layout}: missing panes {expected - found}')
     for name, lo, hi in entries:
@@ -216,6 +232,11 @@ def patch_archive(raw, layout, factor, hud_edges=False, version='dkb100', tall=F
                 for key in keys:
                     value = struct.unpack_from('<f', data, key + 4)[0]
                     struct.pack_into('<f', data, key + 4, value + side * dx)
+        for pane in captures:
+            for keys in anim_keys(data, lo, pane, b'FLPA', 8):
+                for key in keys:
+                    value, slope = struct.unpack_from('<2f', data, key + 4)
+                    struct.pack_into('<2f', data, key + 4, value * factor, slope * factor)
         for pane, mode in backgrounds.items():
             for target in ((8, 9) if mode == 'cover' else (9,) if tall else (8,)):
                 for keys in anim_keys(data, lo, pane, b'FLPA', target):
@@ -246,7 +267,7 @@ def generate(romfs, out, w, h, hud, version='dkb100'):
 
         tall = w * 9 < h * 16
         factor = (16 / 9) / (w / h) if tall else (w / h) / (16 / 9)
-        layouts = dict.fromkeys((*BACKGROUNDS, *(HUD_ANCHORS if hud == 'edges' else ())))
+        layouts = dict.fromkeys((*BACKGROUNDS, *CAPTURES, *(HUD_ANCHORS if hud == 'edges' else ())))
         for layout in layouts:
             path = f'Layout/{layout}.Nin_Ounce_NVN2.blarc.zs'
             raw = read(path)
