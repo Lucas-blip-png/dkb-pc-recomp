@@ -510,6 +510,32 @@ static void gpu_hang(uint64_t want, uint64_t newest, unsigned waits) {
              waits / 10);
 }
 
+// Waits for the GPU to reach value, in the completion thread's 100 ms steps, and ends the process with the same report
+// when the timeline does not move for DKB_GPU_HANG_S. For a thread that waits while it holds a lock a completion
+// callback may take (vk_memory.c fe_guard_check holds shadow_lock and gen_lock): there the completion thread can block
+// in that callback before it counts a stalled wait, so its own check would never fire.
+void vk_sync_wait_gpu(uint64_t value) {
+    VkCtx *c = vk_ctx();
+    const unsigned limit = hang_limit();
+    unsigned stalled = 0;
+    uint64_t last = 0;
+    for (;;) {
+        VkSemaphoreWaitInfo wi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1,
+                                  .pSemaphores = &c->timeline, .pValues = &value};
+        VkResult r = vkWaitSemaphores(c->device, &wi, 100000000ull);
+        if (r == VK_SUCCESS) return;
+        if (r != VK_TIMEOUT) {
+            vk_device_fault_report(r);
+            rt_fatal("vk: wait for value %llu failed (%d; device lost?)", (unsigned long long)value, (int)r);
+        }
+        uint64_t reached = 0;
+        vkGetSemaphoreCounterValue(c->device, c->timeline, &reached);
+        stalled = reached == last ? stalled + 1 : 0;   // waits in a row with the timeline at the same value
+        last = reached;
+        if (limit && stalled >= limit) gpu_hang(reached + 1, __atomic_load_n(&issued, __ATOMIC_ACQUIRE), stalled);
+    }
+}
+
 static void completion_main(void *arg) {
     VkCtx *c = arg;
     const unsigned limit = hang_limit();

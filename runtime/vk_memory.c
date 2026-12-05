@@ -2042,13 +2042,7 @@ static void fe_guard_check(uint64_t a, uint64_t b) {
     vkGetSemaphoreCounterValue(c->device, c->timeline, &gpu);
     if (gpu < fe_gval) {
         uint64_t t0 = qpc();
-        VkSemaphoreWaitInfo wi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1,
-                                  .pSemaphores = &c->timeline, .pValues = &fe_gval};
-        VkResult r = vkWaitSemaphores(c->device, &wi, UINT64_MAX);
-        if (r != VK_SUCCESS) {
-            vk_device_fault_report(r);
-            rt_fatal("vk: wait for the tail of value %llu failed (%d)", (unsigned long long)fe_gval, (int)r);
-        }
+        vk_sync_wait_gpu(fe_gval);   // reports a GPU hang itself: a completion callback may wait for shadow_lock
         fe_waits++, fe_wait_ns += qpc() - t0;
     } else fe_clears++;
     fe_ng = 0;
