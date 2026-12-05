@@ -1522,6 +1522,9 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
 
         installed_main = self.dest / 'exefs' / 'main'
         installed_main.write_bytes(b'damaged installed ExeFS')
+        # Same size, so only a full inventory notices it: without the preflight's ExeFS check, Data.run would take this
+        # in a re-inventory after Lift and the overlays were planned with the old key, and the next run would rebuild them.
+        (self.romfs / 'other.bin').write_bytes(b'X' * 251)
         self.calls.clear()
         data_runs, data_spy = self.track_data_runs()
         with data_spy, patch.object(b, 'inventory', wraps=b.inventory) as scan:
