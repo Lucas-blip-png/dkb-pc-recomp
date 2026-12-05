@@ -468,7 +468,7 @@ typedef struct DrawCtx {
     VkBufferView bind_bv[MAX_DESC];
     TexPend bind_tp[MAX_BINDINGS];
     // descriptor_state: the descriptor tables, mappings and slot generation the descriptor serial was last bumped for.
-    struct { const VkExec *ex; dpool_ref tex, samp; uint64_t pool_gen; uint32_t slots_gen; int keep; } desc_last;
+    struct { const VkExec *ex; dpool_ref tex, samp; uint64_t pool_gen; uint32_t slots_gen, fe_gen; int keep; } desc_last;
     SkipList skip_vs, skip_fs, skip_cs;
     uint64_t wait_frame, wait_left_ns;   // prepare_draw: the frame the full-screen wait budget belongs to, what is left
     struct { int on, filtered; uint64_t filter; unsigned records; } GCL;   // geometry_context_log; on -1: not read yet
@@ -725,6 +725,7 @@ static uint32_t written_hash(uint64_t addr, uint64_t size) {
 static void note_written(VkExec *ex, uint64_t addr, uint64_t size, VkBuffer buf) {
     DrawCtx *const dc = DC_OF(ex);
     if (IS_HELPER(dc) && vk_spec_fail(VK_SPEC_WRITE)) return;   // the order of GPU writes is the replay thread's to keep
+    if (__builtin_expect(vk_fe_tail, 0)) vk_fe_dirty(VK_FE_WRITE);   // DKB_FENCE_EARLY: written back at the tail's fence
     CbRes *r = cb_res(ex);
     if ((uint32_t)r->nwritten * 2 >= r->written_slots) {
         uint32_t slots = r->written_slots ? r->written_slots * 2 : 256;
@@ -758,6 +759,7 @@ static void note_written(VkExec *ex, uint64_t addr, uint64_t size, VkBuffer buf)
 static void note_written_many(VkExec *ex, const uint64_t (*runs)[2], uint32_t nr, VkBuffer buf) {
     DrawCtx *const dc = DC_OF(ex);
     if (!nr || (IS_HELPER(dc) && vk_spec_fail(VK_SPEC_WRITE))) return;
+    if (__builtin_expect(vk_fe_tail, 0)) vk_fe_dirty(VK_FE_WRITE);   // DKB_FENCE_EARLY
     CbRes *r = cb_res(ex);
     int total = r->nwritten + (int)nr;
     if (total > r->cwritten) {
@@ -4747,11 +4749,12 @@ static void descriptor_state(VkExec *ex) {
     uint32_t sg = vk_texture_slots_gen();
     if (last->ex != ex || last->tex.addr != ex->tex_pool.addr || last->tex.count != ex->tex_pool.count ||
         last->samp.addr != ex->samp_pool.addr || last->samp.count != ex->samp_pool.count || last->pool_gen != mg ||
-        last->keep != keep) {
+        last->keep != keep || last->fe_gen != vk_fe_gen) {   // DKB_FENCE_EARLY: a tail resolves its buffers itself
         if (!++dc->descriptor_serial) rt_fatal("vk_exec: descriptor context serial exhausted");
         dc->SM.valid = 0;
         ex->fb_fs = NULL;
         last->ex = ex, last->tex = ex->tex_pool, last->samp = ex->samp_pool, last->pool_gen = mg, last->keep = keep;
+        last->fe_gen = vk_fe_gen;
     }
     if (last->slots_gen != sg) ex->fb_fs = NULL;
     last->slots_gen = sg;
@@ -5839,6 +5842,10 @@ static void op_dispatch(VkExec *ex, const p_dispatch *d) {
     const VkPipeInfo *info = NULL;
     VkPipeline p = vk_pipeline_compute(cs, &info);
     if (!p || !info) return warn_once(W_PIPELINE, "a compute pipeline could not be created: dispatches with it are skipped");
+    // DKB_FENCE_EARLY (vk_exec.c): the game's upscaler, about to be replaced by a temporal upscaler, ends the first half of
+    // a split submission. Nothing of it is recorded here: the walk stops before this op and the second half replays it.
+    if (!OFF_MAIN(dc) && vk_exec_fe_wanted() && vk_temporal_wanted() && game_upscaler(ex, cs, info, d) && vk_exec_fe_request())
+        return;
     // Ends the pass; earlier writes are visible to the shader. With DKB_CS_BARRIER=game a dispatch the game left
     // unordered gets none: its bindings below record only state (pipeline, descriptors, push constants); the mirror
     // syncs they ask for go into the part's prologue, and a depth twin's copies carry their own barriers (twin_update).
@@ -5937,11 +5944,17 @@ static void op_update_ub(VkExec *ex, const p_update_ub *u) {
         return warn_once(W_UB, "UpdateUniformBuffer to %#llx is not backed: dropped", (unsigned long long)u->dst);
     VkBufferCopy cp = {o, sp.offset, u->size};
     vkCmdCopyBuffer(ex->cb, b, sp.buffer, 1, &cp);
+    const int fe_ub = __builtin_expect(vk_fe_tail, 0) && !OFF_MAIN(dc);   // DKB_FENCE_EARLY: see below
+    vk_fe_ub_skip = fe_ub;
     vk_mem_gpu_wrote(&sp, u->size);
+    vk_fe_ub_skip = 0;
     vk_usnap_drop(u->dst, u->size);
     ex->recorded++;
     vk_mem_count(sp.cls, VK_MUSE_GPU_WRITE, u->size);
-    note_written(ex, u->dst, u->size, sp.buffer);
+    // DKB_FENCE_EARLY: in the tail, the guest's copy gets the bytes at the first half's value (vk_fe_ub_note), not
+    // from the shadow at the tail's; the shadow keeps the GPU's bytes of the range until the tail is done.
+    if (fe_ub) vk_mem_gpu_pending(u->dst, u->size), vk_fe_ub_note(u->dst, u->data, u->size);
+    else note_written(ex, u->dst, u->size, sp.buffer);
     upd_note(ex, u);
 }
 
