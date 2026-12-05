@@ -3991,7 +3991,7 @@ static void autosave_once(void) {
         quiet = e && *e ? atoi(e) : 3000;
         if (quiet < 0) quiet = 0;
         if (quiet != 3000)
-            rt_log("vk_pipeline: the cache autosave waits %d ms without a new pipeline (DKB_PCACHE_QUIET)", quiet);
+            rt_log("vk_pipeline: the cache autosave waits %d ms without a new pipeline or stage library (DKB_PCACHE_QUIET)", quiet);
     }
     if (n != seen_n) {   // a build since the last tick
         if (!burst_ms) burst_ms = now;   // the first build since the last save
