@@ -288,6 +288,23 @@ it adds the deltas and flags a regression: a crash, device loss or hang the base
 over 5 %, a 1% low down over 10 %, more hitches. Exit code 1 on a regression, 77 when every entry skipped (no saves).
 Baselines are `build/scenarios/baselines/<suite>-<build folder>.json` and `latest-<suite>.json`.
 
+### Which functions run only in one game state
+
+`DKB_FNPROF=1` counts how often each lifted guest function is entered (a relaxed atomic add per call on a fixed table of
+262,144 slots; a function that finds no slot within 32 probes goes to a dropped total, written as a `#dropped` line).
+Unset, it costs the predicted-false branch every lifted function already has. A `<frame> MARK <label>` line in the
+`DKB_INPUT_SCRIPT` (frame or `@ms`, like any event) logs `input: mark <label> at frame N` and ends the current window; the
+first window is called `start`. At each mark and at exit the cumulative counts are appended to `DKB_FNPROF_OUT` (default
+`fnprof.tsv` in the log folder) as `<label>\t<module+offset>\t<count>`, the label being the window that just ended.
+`tools/fnprof_diff.py` subtracts consecutive dumps. For the 3D map (#637): a script that marks `before`, presses the
+button that opens the map, marks `map`, closes it and marks `after`, then
+
+    DKB_FNPROF=1 DKB_INPUT_SCRIPT=map.txt dkb.exe
+    python tools/fnprof_diff.py logs/fnprof.tsv --in map --out before,after
+
+lists the functions hit in `map` and never in `before` or `after`, most-called first (`--reverse` swaps the sides). The
+tsv holds addresses of the game and stays out of reports and the repo.
+
 ## Add-on content (untested in game)
 
 Nothing in the game has been run with add-on content (DLC) yet: the reader (`runtime/aoc_romfs.c`) is checked on a
