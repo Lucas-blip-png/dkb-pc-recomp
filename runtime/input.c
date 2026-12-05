@@ -16,6 +16,7 @@
 #include "cfg.h"
 #include "host.h"
 #include "input.h"
+#include "third_party/renhdrum/renhdrum_recomp_bridge.h"
 #include "input_libusb.h"
 #include "input_map.h"
 #include "input_script.h"
@@ -687,7 +688,6 @@ int input_pad_automatic(void) {
     return automatic;
 }
 
-#ifdef _WIN32
 // Host services the RenHDrum bridge calls (renhdrum_recomp_bridge.c).
 void hos_log(const char *fmt, ...) {
     char buf[1024];
@@ -700,6 +700,7 @@ void hos_log(const char *fmt, ...) {
 int64_t hos_now_ns(void) { return (int64_t)plat_now_ns(); }
 int hos_sdl_init(uint32_t subsystems) { return SDL_InitSubSystem(subsystems) ? 1 : 0; }
 
+#ifdef _WIN32
 static int hd_is_loaded(void) { return plat_cas32(&hd_loaded, 0, 0); }
 static void hd_attach(SDL_Gamepad *p) {
     // The bridge can claim virtual Pro Controller 2 devices. Our virtual Bluetooth pads

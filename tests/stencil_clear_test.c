@@ -21,7 +21,8 @@ static VkClearDepthStencilValue clear_seen;
 static void resolve_rt(VkExec *ex) { ex->rt_resolved = 1; }
 static void warn_once(int key, const char *fmt, ...) { (void)key; (void)fmt; }
 VkRect2D vk_exec_scissor(const VkExec *ex) { (void)ex; return rect; }
-void vk_exec_barrier(VkExec *ex) { barriers++; ex->in_pass = 0; }
+void vk_exec_barrier_at(VkExec *ex, const char *at, const char *fn) { (void)at, (void)fn; barriers++; ex->in_pass = 0; }
+void vk_draw_occ_event(VkExec *ex, const char *what, VkImage img, uint64_t arg) { (void)ex, (void)what, (void)img, (void)arg; }
 void vk_exec_pass_begin(VkExec *ex) { ex->in_pass = 1; }
 void vk_exec_draw_new_cb(VkExec *ex) { (void)ex; forgotten++; }
 void vk_texture_gpu_written(const tex_t *t) { (void)t; gpu_written++; }

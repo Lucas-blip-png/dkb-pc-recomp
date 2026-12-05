@@ -709,7 +709,8 @@ NVN_API(nvnWindowFinalize) { (void)c; }
 NVN_API(nvnWindowSetPresentInterval) {
     win_t *o = WN(c);
     int v = (int)arg_x(c, 1);
-    if (o->interval != v) NVN_LOG("present interval %d -> %d", o->interval, v);
+    // logged without the trace: the interval sets the acquire's wait (present_period), and changes are rare
+    if (o->interval != v) rt_log("nvn: present interval %d -> %d", o->interval, v);
     o->interval = v;
 }
 // void nvnWindowSetCrop(NVNwindow *w, int x, int y, int w, int h)
@@ -767,9 +768,16 @@ NVN_API(nvnWindowAcquireTexture) {
     *out = idx;
     uint64_t at = idx < 4 ? o->avail[idx] : 0;
     if (at) {
-        uint64_t p0 = perf_begin();
+        uint64_t p0 = perf_begin(), t0 = kern_now_ns();
         sleep_until(at);
         perf_end(PERF_PACE, p0);
+        // The wait is at most two present periods (nvnQueuePresentTexture); a longer one names what it was asked for.
+        // Launch 145 spent 385 s here with the interval at 1, in a nanosleep whose length had wrapped below zero
+        // (platform/darwin.c plat_sleep_ns).
+        uint64_t took = kern_now_ns() - t0;
+        if (took > 200000000u)
+            rt_log("nvn: an acquire of image %d waited %.1f ms, asked %.1f ms (interval %d, period %.1f ms)", idx,
+                   took / 1e6, at > t0 ? (at - t0) / 1e6 : 0.0, o->interval, present_period(o) / 1e6);
     }
     // The sync means "the display no longer reads this image". Presents are copies queued in submit order, so it is
     // already satisfied: fenced = 3 with fence 0.

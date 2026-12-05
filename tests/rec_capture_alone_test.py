@@ -72,6 +72,8 @@ NOP(vk_device_fault_report)
 int plat_event_wait_ns(void) { return 0; }
 int vk_sync_queue_submit(void) { return 0; }   // vk_sync.c: the part submit, VK_SUCCESS
 uint64_t plat_now_ns(void) { return 0; }
+const char *cfg_get(const char *name) { (void)name; return 0; }
+void vk_crumb_label(void *cb, int kind, uint64_t a, uint64_t b, uint64_t work, uint32_t id) { (void)cb, (void)kind, (void)a, (void)b, (void)work, (void)id; }
 void *plat_thread_new(void) { return NULL; }
 int plat_thread_priority_get(void) { return 0; }
 int cfg_int(const char *k) { (void)k; return 0; }

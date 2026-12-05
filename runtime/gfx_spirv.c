@@ -16,17 +16,20 @@
 #include "spirv_hdr_shoulder.h"
 #include "spirv_lq_fold.h"
 #include "spirv_nan_guard.h"
+#include "spirv_precise_fma.h"
 #include "spirv_rewrite.h"
 #include "spirv_screen_uv.h"
+#include "spirv_ubo_clamp.h"
 
 // DKB_DUMP_SPV=1 (debug only, for #75): the exact words handed to vkCreateShaderModule, after every rewrite, saved as
-// <log folder>/spv/<vs|fs|gs|cs>-<NVN 2 stage origin>-<FNV-1a 64 of the bytes>.spv, so a SPIR-V hash from a driver
+// <log folder or the DKB_DUMP_SPV folder>/spv/<vs|fs|gs|cs>-<NVN 2 stage origin>-<FNV-1a 64 of the bytes>.spv, so a SPIR-V hash from a driver
 // crash dump can be matched to its NVN 2 stage. The files hold code derived from the game: local only, ignored by git.
 static void spv_dump(const uint32_t *w, uint64_t words, const GfxShader *src) {
     static int on = -1;
     static volatile int64_t total;
-    if (on < 0) on = cfg_get("DKB_DUMP_SPV") != NULL;
-    const char *lp = on ? rt_log_path() : NULL, *cut = lp ? strrchr(lp, '/') : NULL;
+    static const char *to;   // DKB_DUMP_SPV=<folder>: the files go there, for runs whose log is redirected (no log file)
+    if (on < 0) to = cfg_get("DKB_DUMP_SPV"), on = to != NULL, to = to && strcmp(to, "1") ? to : NULL;
+    const char *lp = on ? to ? to : rt_log_path() : NULL, *cut = to ? to + strlen(to) : lp ? strrchr(lp, '/') : NULL;
     if (!cut || !src) return;
     uint64_t h = 0xcbf29ce484222325ull;
     for (uint64_t i = 0; i < words * 4; i++) h = (h ^ ((const uint8_t *)w)[i]) * 0x100000001b3ull;
@@ -240,6 +243,83 @@ static uint32_t *lq_fold(const GfxShader *src, const uint32_t *w, uint64_t words
     return o;
 }
 
+// DKB_UBO_CLAMP=1 (diagnostic): computed indices into a uniform block's array are clamped to the array
+// (spirv_ubo_clamp.c), so a constant-bank read at a stray offset stays inside the bank instead of reading the memory
+// after it.
+static uint32_t *ubo_clamp(const GfxShader *src, const uint32_t *w, uint64_t words, uint64_t *out_n) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = cfg_get("DKB_UBO_CLAMP");
+        on = e && !strcmp(e, "1");
+        if (on) rt_log("vk: computed uniform-block indices clamped to their arrays (DKB_UBO_CLAMP=1)");
+    }
+    if (!on || !src) return NULL;
+    unsigned chains = 0;
+    uint64_t n = 0;
+    uint32_t *o = spirv_ubo_clamp(w, words, &n, &chains);
+    if (o) *out_n = n;
+    return o;
+}
+
+// DKB_SPV_COLD=<tag> (test only): every module names its first struct type dkb_cold_<tag> (an OpName before the
+// annotations), which changes the MSL SPIRV-Cross writes and so misses Metal's shader cache. A new tag gives a boot with
+// a cold cache, as a new install or a driver update does, without clearing the cache other programs share
+// (docs/maxwell.md, "Compute shader build time").
+static uint32_t *spv_cold(const uint32_t *w, uint64_t words, uint64_t *out_n) {
+    static const char *tag;
+    static int read;
+    if (!read) {
+        read = 1;
+        tag = cfg_get("DKB_SPV_COLD");
+        if (tag && !*tag) tag = NULL;
+        if (tag) rt_log("vk: shader modules renamed for a cold Metal cache (DKB_SPV_COLD=%s)", tag);
+    }
+    if (!tag || words < 5 || w[0] != 0x07230203) return NULL;
+    uint32_t st = 0;
+    uint64_t at = 0;
+    for (uint64_t i = 5; i < words;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > words) return NULL;
+        if (!at && op >= 71 && op <= 75) at = i;   // the first annotation: debug names go before it
+        if (op == 30 && len >= 2) { st = w[i + 1]; break; }   // OpTypeStruct
+        i += len;
+    }
+    if (!st || !at) return NULL;
+    char name[64];
+    int nl = snprintf(name, sizeof name, "dkb_cold_%.40s", tag);
+    uint32_t sw = (uint32_t)(nl / 4 + 1), len = 2 + sw;
+    uint32_t *o = calloc(words + len, 4);
+    if (!o) return NULL;
+    memcpy(o, w, at * 4);
+    o[at] = len << 16 | 5, o[at + 1] = st;   // OpName
+    memcpy(o + at + 2, name, (size_t)nl);
+    memcpy(o + at + len, w + at, (words - at) * 4);
+    *out_n = words + len;
+    return o;
+}
+
+// The precise multiply and add rewrite (spirv_precise_fma.c) is for MoltenVK, whose SPIRV-Cross keeps NoContraction
+// through optimisation-disabled helper calls that make a large stage take tens of seconds to build. On by default
+// there; DKB_PRECISE_FMA=0 keeps the helpers, =1 rewrites on any driver.
+static int precise_fma_platform;
+void gfx_spirv_set_precise_fma_platform(int moltenvk) { precise_fma_platform = moltenvk; }
+
+static uint32_t *precise_fma(const uint32_t *w, uint64_t words, uint64_t *out_n) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = cfg_get("DKB_PRECISE_FMA");
+        on = e && *e ? strcmp(e, "0") != 0 : precise_fma_platform;
+        rt_log("vk: precise float multiplies and adds %s (DKB_PRECISE_FMA%s)", on ? "written as fma" : "left to the driver",
+               e && *e ? "" : " default");
+    }
+    if (!on) return NULL;
+    unsigned nm = 0, na = 0;
+    uint64_t n = 0;
+    uint32_t *o = spirv_precise_fma(w, words, &n, &nm, &na);
+    if (o) *out_n = n;
+    return o;
+}
+
 uint32_t *gfx_spirv_final(const GfxShader *src, const uint32_t *w, uint64_t words, int geometry_chain,
                           uint32_t clip_cull_limit, uint64_t *out_words) {
     uint64_t lq_n = 0;
@@ -299,13 +379,22 @@ uint32_t *gfx_spirv_final(const GfxShader *src, const uint32_t *w, uint64_t word
     if (hs) w = hs, words = hs_n;
     uint32_t *nan = nan_guard(src, w, words, &words);
     if (nan) w = nan;
+    uint32_t *ubo = ubo_clamp(src, w, words, &words);
+    if (ubo) w = ubo;
+    uint32_t *pf = precise_fma(w, words, &words);   // last: the rewrites before it may add multiplies
+    if (pf) w = pf;
+    uint32_t *cold = spv_cold(w, words, &words);
+    if (cold) w = cold;
     spv_dump(w, words, src);
     uint64_t ov_n = 0;
     uint32_t *ov = spv_override(w, words, &ov_n);
     if (ov) w = ov, words = ov_n;
     // w is the last copy made, or still the caller's module: that copy is the result, the earlier ones go
-    uint32_t *last = ov ? ov : nan ? nan : hs ? hs : fmz ? fmz : suv ? suv : fixed ? fixed : lq;
+    uint32_t *last = ov ? ov : cold ? cold : pf ? pf : ubo ? ubo : nan ? nan : hs ? hs : fmz ? fmz : suv ? suv : fixed ? fixed : lq;
     if (ov != last) free(ov);
+    if (cold != last) free(cold);
+    if (pf != last) free(pf);
+    if (ubo != last) free(ubo);
     if (nan != last) free(nan);
     if (hs != last) free(hs);
     if (fmz != last) free(fmz);

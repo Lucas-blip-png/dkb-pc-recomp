@@ -107,6 +107,10 @@ typedef struct VkExec {
                                          // compute work followed the barrier before it (vk_exec_barrier_cs; -1: none)
     int cs_barrier_at;                   // recorded right after the last compute barrier (-1: none)
     int game_barrier;                    // the game asked for a barrier (OP_BARRIER) since the last dispatch
+    // Runs of geometry fallback draws (vk_exec.c gsfb_run_note): gs_fallback sets gsfb_hit for its draw, the walk
+    // counts how many follow each other and which op ends the run.
+    int gsfb_hit, gsfb_run;
+    uint32_t gsfb_last_op;
 
     // Feedback loops (vk.h VkCtx.feedback, vk_exec_draw.c feedback_prepare). Learned targets are attached in
     // ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT; they stay in it across consecutive passes and go back to GENERAL at the next
@@ -120,6 +124,7 @@ typedef struct VkExec {
     const void *fb_fs;                   // feedback_scan's memo: fragment shader, texture bind serial, pass serial
     uint32_t fb_serial, fb_pass, fb_sampled;
     uint32_t tex_serial, fs_tex_serial, pipe_serial, pass_serial;    // bumped by texture/image, FS texture, pipe state, and pass begin
+    uint32_t crumb_pass;                 // DKB_DRAW_CRUMBS: the open pass's number in the breadcrumb pass ring
     // The draw context of the thread recording into this VkExec (vk_exec_draw.c DrawCtx): the replay thread's for X,
     // helper k's for its part's copy. Last, so the part copies and compares of vk_exec.c (par_join, par_same) skip it.
     struct DrawCtx *draw;
@@ -136,12 +141,18 @@ int vk_exec_reset_indirect(VkExec *ex, uint64_t list_addr, uint32_t descriptor_b
 // before a draw or an attachment clear.
 void vk_exec_pass_begin(VkExec *ex);
 // Ends the open pass (no-op without one) and marks its targets GPU-written. Call before copies and dispatches.
-void vk_exec_pass_end(VkExec *ex);
+// macro passes the call site, which DKB_DRAW_CRUMBS keeps with the pass as the reason it ended (vk_draw_crumb_pass_end).
+void vk_exec_pass_end_at(VkExec *ex, const char *at, const char *fn);
+#define VK_EXEC_STR_(x) #x
+#define VK_EXEC_STR(x) VK_EXEC_STR_(x)
+#define vk_exec_pass_end(ex) vk_exec_pass_end_at((ex), __FILE__ ":" VK_EXEC_STR(__LINE__), __func__)
 // Resolves ex->rt to color[] and depth when not yet resolved for the current pass (smaa_bypass_draw reads color[0]).
 void vk_exec_resolve_targets(VkExec *ex);
 // Full memory barrier (all commands, all memory); ends the open pass first. Copies and dispatches order themselves with
-// it. Skipped when nothing was recorded since the last one.
-void vk_exec_barrier(VkExec *ex);
+// it. Skipped when nothing was recorded since the last one. The macro passes the call site on as the pass end's
+// (vk_exec_pass_end), as do those of vk_exec_barrier_cs and vk_exec_dispatch_barrier.
+void vk_exec_barrier_at(VkExec *ex, const char *at, const char *fn);
+#define vk_exec_barrier(ex) vk_exec_barrier_at((ex), __FILE__ ":" VK_EXEC_STR(__LINE__), __func__)
 // vk_texture.c (DKB_TEX_ALIAS): commands that must run at the replay's current position. vk_exec_inline_begin returns
 // the command buffer being recorded after a full barrier (an open pass is ended; *reopen says so), or VK_NULL_HANDLE
 // when this thread is not recording a replay. vk_exec_inline_end begins the pass again when it was open.
@@ -161,12 +172,14 @@ void vk_exec_par_hazard(void);
 // copies their bindings record) was recorded since the last barrier, a compute-to-compute barrier, which needs no
 // flush of the colour and depth caches; else vk_exec_barrier. vk_exec_note_dispatch, right after a dispatch, notes
 // that it was compute work.
-void vk_exec_barrier_cs(VkExec *ex);
+void vk_exec_barrier_cs_at(VkExec *ex, const char *at, const char *fn);
+#define vk_exec_barrier_cs(ex) vk_exec_barrier_cs_at((ex), __FILE__ ":" VK_EXEC_STR(__LINE__), __func__)
 void vk_exec_note_dispatch(VkExec *ex);
 // The barrier before a direct dispatch: vk_exec_barrier_cs, or with DKB_CS_BARRIER=game none at all when only compute
 // work came since the last barrier and the game asked for none since the last dispatch (1 returned). Counts both kinds
 // for the perf trace.
-int vk_exec_dispatch_barrier(VkExec *ex);
+int vk_exec_dispatch_barrier_at(VkExec *ex, const char *at, const char *fn);
+#define vk_exec_dispatch_barrier(ex) vk_exec_dispatch_barrier_at((ex), __FILE__ ":" VK_EXEC_STR(__LINE__), __func__)
 // As vk_exec_par_hazard for a draw whose effect depends on the order of draws across slices (a storage buffer write):
 // the pass's targets are not sliced again from the next pass on.
 void vk_exec_par_order_hazard(void);
@@ -286,6 +299,11 @@ void vk_exec_op_xfer(VkExec *ex, uint32_t op, const void *payload);
 // when counting and none is active), and the open pass about to end (ends the active query).
 void vk_exec_oq_draw(VkExec *ex);
 void vk_exec_oq_pass_end(VkExec *ex);
+void vk_draw_occ_pass_end(VkExec *ex);
+// vk_exec_draw.c gs_flush: the geometry fallback draws held for one end of the pass (DKB_GS_BATCH), and their end.
+int vk_exec_gs_pending(VkExec *ex);
+void vk_exec_gs_flush(VkExec *ex);
+void vk_draw_occ_event(VkExec *ex, const char *what, VkImage img, uint64_t arg);   // DKB_DRAW_OCC event rows   // DKB_DRAW_OCC (vk_exec_draw.c): a per-draw query open in the pass ends
 int vk_exec_oq_idle(void);   // no draw is being counted: a helper part records no query
 
 // ---- the helper threads' draws (vk_spec.h)

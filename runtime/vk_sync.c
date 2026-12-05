@@ -100,7 +100,7 @@ static void ts_setup(VkCtx *c) {
 // size 0: an indirect draw's arguments at addr, drawn by stages a/b; else a storage write of [addr, addr+size) by
 // stage a, in recording order with the draws.
 typedef struct { uint64_t addr, a, b, size; } NoteArg;
-typedef struct PassMark { uint32_t q; uint64_t key; } PassMark;   // DKB_PASS_GPU (vk_sync_mark)
+typedef struct PassMark { uint32_t q, id; uint64_t key; } PassMark;   // DKB_PASS_GPU (vk_sync_mark)
 typedef struct VkSyncNote {
     uint32_t draws, draws_ind, dispatches, dispatches_ind, pairs;
     uint64_t max_work, max_a, max_b;               // the largest direct draw (vertices x instances) or dispatch (groups)
@@ -192,7 +192,7 @@ typedef struct { uint32_t pair, noted, prologue; uint64_t fence; PartNote note; 
 // of the first: the pass's targets (vk_exec.c vk_exec_pass_begin), or 0 for what runs outside passes (barriers,
 // dispatches, copies, clears). Every 600 frames the perf trace lists the costliest keys. Marks of a part that the
 // replay holds back (vk_sync_split_defer) may land in the next part's list; their time then goes to the wrong key.
-#define MK_Q 65536
+#define MK_Q 4096   // Metal: a counter sample buffer holds at most 32768 bytes; more makes MoltenVK emulate the timestamps on the CPU
 static VkQueryPool mk_pool;
 static uint32_t mk_next;
 static int mk_on = -1;
@@ -200,7 +200,9 @@ static int mk_on = -1;
 static struct { uint64_t key, ns, n; } mk_sum[MK_KEYS];   // completion thread
 static uint64_t mk_frames;
 
-void vk_sync_mark(VkCommandBuffer cb, uint64_t key) {
+void vk_sync_mark(VkCommandBuffer cb, uint64_t key) { vk_sync_mark_pass(cb, key, 0); }
+
+void vk_sync_mark_pass(VkCommandBuffer cb, uint64_t key, uint32_t id) {
     if (note_in_slice || ts_cur < 0) return;
     if (mk_on < 0) {
         mk_on = rt_knob("PASS_GPU", "0");
@@ -218,8 +220,15 @@ void vk_sync_mark(VkCommandBuffer cb, uint64_t key) {
     uint32_t q = mk_next++ % MK_Q;   // ponytail: a ring read within a few frames, no busy check
     vkCmdResetQueryPool(cb, mk_pool, q, 1);
     vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, mk_pool, q);
-    note.marks[note.nmarks++] = (PassMark){q, key};
+    note.marks[note.nmarks++] = (PassMark){q, id, key};
 }
+
+// The newest passes' GPU times, for the device-loss report (vk_sync_pass_report): a pass that hangs never completes, so
+// the passes before it show whether its targets' passes were slowing down frame by frame or stopped at once. Passes
+// under 0.25 ms are left out so the ring spans more frames. Written by the completion thread, read after the loss.
+#define MK_RING 2048
+static struct { uint64_t fence, key, ns; uint32_t id; } mk_ring[MK_RING];
+static uint32_t mk_ring_n;
 
 static void mk_add(uint64_t key, uint64_t ns, int pass) {
     uint32_t i = (uint32_t)((key * 0x9E3779B97F4A7C15ull) >> 52) % MK_KEYS;
@@ -238,26 +247,49 @@ static int mk_cmp(const void *a, const void *b) {
 // The part's marks with its own start and end, in timestamp order (completion thread).
 static void mk_read(const TsRead *t, uint64_t s, uint64_t e) {
     const PartNote *n = &t->note;
-    uint64_t (*m)[2] = malloc((n->nmarks + 2) * sizeof *m);
+    uint64_t (*m)[3] = malloc((n->nmarks + 2) * sizeof *m);
     if (!m) return;
     uint32_t k = 0;
     // From the part's start, or the end of the part before when they overlap (as in gpu avg), to its first mark.
-    m[k][0] = s > ts_last_end ? s : ts_last_end, m[k++][1] = 2 | 253 << 2;
+    m[k][0] = s > ts_last_end ? s : ts_last_end, m[k][2] = 0, m[k++][1] = 2 | 253 << 2;
     for (uint32_t i = 0; i < n->nmarks; i++) {
         uint64_t v;
         if (vkGetQueryPoolResults(vk_ctx()->device, mk_pool, n->marks[i].q, 1, sizeof v, &v, sizeof v, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
             continue;
-        m[k][0] = v & ts_mask, m[k++][1] = n->marks[i].key;
+        m[k][0] = v & ts_mask, m[k][2] = n->marks[i].id, m[k++][1] = n->marks[i].key;
     }
     for (uint32_t i = 1; i < k; i++)   // insertion sort by time: marks come nearly in order
         for (uint32_t j = i; j > 0 && m[j - 1][0] > m[j][0]; j--) {
-            uint64_t a = m[j][0], b = m[j][1];
-            m[j][0] = m[j - 1][0], m[j][1] = m[j - 1][1], m[j - 1][0] = a, m[j - 1][1] = b;
+            uint64_t a = m[j][0], b = m[j][1], c = m[j][2];
+            m[j][0] = m[j - 1][0], m[j][1] = m[j - 1][1], m[j][2] = m[j - 1][2];
+            m[j - 1][0] = a, m[j - 1][1] = b, m[j - 1][2] = c;
         }
     m[k][0] = e > m[k - 1][0] ? e : m[k - 1][0], m[k][1] = 0;
-    for (uint32_t i = 0; i < k; i++)
-        mk_add(m[i][1], (uint64_t)((double)(m[i + 1][0] - m[i][0]) * ts_period), m[i][1] != 0);
+    for (uint32_t i = 0; i < k; i++) {
+        uint64_t ns = (uint64_t)((double)(m[i + 1][0] - m[i][0]) * ts_period);
+        mk_add(m[i][1], ns, m[i][1] != 0);
+        if ((m[i][1] & 1) && ns >= 250000) {
+            uint32_t r = mk_ring_n % MK_RING;
+            mk_ring[r].fence = t->fence, mk_ring[r].key = m[i][1], mk_ring[r].ns = ns, mk_ring[r].id = (uint32_t)m[i][2];
+            __atomic_store_n(&mk_ring_n, mk_ring_n + 1, __ATOMIC_RELEASE);
+        }
+    }
     free(m);
+}
+
+void vk_sync_pass_report(void) {
+    uint32_t n = __atomic_load_n(&mk_ring_n, __ATOMIC_ACQUIRE);
+    if (mk_on != 1) return;
+    if (!n) { rt_log("vk: pass gpu times: no pass completed with its timestamps"); return; }
+    uint32_t from = n > 120 ? n - 120 : 0;
+    rt_log("vk: pass gpu times: the newest %u completed passes of 0.25 ms or more (of %u), oldest first; pass ids as in "
+           "the breadcrumb pass list", n - from, n);
+    for (uint32_t i = from; i < n; i++) {
+        const typeof(mk_ring[0]) *r = &mk_ring[i % MK_RING];
+        rt_log("vk:   submission %llu pass %u %llux%llu %llu colour: %.2f ms", (unsigned long long)r->fence, r->id,
+               (unsigned long long)(r->key >> 1 & 0x3fff), (unsigned long long)(r->key >> 15 & 0x3fff),
+               (unsigned long long)(r->key >> 29 & 15), r->ns / 1e6);
+    }
 }
 
 // Every 60-frame window (gpu_stats); the list every 10 windows.

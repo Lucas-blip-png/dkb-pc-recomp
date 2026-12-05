@@ -141,7 +141,7 @@ static void c0_fill(DrawCtx *dc,uint8_t bank[VK_C0_BYTES],int st,const p_bind_bu
     (void)dc;(void)bank;(void)st;(void)ssbo;(void)ubo;(void)dispatch;(void)base_instance;abort();
 }
 int vk_usnap_find(uint64_t a,uint64_t n,uint64_t align,VkDescriptorBufferInfo *out) {(void)a;(void)n;(void)align;(void)out;return 0;}
-void vk_exec_pass_end(VkExec *ex) {passes++;ex->in_pass=0;}
+void vk_exec_pass_end_at(VkExec *ex, const char *at, const char *fn) { (void)at, (void)fn;passes++;ex->in_pass=0;}
 VkExecFrame vk_exec_frame;
 void rc_vkCmdPipelineBarrier2(VkCommandBuffer cb,const VkDependencyInfo *di) {
     (void)cb;barriers++;CHECK(di->memoryBarrierCount==1,"one full memory dependency");
@@ -157,7 +157,8 @@ void rc_vkCmdPipelineBarrier2(VkCommandBuffer cb,const VkDependencyInfo *di) {
         'static int bind_range(', 'static uint32_t written_hash(', 'static void note_written(', 'static p_bind_buf guarded_storage_binding(',
         'static int gs_storage_writeback(', 'static VkDescriptorBufferInfo ssbo_info(', 'static VkDescriptorBufferInfo ubo_info('))
     barrier_helpers = '\n'.join(function(replay, prefix) for prefix in ('static int has_image(',
-        'static VkImageMemoryBarrier2 layout_barrier(', 'static void barrier_to(', 'void vk_exec_barrier('))
+        'static VkImageMemoryBarrier2 layout_barrier(', 'static void barrier_to_at(', 'void vk_exec_barrier_at('))
+    barrier_helpers = barrier_helpers.replace('void vk_exec_barrier_at(', '#define barrier_to(ex, want, wasp, nwant) barrier_to_at((ex), (want), (wasp), (nwant), "", "")\nvoid vk_exec_barrier_at(', 1)
     # vk_exec.c FRAME names the replay thread's counters, or a helper translator's while one translates a part; this
     # fixture records on the replay thread only.
     if 'FRAME->' in barrier_helpers:

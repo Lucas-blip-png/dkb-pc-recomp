@@ -33,7 +33,7 @@ typedef struct { VkImageView view; } ViewEnt;
 typedef struct { int n; VkImageView v[]; } ViewList;
 static void state_reset(VkExec *ex) { memset(ex,0,sizeof *ex); }
 void vk_dump_init(void) {}
-void vk_exec_pass_end(VkExec *ex) { ex->in_pass=0; }
+void vk_exec_pass_end_at(VkExec *ex, const char *at, const char *fn) { (void)at, (void)fn; ex->in_pass=0; }
 static void par_flush(VkExec *ex) { (void)ex; }
 // No pass end is held back (DKB_PAR_DEFER off): nothing to settle, and no slice contexts wait for their merge.
 static void par_settle_all(VkExec *ex) { (void)ex; }
@@ -44,7 +44,7 @@ static int par_threads(void) { return par_mode; }
 static int npiece __attribute__((unused));   // vk_exec.c only assigns it now
 static int par_collecting(void) { return 0; }
 static uint64_t par_end_op[OP_COUNT_ + 1];
-void vk_exec_barrier(VkExec *ex) { ex->recorded++; }
+void vk_exec_barrier_at(VkExec *ex, const char *at, const char *fn) { (void)at, (void)fn; ex->recorded++; }
 void vk_mem_mirror_begin(void) {}
 uint32_t vk_mem_wb_tag(uint32_t tag) { return tag; }
 int vk_mem_mirror_end(VkCommandBuffer cb,uint64_t f) { (void)cb;(void)f;return 0; }

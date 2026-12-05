@@ -26,6 +26,8 @@ PlatThread *plat_thread_new(PlatThreadFn fn, void *arg, const char *name);
 PlatThread *plat_thread_new_ex(PlatThreadFn fn, void *arg, const char *name, size_t stack);
 // Starts a thread nobody joins (plat_thread_new_ex + plat_thread_detach). 1 on success.
 int plat_thread_spawn(PlatThreadFn fn, void *arg, const char *name, size_t stack);
+// The calling thread's name as UTF-8 into buf (an empty string when it has none). For the fatal report (dispatch.c).
+void plat_thread_name(char *buf, size_t n);
 void plat_thread_join(PlatThread *t);     // waits for fn to return, then frees t
 // Waits at most ns for fn to return: 1 when it did (t is freed), 0 when it still runs (t stays valid).
 int plat_thread_join_ns(PlatThread *t, uint64_t ns);

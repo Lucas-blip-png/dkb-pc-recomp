@@ -113,6 +113,19 @@ code or constants: keep them local and out of commits and public attachments. Th
   written as Ampere root tables, one per stage, and bank 24 is the likely place shaders read them from; if so, the game
   supplies these values itself. See [#2](https://github.com/Lucas-blip-png/dkb-pc-recomp/issues/2).
 
+## The hidden-player silhouette
+
+A dark checkerboard in the player's shape over rocks and terrain is the game's own drawing, not a rendering fault.
+Fragment stage 2eaba66b60637835 is drawn in the main colour pass on the player's vertex stages (77def738b50fcddb,
+60665dd409bf93ae, a1545efe2f3bcbd3) with depth test greater-or-equal and no depth write, so it covers only the parts
+of the player that something nearer hides. It keeps the pixels where a screen-space mask (texture handle tcb 12)
+reads 0.5 or more, discards a share of the rest by a 4x4 Bayer pattern on 2x2-pixel cells (`gl_FragCoord` divided by
+the resolution scale, then halved; the share is constant bank 4 vector 8 x times 128), and writes the constant
+colour (0.1, 0.1, 0.1) at alpha 1. Frame dump at frame 3000 of launch 158 (`DKB_DUMP=3000`), pass 112, pipelines 25
+and 32-34; the shots of launches 154-158 show it wherever the player stands behind something. The same stage is one
+of the two under the hidden surface removal workaround (docs/maxwell.md), which adds a storage write that never runs
+and leaves its colour as it is.
+
 ## Still to handle
 
 From Eglantine's `NX2_NOTES` and our runs: ASTC with the Switch 2 GOB swizzle (TotK Recomp's deswizzle is the Switch 1

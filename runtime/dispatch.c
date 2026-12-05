@@ -60,6 +60,15 @@ void rt_guest_dump(Cpu *c) {
 }
 
 __attribute__((noreturn)) static void fatal_v(Cpu *c, const char *fmt, va_list ap) {
+    // The format and the thread go out before the message is formatted: launch 177 stopped after "FATAL: " with
+    // nothing more and no crash report, so a fatal that dies in its own formatting still names itself.
+    char tn[64];
+    plat_thread_name(tn, sizeof tn);
+    rt_log_raw("fatal: on thread '", 18);
+    rt_log_raw(tn, strlen(tn));
+    rt_log_raw("', format: ", 11);
+    if (fmt) rt_log_raw(fmt, strlen(fmt));
+    rt_log_raw("\n", 1);
     rt_log_raw("FATAL: ", 7);
     rt_vlogf(fmt, ap);
     rt_log_raw("\n", 1);

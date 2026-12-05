@@ -33,7 +33,8 @@ void *plat_aligned_alloc(size_t size, size_t align) {
     (void)align;
     return calloc(1, size);
 }
-void *plat_mem_alloc(uint64_t bytes) { return calloc(1, (size_t)bytes); }
+void *plat_mem_alloc(size_t bytes) { return calloc(1, bytes); }
+void plat_thread_name(char *buf, size_t n) { if (n) buf[0] = 0; }
 int plat_mem_protect(uint64_t addr, uint64_t bytes, int prot) { (void)addr, (void)bytes, (void)prot; return 1; }
 int plat_mem_readable(uint64_t addr, uint64_t bytes) { (void)addr, (void)bytes; return 0; }
 void plat_commit_info(double *proc, double *used, double *limit) { *proc = *used = *limit = 0; }
@@ -111,6 +112,9 @@ const char *ldr_describe(uint64_t a, char *buf, int n) {
     return buf;
 }
 
+int cfg_bool(const char *name) { (void)name; return 0; }   // DKB_HOSTFN_TIME off: the timed path is not taken
+int kern_thread_presents(void *t) { (void)t; return 0; }
+uint64_t plat_now_ns(void) { return 0; }
 void kern_checkpoint(void) { __atomic_fetch_add(&stub_checkpoint_count, 1, __ATOMIC_RELAXED); }
 int kern_core_away(void) { __atomic_fetch_add(&stub_core_away_count, 1, __ATOMIC_RELAXED); return 1; }
 void kern_core_back(int *away) { if (*away) { __atomic_fetch_add(&stub_core_back_count, 1, __ATOMIC_RELAXED); *away = 0; } }

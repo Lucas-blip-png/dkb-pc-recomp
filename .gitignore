@@ -85,3 +85,19 @@ desktop.ini
 # The SPIR-V handed to the driver (DKB_DUMP_SPV=1) is derived from the game shaders: local only.
 spv/
 *.spv
+
+# Switch 2 and game package types, kept out as well.
+*.nup
+*.nx
+*.nxz
+*.bld
+*.img
+*.imgz
+*.pkg
+*.pkgz
+*.arc
+*.arcz
+*.sig
+*.mod
+*.meta
+*.texp

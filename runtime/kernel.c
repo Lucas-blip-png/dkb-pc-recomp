@@ -169,6 +169,10 @@ static void crit_add(int kind, uint32_t a, uint32_t b, int st, uint64_t obj, uin
 // ---- DKB_TRACE=sched accounting (holding G)
 #define RW_N 32
 static RtThread *g_render;                               // the thread that presents (sched trace, core diag)
+// The guest thread of the last present, kept for any trace (g_render is set only by the sched trace and DKB_CORE_DIAG).
+static RtThread *g_presenter;
+void kern_note_presenter(void) { if (tcur) __atomic_store_n(&g_presenter, tcur, __ATOMIC_RELAXED); }
+int kern_thread_presents(void *t) { return t && t == __atomic_load_n(&g_presenter, __ATOMIC_RELAXED); }
 typedef struct { int st; uint32_t waker; uint64_t obj, ns; } WaitRec;
 static WaitRec g_rw[RW_N], g_mw[RW_N];                   // the render and main thread's waits by object and waker
 static uint64_t g_pre_req, g_pre_n, g_pre_ns, g_pre_max, g_pre_stale;  // preempt requests; releases after one and their latency

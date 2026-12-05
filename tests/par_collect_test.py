@@ -91,7 +91,7 @@ int vk_dlss_wanted(void) { return g_dlss_wanted; }
 static uint64_t frames_now(void) { return 100; }
 const char *cfg_value(const char *k) { (void)k; return "dlss"; }
 void rt_log(const char *fmt, ...) { (void)fmt; }
-const void *vk_usnap_bytes(uint64_t addr, size_t n) {
+const void *vk_usnap_bytes(uint64_t addr, uint64_t n) {
     (void)n;
     g_usnap_calls++;
     return addr == g_usnap_addr ? g_usnap_ptr : NULL;

@@ -156,6 +156,9 @@ GuestFn hostfn_observer(const char *name);                 // NULL if none
 void hostfn_add_override(const char *name, GuestFn fn);    // an override outside the linker table (probes); before
                                                            // ldr_load
 const char *hostfn_name(uint64_t addr);                    // name registered at a synthetic address, NULL if none
+void hostfn_time_log(uint64_t frame, uint64_t frames);    // DKB_HOSTFN_TIME=1: the presenting thread's host calls
+int kern_thread_presents(void *t);                         // t is the guest thread that presents (kernel.c)
+void kern_note_presenter(void);                            // the calling guest thread presents (perf_present)
 void hostfn_seal(void);                                    // build the dispatch table (rt_dispatch_init over every
                                                            // linked module); idempotent; registration ends here
 void hostfn_ab_sync(int ab_side);                          // DKB_HOSTFN_FAST=ab: switch fast dispatch on A/B flips
@@ -205,6 +208,8 @@ int mem_freeze(uint64_t a);                                // makes the 2 MiB re
                                                            // mem_thaw thaws it; 1 frozen (or already), 0 refused
 int mem_frozen(uint64_t a);                                // the 2 MiB region of a is frozen: no page in it changed
                                                            // since its freeze
+uint32_t mem_thaws(uint64_t a);                            // how many times the 2 MiB region of a was thawed (any
+                                                           // cause): a freeze-pass backoff reads it (vk_memory.c)
 // Thaws the regions over [a, a+n) for good: mem_freeze refuses them.
 void mem_freeze_exclude(uint64_t a, uint64_t n);
 // Called by mem_thaw, before its lock, for a range with such regions.

@@ -218,6 +218,19 @@ static void handle(const SDL_Event *e) {
     if (!g_win) return;
     input_sdl_event(e);
     menu_sdl_event(e);
+    // The window's visibility, for long host waits on macOS (platform/darwin.c plat_sleep_ns): App Nap throttles the
+    // timers of an app none of whose windows shows.
+    static const struct { uint32_t type; const char *what; } vis[] = {
+        {SDL_EVENT_WINDOW_OCCLUDED, "occluded"}, {SDL_EVENT_WINDOW_EXPOSED, "exposed"},
+        {SDL_EVENT_WINDOW_HIDDEN, "hidden"}, {SDL_EVENT_WINDOW_SHOWN, "shown"},
+        {SDL_EVENT_WINDOW_MINIMIZED, "minimized"}, {SDL_EVENT_WINDOW_RESTORED, "restored"},
+        {SDL_EVENT_WINDOW_FOCUS_LOST, "focus lost"}, {SDL_EVENT_WINDOW_FOCUS_GAINED, "focus gained"}};
+    for (size_t i = 0; i < sizeof vis / sizeof vis[0]; i++)
+        if (e->type == vis[i].type) {
+            static uint32_t last;
+            if (last != e->type) rt_log("gfx: window %s", vis[i].what);
+            last = e->type;
+        }
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN:
         if (e->key.scancode == SDL_SCANCODE_F9 && !e->key.repeat) gfx_backend()->dump_request();   // DKB_DUMP=key

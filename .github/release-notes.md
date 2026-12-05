@@ -29,7 +29,7 @@ xtribas for the report, and everyone who kept testing the setup through two fix 
 
 ## Requirements (Windows)
 
-- NVIDIA GPU with a recent driver (tested on an RTX 5060 Ti and an RTX 3070 Ti Laptop). AMD and Intel are experimental. On AMD's Windows driver the device loss most players hit is fixed (recorder thread off), but RADV on Linux can still hang (#99, #122, #198, #204). Intel Arc: #3.
+- NVIDIA GPU with a recent driver (tested on an RTX 5060 Ti and an RTX 3070 Ti Laptop). AMD and Intel are experimental. On AMD's Windows driver the device hangs most players hit is fixed (recorder thread off), but RADV on Linux can still hang (#99, #122, #198, #204). Intel Arc: #3.
 - 16 GB of RAM plus a large page file (the process commits about 9 GB); 32 GB is comfortable. Cards with 4 GB of video memory should use `preset = 1` or `2` (docs/requirements.md).
 - A controller is recommended. Switch 2 controllers on USB work without Steam (`pad_libusb`, docs/controls.md).
 
@@ -39,7 +39,7 @@ xtribas for the report, and everyone who kept testing the setup through two fix 
 - Black shards where salt or acid meets slime (#139, #266, #387). The muck cases of #439 are fixed in 0.5.2 and 0.5.3; retest and tell us if you still see them.
 - Crashes reported without a reproduction here: #126 (Lagoon to Hilltop tunnel, retest asked) and #148 (Linux, after the first boss).
 - Hitches in the Resort and Tempest layers on 4 GB cards may remain in some scenes (#437; try `astc_bc = 1`).
-- Another device loss on an RTX 5080 at B1000 (#336).
+- Another device hangs on an RTX 5080 at B1000 (#336).
 - On CPUs with 4 to 6 threads, heavy scenes stay around 40 to 45 fps. A first run with an empty pipeline cache still stalls about 3 s on its first heavy frame.
 - Checkerboard textures (#5), #112 and unrecorded NVN 2 calls (#6).
 

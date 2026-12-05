@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cfg.h"
 #include "host.h"
 #include "platform/platform.h"
 
@@ -59,6 +60,11 @@ typedef struct {
     int blocking;
 } HotSlot;
 static HotSlot hot_slots[MAX_HOSTFN];
+// DKB_HOSTFN_TIME=1 (off by default; DKB_TRACE=perf logs it): wall time of each host function, on the presenting
+// thread apart from the others, so a frame whose critical path is the presenting thread "in host calls"
+// (tools/crit_path.py) can be split by call. Nested host calls count in their caller too.
+static int hf_time = -1;
+static struct { uint64_t ns_p, n_p, ns_o, n_o; } hf_t[MAX_HOSTFN];
 static int nslots;
 static RtHostEntry added[MAX_ADDED];
 static int nadded;
@@ -175,6 +181,39 @@ __attribute__((noinline)) static void hostfn_blocking(Cpu *c, GuestFn fn) {
     kern_core_back(&away);
 }
 
+__attribute__((noinline)) static void hostfn_timed(Cpu *c, uint64_t i, GuestFn fn, int blocking) {
+    int pres = kern_thread_presents(c->thread);
+    uint64_t t0 = plat_now_ns();
+    if (blocking) hostfn_blocking(c, fn);
+    else if (kern_host_track && c->thread) hostfn_tracked(c, fn);
+    else fn(c);
+    uint64_t dt = plat_now_ns() - t0;
+    if (pres) __atomic_add_fetch(&hf_t[i].ns_p, dt, __ATOMIC_RELAXED), __atomic_add_fetch(&hf_t[i].n_p, 1, __ATOMIC_RELAXED);
+    else __atomic_add_fetch(&hf_t[i].ns_o, dt, __ATOMIC_RELAXED), __atomic_add_fetch(&hf_t[i].n_o, 1, __ATOMIC_RELAXED);
+}
+
+void hostfn_time_log(uint64_t frame, uint64_t frames) {
+    if (hf_time <= 0 || !frames) return;
+    int top[12], nt = 0;
+    for (int i = 0; i < nslots; i++) {
+        uint64_t v = hf_t[i].ns_p;
+        if (!v) continue;
+        int k = nt < 12 ? nt++ : 11;
+        if (k == 11 && nt == 12 && hf_t[top[11]].ns_p >= v) continue;
+        top[k] = i;
+        while (k > 0 && hf_t[top[k - 1]].ns_p < hf_t[top[k]].ns_p) { int x = top[k]; top[k] = top[k - 1]; top[k - 1] = x; k--; }
+    }
+    char buf[2048];
+    int o = 0;
+    for (int j = 0; j < nt && o < (int)sizeof buf - 160; j++) {
+        int i = top[j];
+        o += snprintf(buf + o, sizeof buf - o, "%s%s %.3f ms (%.1f calls, others %.3f ms)", j ? "; " : "", slots[i].name,
+                      hf_t[i].ns_p / 1e6 / frames, (double)hf_t[i].n_p / frames, hf_t[i].ns_o / 1e6 / frames);
+    }
+    rt_log("perf: frame %llu: host calls of the presenting thread per frame: %s", (unsigned long long)frame, nt ? buf : "none");
+    memset(hf_t, 0, sizeof hf_t);
+}
+
 static void hostfn_entry(Cpu *c) {
     uint64_t i = (c->pc - RT_HOSTFN_BASE) >> 4;
     if (__builtin_expect((c->pc & 15) || i >= (uint64_t)nslots, 0)) bad_entry(c);
@@ -183,6 +222,10 @@ static void hostfn_entry(Cpu *c) {
     if (__builtin_expect(!n && (rt_trace & RT_TRACE_HOSTCALL), 0)) {
         char lr[96];
         rt_log("host call %s from %s", s->name, ldr_describe(c->x[30] - 4, lr, sizeof lr));
+    }
+    if (__builtin_expect(hf_time > 0, 0)) {
+        hostfn_timed(c, i, s->fn, s->blocking);
+        return;
     }
     if (s->blocking) {
         hostfn_blocking(c, s->fn);
@@ -229,6 +272,10 @@ static void hostfn_entry_fast(Cpu *c) {
         if (__builtin_expect(!tls, 0)) tls = host_tls_get();
         __atomic_store_n(&tls->total, tls->total + 1, __ATOMIC_RELAXED);
     }
+    if (__builtin_expect(hf_time > 0, 0)) {
+        hostfn_timed(c, i, s.fn, s.blocking);
+        return;
+    }
     if (__builtin_expect(s.blocking, 0)) {
         hostfn_blocking(c, s.fn);
         return;
@@ -255,6 +302,8 @@ static void return_sentinel(Cpu *c) {
 void hostfn_seal(void) {
     static RtModule mods[16];   // kept by the dispatcher
     if (sealed) return;
+    hf_time = cfg_bool("DKB_HOSTFN_TIME");
+    if (hf_time) rt_log("hostfn: host calls are timed (DKB_HOSTFN_TIME=1)");
     rt_register_host(RT_RET_HOST, return_sentinel);
     sealed = 1;
     int n = rt_linked_modules(mods, 16);

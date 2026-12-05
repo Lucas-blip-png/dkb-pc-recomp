@@ -3,9 +3,12 @@
 // Key and button state comes from the window's events (window thread) and is read by any thread. Keys and their map:
 // docs/controls.md.
 //
-// The capture follows the Win32 back end's rules (input_win.c): captured while the window has the focus, the mouse
-// camera is on and no text entry or menu is open; Esc releases it until a click in the window (and closing the menu
-// opened by that Esc gives it back); losing the focus releases it until the window has the focus again.
+// The capture follows the Win32 back end's rules (input_win.c) where SDL can tell the same cases apart: captured while
+// the window has the focus, the mouse camera is on and no text entry or menu is open; Esc releases it until a click in
+// the window (and closing the menu opened by that Esc gives it back). SDL does not say whether the focus came from a
+// click on the title bar or from Cmd+Tab, so the focus alone never captures: the window starts released and losing the
+// focus releases it, each until a click inside the window, as pointer lock works in a browser. That click captures
+// and does not reach the game; nor does its release.
 #include <string.h>
 
 #include <SDL3/SDL.h>
@@ -25,7 +28,8 @@ static volatile int32_t mouse_dx, mouse_dy;   // relative motion since the last 
 static float rem_x, rem_y;                    // window thread: the fractions SDL reported beyond them
 static volatile int32_t captured;             // relative mouse mode is on
 enum { CUR_REL = 1, CUR_ESC = 2 };            // as input_win.c: released by Esc or a click elsewhere; by Esc
-static volatile int32_t cur_rel, cur_suspend, cur_pending;
+static volatile int32_t cur_rel = CUR_REL, cur_suspend, cur_pending;   // released until the first click
+static uint8_t swallow_up;                    // window thread: the button whose press captured; its release is dropped
 static uint32_t wake_event;                   // SDL_RegisterEvents: wakes the window thread for a cursor change
 
 // SDL scancode of a key id, 0 for an id without a key (the mouse buttons).
@@ -185,8 +189,18 @@ void input_sdl_event(const SDL_Event *e) {
     case SDL_EVENT_MOUSE_BUTTON_UP: {
         int down = e->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
         int k = mouse_key(e->button.button);
+        if (down && (cur_rel & CUR_REL)) {   // a click in the window captures again
+            plat_xchg32(&cur_rel, 0);
+            if (focused && !cur_suspend && input_cursor_allowed()) {   // it captures: the game does not see it
+                swallow_up = e->button.button;
+                break;
+            }
+        }
+        if (!down && swallow_up == e->button.button) {
+            swallow_up = 0;
+            break;
+        }
         if (k) key_held[k] = (uint8_t)down;
-        if (down && (cur_rel & CUR_REL)) plat_xchg32(&cur_rel, 0);   // a click in the window captures again
         break;
     }
     case SDL_EVENT_MOUSE_WHEEL: {   // y > 0 is away from the user; a flipped wheel (natural scrolling) reports it negated
@@ -209,7 +223,7 @@ void input_sdl_event(const SDL_Event *e) {
         break;
     case SDL_EVENT_WINDOW_FOCUS_LOST:
         plat_xchg32(&focused, 0);
-        plat_xchg32(&cur_rel, 0);   // coming back (Alt+Tab) captures again
+        plat_xchg32(&cur_rel, CUR_REL);   // coming back captures at a click in the window
         memset((void *)key_held, 0, sizeof key_held);   // the key-ups go elsewhere
         plat_xchg32(&esc_held, 0);
         plat_xchg32(&f8_held, 0);

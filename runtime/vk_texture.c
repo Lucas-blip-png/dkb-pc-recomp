@@ -114,6 +114,7 @@ static Tex *rel_head, *rel_tail;   // released entries in release order (sweep_r
 static uint64_t n_uploads, n_reuploads;
 // Re-uploads since the last perf line (tex_lock): all, and those of textures a WriteTexels wrote since their last upload.
 static uint64_t ru_n, ru_bytes, ru_ns, ru_wt_n, ru_wt_bytes, ru_wt_ns;
+static uint64_t hash_n, hash_bytes, hash_ns;   // storage hashes of untracked textures (untracked_same) since the last perf line
 static uint64_t n_hash_kept;   // untracked checks whose storage hash matched the last upload's (untracked_same)
 // DKB_TEX_ALIAS (default on; =0: a new image over live storage starts empty): a new descriptor over the storage of a
 // live image that the GPU wrote gets that image's content (alias_copy). Counts since the last log line.
@@ -708,7 +709,8 @@ static void destroy_tex(Tex *e) {
     }
     if (e->released) nreleased--, rel_unlink(e);
     vk_exec_image_gone(e->pub.image);
-    vk_defer_image(e->pub.image, e->alloc);
+    if (e->bound_to && !e->alloc) vk_defer_image_bound(e->pub.image, e->bound_to);
+    else vk_defer_image(e->pub.image, e->alloc);
     free(e->snap);
     free(e);
 }
@@ -1054,10 +1056,12 @@ static uint64_t storage_hash(const Tex *e) {
 static int untracked_same(Tex *e, int ch) {
     if (tex_hash < 0) tex_hash = cfg_bool("DKB_TEX_HASH");
     if (ch != -1 || !tex_hash) { e->hashed = 0; return 0; }
+    uint64_t t0 = kern_now_ns();
     uint64_t h = storage_hash(e);
+    hash_n++, hash_bytes += e->t.L.size, hash_ns += kern_now_ns() - t0;
     int same = e->hashed && e->uploaded && h == e->chash;
     e->chash = h, e->hashed = 1;
-    if (same) n_hash_kept++;
+    if (same) n_hash_kept++, vk_mem_freeze_hint(e->pub.addr, e->t.L.size);   // frozen, the next checks skip the hash
     return same;
 }
 
@@ -1738,10 +1742,12 @@ void vk_texture_new_submit(void) {
                (unsigned long long)n_alias_uninit);
         n_alias_copied = n_alias_upload = n_alias_uninit = 0;
         rt_log("perf: frame %llu: texture re-uploads %llu (%.1f MiB, %.2f ms), after WriteTexels %llu (%.1f MiB, %.2f ms); "
-               "untracked and unchanged, kept %llu",
+               "untracked and unchanged, kept %llu; storage hashes %llu (%.1f MiB, %.2f ms)",
                (unsigned long long)f * 60, (unsigned long long)ru_n, ru_bytes / 1048576.0, ru_ns / 1e6,
-               (unsigned long long)ru_wt_n, ru_wt_bytes / 1048576.0, ru_wt_ns / 1e6, (unsigned long long)n_hash_kept);
+               (unsigned long long)ru_wt_n, ru_wt_bytes / 1048576.0, ru_wt_ns / 1e6, (unsigned long long)n_hash_kept,
+               (unsigned long long)hash_n, hash_bytes / 1048576.0, hash_ns / 1e6);
         ru_n = ru_bytes = ru_ns = ru_wt_n = ru_wt_bytes = ru_wt_ns = n_hash_kept = 0;
+        hash_n = hash_bytes = hash_ns = 0;
         uint64_t ck, calls, untr;
         vk_mem_snap_stats(&ck, &calls, &untr);
         holds_log(f * 60);

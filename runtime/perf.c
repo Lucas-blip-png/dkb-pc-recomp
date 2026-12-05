@@ -564,6 +564,7 @@ static void ops_frame_log(uint64_t frame, int slow) {
 }
 
 void perf_present(uint64_t frame) {
+    kern_note_presenter();
     static uint64_t last, sum, max, n, win_start, ab_b;
     static int64_t win_prev[PERF_CNT_N];
     static uint32_t op_render;   // the thread plat_op_role was told is the render thread
@@ -645,6 +646,7 @@ void perf_present(uint64_t frame) {
                rep_ns / 1e6 / n, rd[0] / n, rd[0] > 0 ? rep_ns / 1e3 / rd[0] : 0.0, rd[1] / n, rd[2] / n,
                (unsigned long long)ab_b, (unsigned long long)n, frame_step_world_us() / 1e6);
     if (n && span) perf_gpu_line(frame, sum / 1e6 / n, (double)wait_ns[PERF_PACE] / span, n);
+    hostfn_time_log(frame, n);
     sum = max = n = ab_b = 0;
     memset(wait_ns, 0, sizeof wait_ns);
     win_start = now;

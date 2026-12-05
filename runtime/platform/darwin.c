@@ -343,6 +343,11 @@ void plat_fiber_free(PlatFiber *f) {
     free(f);
 }
 
+void plat_thread_name(char *buf, size_t n) {
+    if (n) buf[0] = 0;
+    if (n && pthread_getname_np(pthread_self(), buf, n)) buf[0] = 0;
+}
+
 int plat_thread_spawn(PlatThreadFn fn, void *arg, const char *name, size_t stack) {
     PlatThread *t = plat_thread_new_ex(fn, arg, name, stack);
     if (t) plat_thread_detach(t);
@@ -434,14 +439,87 @@ const char *plat_console_hide(void) { return NULL; }
 // nanosleep has no absolute form here; the last PLAT_SPIN_NS are spent yielding so the deadline is met closely.
 #define PLAT_SPIN_NS 100000u
 
+// The sleep watch. In launch 145 a pacing wait of a few milliseconds (nvn_api_obj.c nvnWindowAcquireTexture) stayed
+// in nanosleep for 385 s while the other threads' timed waits kept firing, and the game showed no frame the whole
+// time; the thread came back when a debugger attach interrupted the call. The cause was the time left wrapping below
+// zero (see plat_sleep_ns); the watch stays as a guard against any other sleep that does not return. Every sleep
+// here is noted in a table; a thread of its own checks it every 250 ms and interrupts a sleep more than 1 s past its
+// deadline with SIGUSR1 (a handler that does nothing, without SA_RESTART, so nanosleep returns EINTR and the loop sees
+// the deadline passed), with a line on stderr for each. A sleep that came back more than 100 ms late on its own gets
+// a line as well.
+static int sync_wait_ns(volatile uint32_t *w, uint32_t value, uint64_t ns);
+enum { SLEEPERS = 512, SLEEP_LATE_NS = 1000000000u, SLEEP_LOG_NS = 100000000u };
+static struct { pthread_t t; uint64_t end, asked, kicked; } sleepers[SLEEPERS];
+static int sleepers_n;
+static __thread int sleeper_slot = -1;
+static uint32_t sleep_watch_word;
+static uint64_t sleep_late_n;
+
+static void sleep_kick_handler(int sig) { (void)sig; }
+
+static void *sleep_watch_main(void *p) {
+    (void)p;
+    pthread_setname_np("sleep watch");
+    for (;;) {
+        sync_wait_ns(&sleep_watch_word, 0, 250000000u);
+        uint64_t now = plat_now_ns();
+        int n = __atomic_load_n(&sleepers_n, __ATOMIC_ACQUIRE);
+        for (int i = 0; i < n && i < SLEEPERS; i++) {
+            uint64_t end = __atomic_load_n(&sleepers[i].end, __ATOMIC_ACQUIRE);
+            if (!end || now < end + SLEEP_LATE_NS || now < sleepers[i].kicked + SLEEP_LATE_NS) continue;
+            char name[64] = "";
+            pthread_getname_np(sleepers[i].t, name, sizeof name);
+            uint64_t k = __atomic_add_fetch(&sleep_late_n, 1, __ATOMIC_RELAXED);
+            fprintf(stderr, "[host] platform: a host sleep of %.3f ms on thread '%s' is %.1f s past its deadline: "
+                            "interrupted (%llu so far)\n",
+                    __atomic_load_n(&sleepers[i].asked, __ATOMIC_RELAXED) / 1e6, name, (now - end) / 1e9,
+                    (unsigned long long)k);
+            sleepers[i].kicked = now;
+            pthread_kill(sleepers[i].t, SIGUSR1);
+        }
+    }
+    return NULL;
+}
+
+static void sleep_watch_start(void) {
+    struct sigaction sa = {.sa_handler = sleep_kick_handler};   // no SA_RESTART: the sleep returns EINTR
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGUSR1, &sa, NULL);
+    pthread_t t;
+    if (!pthread_create(&t, NULL, sleep_watch_main, NULL)) pthread_detach(t);
+}
+
 void plat_sleep_ns(uint64_t ns) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, sleep_watch_start);
+    if (sleeper_slot < 0) {
+        int i = __atomic_load_n(&sleepers_n, __ATOMIC_RELAXED);
+        while (i < SLEEPERS && !__atomic_compare_exchange_n(&sleepers_n, &i, i + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {}
+        if (i < SLEEPERS) sleepers[i].t = pthread_self(), sleeper_slot = i;
+        else sleeper_slot = SLEEPERS;   // the table is full: this thread's sleeps go unwatched
+    }
     uint64_t end = plat_now_ns() + ns;
-    while (plat_now_ns() + PLAT_SPIN_NS < end) {
-        uint64_t left = end - PLAT_SPIN_NS - plat_now_ns();
+    if (sleeper_slot < SLEEPERS) {
+        __atomic_store_n(&sleepers[sleeper_slot].asked, ns, __ATOMIC_RELAXED);
+        __atomic_store_n(&sleepers[sleeper_slot].end, end, __ATOMIC_RELEASE);
+    }
+    // One clock reading per pass, used both to test and to compute the time left: with a second reading, a thread
+    // preempted between the two past end - PLAT_SPIN_NS got an unsigned difference wrapped to about 2^64 ns and slept
+    // until a signal came. That is the 385 s freeze of launch 145, which a debugger attach ended (tests/plat_sleep.c).
+    for (uint64_t now; (now = plat_now_ns()) + PLAT_SPIN_NS < end;) {
+        uint64_t left = end - PLAT_SPIN_NS - now;
         struct timespec ts = {(time_t)(left / 1000000000u), (long)(left % 1000000000u)};
         nanosleep(&ts, NULL);
     }
     while (plat_now_ns() < end) sched_yield();
+    if (sleeper_slot < SLEEPERS) __atomic_store_n(&sleepers[sleeper_slot].end, 0, __ATOMIC_RELEASE);
+    uint64_t late = plat_now_ns() - end;
+    if (late > SLEEP_LOG_NS) {
+        char name[64] = "";
+        pthread_getname_np(pthread_self(), name, sizeof name);
+        fprintf(stderr, "[host] platform: a host sleep of %.3f ms on thread '%s' came back %.1f ms late\n", ns / 1e6,
+                name, late / 1e6);
+    }
 }
 
 void plat_wait_ns(uint64_t ns) {
@@ -826,8 +904,8 @@ int plat_mem_reserve(uint64_t addr, uint64_t n, int watch) {
     if (vm_init() && addr + n <= PS_LIMIT) {
         if (watch && !ww_warned) {
             ww_warned = 1;
-            fprintf(stderr, "platform: macOS has no write watch (no userfaultfd): written memory is not tracked, "
-                            "texture uploads run in full\n");
+            fprintf(stderr, "platform: macOS has no write watch (no userfaultfd): written memory is not tracked, so "
+                            "textures are checked by a content hash (vk_texture.c, DKB_TEX_HASH)\n");
         }
         mach_vm_address_t a = addr;
         kern_return_t kr = mach_vm_allocate(mach_task_self(), &a, n, VM_FLAGS_FIXED);

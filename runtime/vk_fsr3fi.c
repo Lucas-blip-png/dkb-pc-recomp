@@ -46,6 +46,7 @@
 #include "fsr3_fi_reconstruct_and_dilate_spv.h"
 #include "fsr3_fi_reconstruct_previous_depth_spv.h"
 #include "fsr3_fi_setup_spv.h"
+#include "fsr3_fi_optical_flow_vector_field_spv.h"
 #include "fsr3_of_compute_optical_flow_v5_spv.h"
 #include "fsr3_of_compute_scd_divergence_spv.h"
 #include "fsr3_of_filter_optical_flow_v5_spv.h"

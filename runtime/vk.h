@@ -103,6 +103,50 @@ void vk_crumbs_release(void);
 // Records crumb kind with number n (a timeline value, a batch number; the low 28 bits are kept) into cb. Only the
 // thread that records cb may call it: never into a replay part while the recorder thread owns it (vk_rec.h).
 void vk_crumb(VkCommandBuffer cb, int kind, uint64_t n);
+// DKB_CRUMB_FILL=1 (vk_crumbs.c): 1 and the buffer and code to fill at offset 0 before a dispatch of compute stage cs.
+int vk_crumb_fill(uint64_t cs, uint64_t frame, VkBuffer *buf, uint32_t *code);
+// The same before a render pass begins, for DKB_CRUMB_FILL=1 alone; the caller puts a full barrier before the fill.
+int vk_crumb_fill_pass(uint32_t w, uint32_t h, uint32_t ncolor, uint32_t format, uint64_t frame, VkBuffer *buf, uint32_t *code);
+void vk_crumb_note_draw(uint64_t vs, uint64_t fs);   // the stages of the newest pass's draw (DKB_CRUMB_SPLIT)
+void vk_crumb_note_ind(uint64_t addr, uint64_t vs, uint64_t fs);   // an indirect draw's host-addressable arguments
+int vk_crumb_label_on(void);   // DKB_VK_LABELS=1: vk_crumb_label is in use
+// A debug label naming the stages just used and its work (kind and work as vk_sync_note). Same thread rule as vk_crumb: replay parts go
+// through rec_label (vk_rec.h).
+void vk_crumb_label(VkCommandBuffer cb, int kind, uint64_t a, uint64_t b, uint64_t work, uint32_t id);   // id: "#id" (0: none)
+// DKB_TEX_DUMP (vk_exec_draw.c tex_dump): keeps a listed draw's line in the ring and returns its serial, for its label.
+uint32_t vk_tex_dump_put(uint64_t fs, uint32_t pass, uint32_t frame, const char *line);
+void vk_tex_dump_report(void);   // the ring's newest lines, after a loss (vk_crumbs_report)
+// DKB_DRAW_CRUMBS=1 (diagnostic, spirv_draw_crumb.c): the vertex and fragment stages of every graphics pipeline raise
+// words of a host-coherent buffer to the draw number each draw pushes, at the start and at the end of their work.
+// DKB_DRAW_CRUMBS=vs: the vertex stages alone. vk_draw_crumbs_on: 0 off, 1 both stages, 2 vertex alone; decided once,
+// before the first pipeline. vk_draw_crumb_info: the buffer's descriptor.
+// vk_draw_crumb_note: the next draw number, with the draw's stages and work remembered for the report.
+int vk_draw_crumbs_on(void);
+// DKB_CRUMB_DORMANT=1 (diagnostic, with DKB_DRAW_CRUMBS): the stages keep the breadcrumb writes, but every draw pushes 0,
+// so the guarded writes never run and the invocation counts are left out. A stage that may write memory runs outside
+// the GPU's hidden surface removal on Apple GPUs: this tells that property apart from the writes themselves.
+int vk_draw_crumb_dormant(void);
+// Whether the draws' texture census runs (vk_exec_draw.c crumb_scan, for the breadcrumb report's "samples its pass's
+// attachment" lines): with DKB_DRAW_CRUMBS asked for, not when the breadcrumbs are only the hidden surface removal
+// workaround (DKB_MVK_HSR_FS), whose writes never run and whose report has nothing to place the census on.
+int vk_draw_crumb_census(void);
+// Whether the fragment stage of NVN 2 origin origin gets breadcrumbs: every one with DKB_DRAW_CRUMBS=1, the listed ones
+// with vs,fs=<origin>[,<origin>].
+int vk_draw_crumb_fs(uint64_t origin);
+VkDescriptorBufferInfo vk_draw_crumb_info(void);
+// same: the attachment slots the draw samples (bit 8 depth); dirty: those written earlier in the pass; alias: the slots
+// whose storage it samples through another image; write: the slots the draw itself writes.
+uint32_t vk_draw_crumb_note(uint64_t vs, uint64_t fs, uint64_t work, uint64_t frame, uint32_t pass, uint32_t same,
+                            uint32_t dirty, uint32_t alias, uint32_t write);
+// With the draw breadcrumbs, every render pass is entered in a ring at its begin: its present, size and attachments
+// (slot 8 is depth; image handle, storage address, format), and the number it returns goes with each of its draws.
+// same: the pass's attachment slots the draw's fragment stage samples through the same VkImage; dirty: the slots a
+// draw or clear of the pass wrote before it; alias: slots it samples through another VkImage on the same storage
+// address. The report lists the passes of the newest two presents with those counts.
+uint32_t vk_draw_crumb_pass(uint64_t frame, uint32_t w, uint32_t h, uint32_t ncolor, const uint64_t img[9],
+                            const uint64_t addr[9], const uint32_t fmt[9]);
+// The call site that ended breadcrumb pass id (vk_exec.h vk_exec_pass_end), listed with the pass in the report.
+void vk_draw_crumb_pass_end(uint32_t id, const char *at, const char *fn);
 void vk_crumbs_report(void);         // logs the two codes and what they name, and the NVIDIA checkpoints
 // NVIDIA: with DKB_GPU_CHECKPOINTS=1 and VK_NV_device_diagnostic_checkpoints, vk_checkpoint puts marker into cb (same
 // thread rule as vk_crumb; rec_checkpoint in vk_rec.h for replay parts) and vk_checkpoint_note tells the report which
@@ -474,6 +518,9 @@ int vk_mem_changed(uint64_t addr, uint64_t size, uint32_t since, uint32_t *now);
 // this epoch (a guest submission). For checks that may see writes made during the epoch one epoch late.
 int vk_mem_changed_snap(uint64_t addr, uint64_t size, uint32_t since, uint32_t epoch, uint32_t *now);
 void vk_mem_snap_stats(uint64_t *checks, uint64_t *calls, uint64_t *untracked);   // since the last call
+// Without a write watch (macOS): the regions over [addr, addr+size) are candidates for the next freeze pass, because
+// a texture there kept the bytes of its last upload (vk_memory.c WW_NONE). Elsewhere it does nothing.
+void vk_mem_freeze_hint(uint64_t addr, uint64_t size);
 
 // Upload batch: one command buffer on gfx_queue that texture uploads and texel copies record into. begin/end bracket
 // the recording (recursive lock); vk_staging (between them) returns a mapped host buffer that lives until the batch
@@ -499,6 +546,8 @@ void vk_upload_perf(uint64_t *gpu_ns, uint64_t *timed, uint64_t *batches, uint64
 VkQueryPool vk_ts_pool(uint32_t pairs, float *period);
 // Deferred destruction: freed once the upload batches recorded so far and the timeline value last noted have completed.
 void vk_defer_image(VkImage img, VmaAllocation alloc);   // alloc NULL: vkDestroyImage only
+void vk_defer_image_bound(VkImage img, VmaAllocation bound);   // an image aliased into pool memory `bound` (DKB_UAF_CHECK)
+void vk_uaf_note(uint64_t handle);   // DKB_UAF_CHECK: an image or view the submission being recorded binds
 void vk_defer_view(VkImageView view);
 void vk_exec_image_gone(VkImage image);   // destroy_tex, texture lock held: the replay's views of image go with it
 void vk_defer_buffer(VkBuffer buf, VmaAllocation alloc);
@@ -842,6 +891,8 @@ void vk_sync_split_finish(void (*tail)(VkCommandBuffer cb, void *arg), void *arg
 // wrote its largest indirect draw's arguments.
 int vk_sync_noting(void);
 void vk_sync_mark(VkCommandBuffer cb, uint64_t key);   // DKB_PASS_GPU: a timestamp at a pass edge (vk_sync.c)
+void vk_sync_mark_pass(VkCommandBuffer cb, uint64_t key, uint32_t id);   // the same, naming breadcrumb pass id
+void vk_sync_pass_report(void);   // DKB_PASS_GPU: the newest passes' GPU times, after a device loss
 void vk_sync_note(int kind, uint64_t a, uint64_t b, uint64_t work);
 void vk_sync_note_args(uint64_t addr);
 void vk_sync_note_write(uint64_t addr, uint64_t size, uint64_t stage);
@@ -902,7 +953,10 @@ typedef struct VkPipeState {
                                            // goes unused, and the draw builds its own
 } VkPipeState;
 void vk_pipe_state_defaults(VkPipeState *s);   // NVN defaults of every state object (shaders and formats left 0)
-enum { VK_PIPE_SUPPORT = GFX_RES_KINDS };      // VkPipeBinding.kind of the support buffer
+enum { VK_PIPE_SUPPORT = GFX_RES_KINDS,        // VkPipeBinding.kind of the support buffer
+       VK_PIPE_CRUMB };                         // of the draw breadcrumb buffer (DKB_DRAW_CRUMBS, vk_crumbs.c)
+// The binding of the draw breadcrumb buffer in set 0, above any binding a pipeline's stages use.
+#define VK_DRAW_CRUMB_BINDING 1000
 #define VK_PIPE_ZERO_BINDING 16                // vertex binding of shader inputs without an attribute: bind a zeroed
                                                // buffer of at least 16 bytes there (stride 0)
 typedef struct {
@@ -932,6 +986,9 @@ typedef struct {
     // Descriptor update template per set (vk_pipeline.c make_tpl): reads one VkDescSlot per descriptor, in binding order,
     // from the start of the set's descriptors. VK_NULL_HANDLE: the set is written with VkWriteDescriptorSet structs.
     VkDescriptorUpdateTemplate tpl[2];
+    int crumb;                             // DKB_DRAW_CRUMBS: the layout has the breadcrumb binding and push constant
+    int ssbo_len;                          // compute push set: push each storage buffer's bound range as a push constant
+                                           // at its binding (spirv_ssbo_len.h), where the stage reads its lengths
 } VkPipeInfo;
 // One descriptor of the packed array a descriptor update template reads (VkPipeInfo.tpl), 24 bytes for every type; the
 // bytes a type leaves unused are zero, so equal descriptors compare equal byte for byte.
@@ -1003,5 +1060,37 @@ void vk_clear_stencil_masked(VkCommandBuffer cb, VkFormat format, uint32_t sampl
                              VkImageView view, uint32_t width, uint32_t height, VkRect2D scissor,
                              uint32_t mask, uint32_t value);
 void vk_clear_shutdown(VkDevice device);   // after device idle, before destroying the device
+
+// The queue calls of every file that includes vk.h go to the driver's own entry points (vkGetDeviceProcAddr, set
+// right after the device is made; the loader's exported functions until then), not through the loader's
+// trampolines, which find the driver's function through the dispatch pointer the loader keeps in the first word of
+// the handle. MoltenVK writes its own marker back into that word whenever it names the object in a report to a
+// messenger (MVKVulkanAPIObject getVkHandle), and it reports a failed command buffer on the queue from its completion
+// thread: the next vkQueueSubmit through the loader then read the marker as a pointer and crashed (launch 176, at
+// libvulkan vkQueueSubmit+12, reading 0x1cdc0de). vk_device.c mvk_report_cb puts the word back for the device's
+// handles it is told about; the queue, which the submitting threads use while MoltenVK reports, needs no word.
+typedef struct {
+    PFN_vkQueueSubmit submit;
+    PFN_vkQueueSubmit2 submit2;
+    PFN_vkQueueWaitIdle wait_idle;
+    PFN_vkQueuePresentKHR present;
+} VkQueueFns;
+extern VkQueueFns vk_queue_fns;
+static inline VkResult vk_queue_submit(VkQueue q, uint32_t n, const VkSubmitInfo *s, VkFence f) {
+    return vk_queue_fns.submit ? vk_queue_fns.submit(q, n, s, f) : (vkQueueSubmit)(q, n, s, f);
+}
+static inline VkResult vk_queue_submit2(VkQueue q, uint32_t n, const VkSubmitInfo2 *s, VkFence f) {
+    return vk_queue_fns.submit2 ? vk_queue_fns.submit2(q, n, s, f) : (vkQueueSubmit2)(q, n, s, f);
+}
+static inline VkResult vk_queue_wait_idle(VkQueue q) {
+    return vk_queue_fns.wait_idle ? vk_queue_fns.wait_idle(q) : (vkQueueWaitIdle)(q);
+}
+static inline VkResult vk_queue_present(VkQueue q, const VkPresentInfoKHR *p) {
+    return vk_queue_fns.present ? vk_queue_fns.present(q, p) : (vkQueuePresentKHR)(q, p);
+}
+#define vkQueueSubmit(q, n, s, f) vk_queue_submit(q, n, s, f)
+#define vkQueueSubmit2(q, n, s, f) vk_queue_submit2(q, n, s, f)
+#define vkQueueWaitIdle(q) vk_queue_wait_idle(q)
+#define vkQueuePresentKHR(q, p) vk_queue_present(q, p)
 
 #include "vk_rec.h"   // last: its macros route the vkCmd* calls of every file that includes vk.h

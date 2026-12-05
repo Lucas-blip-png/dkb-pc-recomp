@@ -84,7 +84,7 @@ void vk_usnap_begin(const uint64_t *handles, int n, uint64_t f) {
 void vk_usnap_end(uint64_t f) { NEED(!x_here && f == X.fence); snapshot_end++; }
 void vk_usnap_cpu_reads(int on) { (void)on; }
 int vk_exec_draw_merge_on(void) { return 0; }
-void vk_exec_pass_end(VkExec *ex) { NEED(ex == &X); ex->in_pass = 0; }
+void vk_exec_pass_end_at(VkExec *ex, const char *at, const char *fn) { (void)at, (void)fn; NEED(ex == &X); ex->in_pass = 0; }
 static void par_flush(VkExec *ex) { (void)ex; }
 // No pass end is held back (DKB_PAR_DEFER off): nothing to settle, and no slice contexts wait for their merge.
 static void par_settle_all(VkExec *ex) { (void)ex; }
@@ -148,7 +148,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateFence(VkDevice d, const VkFenceCreateInfo
     (void)d; NEED(i->sType == VK_STRUCTURE_TYPE_FENCE_CREATE_INFO && !i->flags && !a); *f = H(VkFence, 7); return VK_SUCCESS;
 }
 VKAPI_ATTR VkResult VKAPI_CALL vkEndCommandBuffer(VkCommandBuffer cb) { NEED(cb == slots[cur_slot].cb && end_step); return VK_SUCCESS; }
-VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(VkQueue q, uint32_t n, const VkSubmitInfo2 *s, VkFence f) {
+VkQueueFns vk_queue_fns;   // vk.h routes queue calls through it; zero means the loader entry points
+VKAPI_ATTR VkResult VKAPI_CALL (vkQueueSubmit2)(VkQueue q, uint32_t n, const VkSubmitInfo2 *s, VkFence f) {
     (void)q; NEED(queue_held && n == 1 && pro_step > upload_step);
     NEED(!s->waitSemaphoreInfoCount);
     if (s->signalSemaphoreInfoCount) {
@@ -193,7 +194,7 @@ int vk_mem_resolve(uint64_t addr, uint64_t size, VkMemSpan *s) {
 void vk_mem_pick(VkMemSpan *s) { NEED(s->buffer == H(VkBuffer, 20)); s->buffer = H(VkBuffer, 20 + selected); }
 void vk_mem_count(int cls, int use, uint64_t n) { NEED(cls == VK_MCLS_HOST_CACHED && use == VK_MUSE_COPY_SRC && n); }
 void vk_mem_bound_note(void *p) { NEED(p == (void *)1); }
-void vk_exec_barrier(VkExec *ex) { NEED(ex == &X); ex->in_pass = 0; ex->recorded++; barriers++; }
+void vk_exec_barrier_at(VkExec *ex, const char *at, const char *fn) { (void)at, (void)fn; NEED(ex == &X); ex->in_pass = 0; ex->recorded++; barriers++; }
 void vk_exec_draw_new_cb(VkExec *ex) { NEED(ex == &X && X.cb == slots[cur_slot].cb && !X.in_pass); binds++; }
 VkResult vmaCreateBuffer(VmaAllocator a, const VkBufferCreateInfo *b, const VmaAllocationCreateInfo *i,
                          VkBuffer *out, VmaAllocation *allocation, VmaAllocationInfo *mapped) {

@@ -224,6 +224,128 @@ Grep-level look on 2026-10-22, statuses updated 2026-10-26; "saw" is what the gr
     `vkCmdWriteTimestamp2` with `TOP_OF_PIPE` for TIMESTAMP_TOP and `BOTTOM_OF_PIPE` for TIMESTAMP, per submission
     segment, converted to whichever unit (a) shows. **Mismatch (instant); unit unverified.**
 
+## No geometry stage
+
+MoltenVK (Metal) has no geometry stage. The game's geometry stages on the destructible terrain take triangles and
+write storage, so a draw that needs one runs as: (1) the vertex stage with stores added before each return
+(`spirv_gs_capture_vs`), drawn as points over the index range with rasterization discarded, writing gl_Position and
+the vec4 outputs the geometry stage reads to a host buffer; (2) a barrier; (3) the geometry stage as a compute stage
+(`spirv_gs_compute`), one invocation per triangle, its inputs filled from that buffer, its outputs private,
+EndPrimitive removed, each EmitVertex storing gl_Position to the triangle's slots of the buffer, its resources bound
+as the geometry stage's; (4) a triangle list of those positions (`spirv_gs_depth_vs`) with the draw's own depth,
+stencil and cull state and no fragment stage. Limits: triangle lists only, indices read on the CPU (host-visible index
+buffers), inputs other than gl_Position and vec4 Locations make the draw skip as before. Off with `DKB_GS_FALLBACK=0`;
+devices with the stage never take this path. **Handled on macOS.**
+
+Step (4) matters because the terrain's geometry draw is also a depth prepass. Its colour writes are off, depth test and
+write on (LESS), and its geometry stage emits each surviving triangle at its own position and each culled one at
+(2, 2, 2, 1), off screen. The indirect draws that colour the surviving triangles test depth EQUAL against that depth.
+Before step (4) the emits were dropped, nothing wrote the prepass, and the terrain drew nothing: in a `DKB_DRAW_OCC`
+census, 53 of the 57 terrain colour draws passed 0 samples with depth on, while the same draws with depth and stencil
+off (`DKB_DRAW_OCC_RAW=depth`) passed 4.0 million. `DKB_GS_DEPTH=0` drops the emits as before. Only a triangle strip
+of at most three vertices is captured; another output shape keeps the old behaviour.
+
+Steps (1) and (4) are draws inside the game's render pass, and steps (2) and (3) need it ended. Ending and beginning it
+again for every geometry draw cost about half the frame: 28 fps with 22-29 ms of GPU a frame (launch 143). A run of
+consecutive geometry draws with the same viewport, scissor, depth bias, blend constants and stencil values is held
+instead: each draw's step (1) is recorded at once, its dispatch is kept with the descriptors it binds, and at the run's
+end the pass ends once, all the dispatches run, the pass begins again and every step (4) is drawn (`vk_exec_draw.c`
+gs_flush). Any other op of the walk and any end of the pass end the run first. 58.2 fps with 8.0 ms of GPU a frame
+(launch 144). `DKB_GS_BATCH=0` ends the pass for every draw.
+
+A vertex stage can feed geometry stages that read different Locations: the terrain's vertex stage 2d42aa31aab90a76
+feeds fe20eddf's culling stage and a second one that reads Locations 0 and 19 (`00080001`). The capture copy's record
+layout follows the Locations, so each set gets a copy of its own (`gfx_shader.c` gfx_shader_gs_fallback). With one copy
+a stage, the second stage's draws were skipped as "a stage the rewrite does not know": 100 000 in launch 143 and 10 000
+in 50 frames in launch 144, against none in launch 145.
+
+## Hidden surface removal hang (Apple GPUs)
+
+Not Maxwell behaviour: an Apple GPU fault the game's shaders trigger. Fragment stages 2eaba66b60637835 and
+df63aaf56e53812a (an alpha-tested shader with an ordered-dither discard, in two variants) hung the GPU in 9 of 9 long
+runs on an M-series Mac within 15 minutes of play, and macOS named one of them in each "Caused GPU Hang Error" report.
+The runtime gives both a storage write that never runs (every draw pushes 0 to its condition), so the GPU no longer
+schedules them after its hidden surface removal pass (`vk_crumbs.c` hsr_fs). After that, 4 runs of 19 minutes on the
+diagnostic settings and 17 minutes of play in launch 145 on the default settings had no hang. `DKB_MVK_HSR_FS=0` turns it off, and a comma
+list of hex origins names other stages. **Worked around on macOS; the cause inside the GPU is not known.**
+
+A device loss is the game's only when macOS names dkb. The system log gives each failed command buffer's process and
+error, `log show --predicate 'eventMessage CONTAINS "Execution of the command buffer"'`: the process whose work hung
+or faulted gets "Caused GPU Hang Error" or "Caused GPU Address Fault Error", and every other process with work on the
+GPU then gets "Discarded (victim of GPU error/recovery)" and, in dkb, `vk: device lost`. Launches 151-153 ended that
+way with WindowServer named (two hangs, two address faults) and dkb the victim, as launch 134 did with iTerm2. The
+same build then ran 19 minutes three times, warm and cold, with no GPU recovery (the `recoveryCount` in
+`ioreg -c AGXAccelerator`'s PerformanceStatistics stayed the same). The system log from 2026-12-02 to 12-04 has WindowServer or iTerm2
+named with dkb the victim in 28 separate minutes, and a WindowServer address fault at 2026-12-03 17:25 with no dkb
+running (launch 134 had ended at 17:14), so WindowServer faults on this machine without the game. All three
+launches that lost the device this way ran a cold Metal cache with `compwatch.sh` (a `ps` of the compiler services
+and of dkb's threads every 5 s); launch 172 repeated that on the current build for 19 minutes with no GPU error of
+any process in the system log, and launches 154-173 had no device loss.
+
+## Storage buffer lengths in push sets (MoltenVK)
+
+Maxwell global memory has no bounds, so the Ampere lowering guards every storage buffer access with the buffer's
+`length()` (OpArrayLength) against the range the descriptor binds. MSL reads that length from the stage's buffer size
+table (`spvBufferSizeConstants`, buffer index 29 here). MoltenVK fills the table from the bound descriptor sets in
+`bindDescriptorSets` (`MVKCommandEncoderState.mm`); `pushDescriptorSet` writes only the push set's CPU copy, so a
+pipeline whose storage buffers are in a push set binds an empty table. Metal validation reports "missing buffer
+binding at index 29 for spvBufferSizeConstants[0]" (106 490 times in a 14-minute run), and `length()` reads 0, which
+drops every guarded read and write, or the sizes an earlier ordinary set left on the encoder, which can be larger than
+the bound range. Same code in 1.4.2 and upstream head. `tests/vk_push_sizes_test.py` shows 0 against 64 and 16 for
+a push set and the right values for an ordinary one. The runtime keeps a set holding a storage buffer out of push
+sets on MoltenVK (`vk_pipeline.c` push_fits; `DKB_PUSH_SSBO=1` restores pushing). **Worked around on macOS.**
+
+That moved the storage buffers of every lowered shader into ordinary sets, which MoltenVK 1.4.2 encodes as Metal
+argument buffers. Five of the 28 recorded compute shaders (cs origin c3479b2b, cceb7bbb, 1cca8f08, d6c1ea1b and one
+more) then never built: Apple's compiler service aborted with "malloc: Failed to allocate segment from range group -
+out of space" after 40-300 s, Metal started a new one and retried, and after up to 20 minutes MoltenVK reported
+"Compiler encountered an internal error". The replay waited the whole time on the title screen (1115 s for c3479b2b in
+run 132), and the dispatches of those shaders were skipped after it. A one-pipeline harness reproduces it with no game
+running: c3479b2b in an ordinary set fails after 129 s with the same abort, and builds in 50 s in a push set (each with
+a changed workgroup size, so no Metal cache answers). `MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0` is no way out: it
+makes every set discrete, and the G-buffer fragment shaders with more than 16 samplers then fail ("'sampler' attribute
+parameter is out of bounds"). A compute stage has few samplers, so its set is pushed again, and the stage reads its
+storage buffer lengths from a push constant block the runtime fills with the bound ranges at each dispatch
+(`spirv_ssbo_len.c`, `vk_pipeline.c` push_fits, `vk_exec_draw.c` bind_resources; `DKB_CS_SSBO_LEN=0` keeps the
+ordinary sets). `tests/vk_push_sizes_test.py` checks the lengths it reads: 64 and 16, where a plain push set reads 0.
+
+## Compute shader build time (MoltenVK)
+
+A boot with a cold Metal shader cache (a first install, a driver or OS update, or Metal evicting entries) builds the
+game's 31 recorded compute pipelines and up to about 1800 graphics pipelines. The replay waits whenever a draw or
+dispatch needs one that is not ready yet, and before the fixes below a cold boot froze for minutes: 508-1299 s with no
+frame at frame 888 in launches 105-134, and 346 s in launch 149. Four causes, measured one at a time:
+
+- **The precise helpers.** The translator marks every float multiply and add NoContraction. Metal fuses `x * y + z` in
+  every math mode, so SPIRV-Cross keeps the separate rounding with `[[clang::optnone]]` helpers (`spvFMul` =
+  `fma(l, r, 0)`, `spvFAdd` = `fma(1, l, r)`), and Apple's compiler handles those calls slowly. Compute stage
+  97b80484e9527d5e (316 `spvFMul`, 114 `spvFAdd`) built in 44.5 s with them and in 16.3 s with the same `fma` calls
+  inline. On MoltenVK `gfx_spirv_final` writes the operations as GLSL.std.450 `Fma(a, b, -0.0)` and `Fma(1.0, a, b)`
+  (`spirv_precise_fma.c`; `DKB_PRECISE_FMA=0` keeps the helpers). Both forms are exact, and a test kernel kept the
+  separate rounding for 65 536 inputs where the fused result differs. Launch 149, with the rewrite, ran 19 minutes at
+  58.1 fps mean with no lost frames and no visible change. Stages with few multiplies, such as 71aa, are not helped.
+- **Two compile tasks per process.** By default a Metal device builds at most two shaders at a time
+  (`maximumConcurrentCompilationTaskCount` 2). Requests are handed out to the two tasks in turn, so a small shader
+  waits behind a large one: in launch 149 the replay waited 346 s at frame 888 for c3479b2b, which builds in 48 s
+  alone, and 313 s for one that builds in 0.35 s. `vk_device.c` create_instance sets
+  `MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION=1` unless the environment sets it, which gives 12 tasks on an M4
+  Max. In launch 150 the frame-888 wait fell to 43.6 s.
+- **Background QoS.** The compiler service runs at the QoS of the thread that asked. The boot prebuild threads ran at
+  `PLAT_PRIO_IDLE`, which is background QoS on macOS, so the compiler processes were throttled at priority 4: 333 of
+  the 378 samples that found a compiler running in launch 151. Launch 151, cold, waited 41.5 s at frame 887 and 16.4 s,
+  252 s and 76.6 s at frames 1594-1625, with the prebuild still at 21 of 31 entries. On macOS the prebuild now runs at
+  utility QoS (`vk_pipeline.c` `LB_PRIO`, `PLAT_PRIO_BELOW_NORMAL`). Launch 152 compiled the same shaders, cold
+  (`DKB_SPV_COLD`): every sample of a running compiler showed priority 31, the 31 compute pipelines were built 75 s
+  after the device was ready (62 s for the slowest), and no frame waited more than 27 ms for a pipeline.
+- **Bounds-check branches.** The guards that the Ampere lowering puts around storage buffer accesses (Ryujinx patch
+  0015, guarded runtime storage candidates) are about two thirds of the build time of the largest stages (71aa 46 s,
+  e38e 24 s, f933 32 s). A branchless form built faster, but it would let an out-of-range index reach Metal memory, so
+  it is not used. **Open**; the prebuild hides that cost at boot.
+
+`DKB_SPV_COLD=<tag>` (test only) names a struct in every module, so the MSL changes and Metal's cache misses. A new
+tag gives a cold boot without clearing the cache other programs share. Changing one name in a cached shader turned a
+0.047 s build into 14.0 s.
+
 ## 8. Sources not read yet
 
 - Mesa NVK (`src/nouveau/vulkan`, MIT): how it maps Vulkan provoking vertex, depth clip, restart, feedback loops onto B197.

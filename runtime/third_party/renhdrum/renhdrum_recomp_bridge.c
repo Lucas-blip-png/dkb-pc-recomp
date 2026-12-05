@@ -25,11 +25,60 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include <Windows.h>
+#endif
 
 #define RH_STALE_US 250000LL
 #define RH_RESEND_US 40000LL
+#ifndef _WIN32
+typedef void* HMODULE;
+typedef void* FARPROC;
+typedef unsigned char SRWLOCK;
+#define SRWLOCK_INIT {}
+#define GetProcAddress(a,b) ((FARPROC)0)
+#define GetModuleHandleA(a) ((HMODULE)0)
+typedef void* HANDLE;
+typedef unsigned DWORD;
+typedef long LONG;
+typedef long long LONG64;
+typedef wchar_t WCHAR;
+#define MAX_PATH 260
+#define WINAPI
+#define _WIN32_WINNT 0x0601
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 1
+#define TIMER_ALL_ACCESS 0x1F
+#define INFINITE 0xFFFFFFFF
+typedef struct { long long QuadPart; } LARGE_INTEGER;
+static inline HANDLE CreateWaitableTimerExW(void* a, void* b, unsigned c, unsigned d){(void)a;(void)b;(void)c;(void)d; return (HANDLE)0;}
+static inline int SetWaitableTimerEx(HANDLE h, const LARGE_INTEGER* d, int i, void* f, void* g, void* u, int v){(void)h;(void)d;(void)i;(void)f;(void)g;(void)u;(void)v; return 1;}
+static inline void Sleep(unsigned ms){(void)ms;}
+static inline int SwitchToThread(void){return 1;}
+static inline void AcquireSRWLockShared(SRWLOCK*){}
+static inline void ReleaseSRWLockShared(SRWLOCK*){}
+static inline void AcquireSRWLockExclusive(SRWLOCK*){}
+static inline void ReleaseSRWLockExclusive(SRWLOCK*){}
+static inline FILE* _wfopen(const WCHAR*f, const WCHAR*m){return fopen((const char*)f, (const char*)m);}
+#define wcslen(a) strlen((const char*)(a))
+typedef void* HANDLE;
+typedef unsigned DWORD;
+static inline DWORD InterlockedCompareExchange(volatile LONG* a, LONG b, LONG c){return (DWORD)__atomic_compare_exchange_n(a, &c, b, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED) ? b : c;}
+static inline LONG InterlockedExchange(volatile LONG* a, LONG b){return __atomic_exchange_n(a, b, __ATOMIC_ACQ_REL);}
+static inline int CloseHandle(HANDLE h){(void)h; return 1;}
+#define WAIT_OBJECT_0 0
+static inline unsigned GetModuleFileNameW(HANDLE h, WCHAR* n, unsigned c){(void)h;(void)n;(void)c; return 0;}
+static inline HMODULE LoadLibraryExW(const WCHAR* n, HANDLE s, unsigned t){(void)n;(void)s;(void)t; return (HMODULE)0;}
+static inline int FreeLibrary(HMODULE h){(void)h; return 1;}
+typedef long long LONG64;
+static inline LONG64 InterlockedCompareExchange64(volatile LONG64* a, LONG64 b, LONG64 c){return (LONG64)__atomic_compare_exchange_n(a, &c, b, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED) ? b : c;}
+static inline LONG64 InterlockedExchange64(volatile LONG64* a, LONG64 b){return __atomic_exchange_n(a, b, __ATOMIC_ACQ_REL);}
+static inline LONG InterlockedIncrement(volatile LONG* a){return __atomic_add_fetch(a, 1, __ATOMIC_ACQ_REL);}
+#define INFINITE 0xFFFFFFFF
+static inline unsigned WaitForSingleObject(HANDLE h, unsigned t){(void)h;(void)t; return WAIT_OBJECT_0;}
+static inline HANDLE CreateThread(void* a, void* b, DWORD (*fn)(void*), void* c, unsigned d, void* e){(void)a;(void)b;(void)fn;(void)c;(void)d;(void)e; return (HANDLE)0;}
+#endif
+
 #define RH_MAX_PADS 8
 #define DS_CHUNK_FRAMES 256
 #define RH_DS_AUDIO_MAX_ATTEMPTS 10

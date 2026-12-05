@@ -520,6 +520,7 @@ static void copy_buffer_image(VkExec *ex, const p_copy_b2t *p, int to_image) {
         return;
     } else if (to_image) {
         vkCmdCopyBufferToImage(ex->cb, m.buffer, s.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        vk_draw_occ_event(ex, "buffer_to_image", s.img->image, 0);
         written = 1;
     } else {
         if (s.f.vk != s.f.ideal || s.f.expand_rgb || s.f.astc_bw) {
@@ -612,6 +613,7 @@ static int copy_decoded_astc(VkExec *ex, const p_copy_t2t *p) {
     vk_exec_barrier(ex);
     VkImageCopy cp = {sub_layers(&s), sub_offset(&s), sub_layers(&d), sub_offset(&d), sub_extent(&s)};
     vkCmdCopyImage(ex->cb, si->image, VK_IMAGE_LAYOUT_GENERAL, di->image, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+    vk_draw_occ_event(ex, "copy_image", di->image, 0);
     ex->recorded++;
     vk_texture_gpu_written(p->dst);
     return 1;
@@ -639,9 +641,11 @@ static void copy_t2t(VkExec *ex, const p_copy_t2t *p) {
     if (s.img->samples > 1 && d.img->samples == 1) {
         VkImageResolve rv = {sl, sub_offset(&s), dl, sub_offset(&d), sub_extent(&s)};
         vkCmdResolveImage(ex->cb, s.img->image, VK_IMAGE_LAYOUT_GENERAL, d.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rv);
+        vk_draw_occ_event(ex, "resolve_image", d.img->image, 0);
     } else if (same_size && same_format) {
         VkImageCopy cp = {sl, sub_offset(&s), dl, sub_offset(&d), sub_extent(&s)};
         vkCmdCopyImage(ex->cb, s.img->image, VK_IMAGE_LAYOUT_GENERAL, d.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+        vk_draw_occ_event(ex, "copy_image2", d.img->image, 0);
     } else {   // scaled or converting copy: nearest, or linear when asked for (colour only)
         int is3d = s.img->type == VK_IMAGE_TYPE_3D;
         VkImageBlit bl = {.srcSubresource = sl, .dstSubresource = dl};
@@ -652,6 +656,7 @@ static void copy_t2t(VkExec *ex, const p_copy_t2t *p) {
         int linear = (p->flags & NVN_COPY_FLAGS_LINEAR_FILTER_BIT) && s.aspect == VK_IMAGE_ASPECT_COLOR_BIT;
         vkCmdBlitImage(ex->cb, s.img->image, VK_IMAGE_LAYOUT_GENERAL, d.img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &bl,
                        linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+        vk_draw_occ_event(ex, "blit_image", d.img->image, 0);
     }
     ex->recorded++;
     vk_texture_gpu_written(p->dst);
@@ -784,6 +789,9 @@ static void clear_tex(VkExec *ex, const p_clear_tex *p) {
         vk_exec_pass_end(ex);
         vk_exec_barrier(ex);
         vkCmdClearDepthStencilImage(ex->cb, img->image, VK_IMAGE_LAYOUT_GENERAL, &dv, 1, &rng);
+        uint32_t bits;
+        memcpy(&bits, &dv.depth, 4);
+        vk_draw_occ_event(ex, "clear_ds_xfer", img->image, bits);
     }
     ex->recorded++;
     vk_texture_gpu_written(t);

@@ -704,7 +704,13 @@ void vk_exec_resolve_targets(VkExec *ex) { resolve_rt(ex); }
 
 // The attachment view of a target. A registered texture's view lives as long as its image (vk_exec_target_view); any
 // other image's view is made for this command buffer and freed at its fence.
-static VkImageView view_of(VkExec *ex, const VkExecTarget *t) {
+static VkImageView view_of_(VkExec *ex, const VkExecTarget *t);
+static VkImageView view_of(VkExec *ex, const VkExecTarget *t) {   // DKB_UAF_CHECK notes the attachment and its view
+    VkImageView v = view_of_(ex, t);
+    vk_uaf_note((uint64_t)(uintptr_t)t->image), vk_uaf_note((uint64_t)(uintptr_t)v);
+    return v;
+}
+static VkImageView view_of_(VkExec *ex, const VkExecTarget *t) {
     if (t->img && t->img->image == t->image)
         return vk_exec_target_view(t->img, t->format, t->view_type, t->aspect, t->level, t->base_layer, t->layers, t->blocks);
     ViewEnt *v = ex->views;
@@ -850,8 +856,9 @@ static VkImageMemoryBarrier2 layout_barrier(VkImage img, VkImageAspectFlags aspe
 
 // Full barrier. The images in the feedback layout become want[] (pass begin) or none (every other barrier): the others
 // go back to GENERAL and the new ones leave it, in the same command.
-static void barrier_to(VkExec *ex, const VkImage *want, const VkImageAspectFlags *wasp, int nwant) {
-    vk_exec_pass_end(ex);
+static void barrier_to_at(VkExec *ex, const VkImage *want, const VkImageAspectFlags *wasp, int nwant, const char *at,
+                          const char *fn) {
+    vk_exec_pass_end_at(ex, at, fn);
     VkImageMemoryBarrier2 ib[18];
     uint32_t n = 0;
     for (int i = 0; i < ex->nfbl; i++)
@@ -876,7 +883,9 @@ static void barrier_to(VkExec *ex, const VkImage *want, const VkImageAspectFlags
     ex->barrier_at = ++ex->recorded;
 }
 
-void vk_exec_barrier(VkExec *ex) { barrier_to(ex, NULL, NULL, 0); }
+// barrier_to: a barrier whose pass end is credited to its line here (pass begin, which has no pass open).
+#define barrier_to(ex, want, wasp, nwant) barrier_to_at((ex), (want), (wasp), (nwant), __FILE__ ":" VK_EXEC_STR(__LINE__), __func__)
+void vk_exec_barrier_at(VkExec *ex, const char *at, const char *fn) { barrier_to_at(ex, NULL, NULL, 0, at, fn); }
 
 // Consecutive dispatches (DKB_CS_BARRIER). Every dispatch gets a full barrier before it by default (0), as before.
 // While terrain breaks, the game's compute work is long runs of one-wave dispatches (RGP on an RX 9070 XT: one
@@ -909,7 +918,7 @@ static int cs_barrier_on(void) {
     return cs_mode == 3 ? 1 : RT_KNOB_ON(cs_mode);
 }
 
-int vk_exec_dispatch_barrier(VkExec *ex) {
+int vk_exec_dispatch_barrier_at(VkExec *ex, const char *at, const char *fn) {
     int after_cs = !ex->in_pass && !ex->nfbl && ex->cs_tail == ex->recorded, asked = ex->game_barrier;
     ex->game_barrier = 0;
     if (after_cs) {
@@ -917,13 +926,13 @@ int vk_exec_dispatch_barrier(VkExec *ex) {
         else cs_after_none++;
         if (!asked && cs_barrier_on() && cs_mode == 3) return cs_skipped++, 1;
     }
-    vk_exec_barrier_cs(ex);
+    vk_exec_barrier_cs_at(ex, at, fn);
     return 0;
 }
 
-void vk_exec_barrier_cs(VkExec *ex) {
+void vk_exec_barrier_cs_at(VkExec *ex, const char *at, const char *fn) {
     if (ex->in_pass || ex->nfbl || ex->cs_tail != ex->recorded || !cs_barrier_on()) {
-        barrier_to(ex, NULL, NULL, 0);
+        barrier_to_at(ex, NULL, NULL, 0, at, fn);
         return;
     }
     if (ex->cs_barrier_at == ex->recorded) return;   // one is there already
@@ -958,9 +967,26 @@ void vk_exec_pass_begin(VkExec *ex) {
         want[nwant] = t->image, wasp[nwant++] = i < 8 ? VK_IMAGE_ASPECT_COLOR_BIT : t->img->aspect;
     }
     barrier_to(ex, want, wasp, nwant);   // passes, clears, copies and dispatches see each other's results
+    if (ex == &X) {   // DKB_CRUMB_FILL=1: the pass's number, written once all earlier work has finished
+        VkBuffer cb_buf;
+        uint32_t code;
+        if (vk_crumb_fill_pass(ex->pass_w, ex->pass_h, ex->pass_ncolor, ex->pass_ncolor && ex->color[0].image ? (uint32_t)ex->color[0].format : 0,
+                               mem_probe_frame, &cb_buf, &code))
+            vkCmdFillBuffer(ex->cb, cb_buf, 0, 4, code), ex->recorded++;   // after barrier_to's full barrier
+    }
     ex->fbl_mask = fbl;
     ex->fb_dirty = 0;
     ex->pass_serial++;
+    if (vk_draw_crumbs_on()) {   // the pass and its attachments, for the breadcrumb report
+        uint64_t img[9] = {0}, addr[9] = {0};
+        uint32_t fmt[9] = {0};
+        for (uint32_t i = 0; i < 9; i++) {
+            const VkExecTarget *t = i < 8 ? &ex->color[i] : &ex->depth;
+            if ((i < 8 && i >= ex->pass_ncolor) || !t->image) continue;
+            img[i] = (uint64_t)(uintptr_t)t->image, addr[i] = t->img ? t->img->addr : 0, fmt[i] = (uint32_t)t->format;
+        }
+        ex->crumb_pass = vk_draw_crumb_pass(mem_probe_frame, ex->pass_w, ex->pass_h, ex->pass_ncolor, img, addr, fmt);
+    }
     VkRenderingAttachmentInfo ca[8], da = {0}, sa = {0};
     for (uint32_t i = 0; i < ex->pass_ncolor; i++) {
         const VkExecTarget *t = &ex->color[i];
@@ -991,9 +1017,9 @@ void vk_exec_pass_begin(VkExec *ex) {
         uint64_t df = d->image && (ex->pass_depth || ex->pass_stencil) ? (uint64_t)d->format : 0;
         if (cf > 1000) cf = 1000 + cf % 23;   // extension formats: a small distinct number
         if (df > 1000) df = 1000 + df % 23;
-        vk_sync_mark(ex->cb, 1 | (uint64_t)(ex->pass_w & 0x3fff) << 1 | (uint64_t)(ex->pass_h & 0x3fff) << 15 |
+        vk_sync_mark_pass(ex->cb, 1 | (uint64_t)(ex->pass_w & 0x3fff) << 1 | (uint64_t)(ex->pass_h & 0x3fff) << 15 |
                                  (uint64_t)(ex->pass_ncolor & 15) << 29 | (cf & 0x3ff) << 33 | (df & 0x3ff) << 43 |
-                                 (uint64_t)(ex->pass_samples & 15) << 53);
+                                 (uint64_t)(ex->pass_samples & 15) << 53, ex->crumb_pass);
     }
     vkCmdBeginRendering(ex->cb, &ri);
     // The replay thread's pass bookkeeping (par_start, vk_exec_pass_end): a helper's part opens passes of its own.
@@ -1006,8 +1032,13 @@ void vk_exec_pass_begin(VkExec *ex) {
     ex->in_pass = 1;
 }
 
-void vk_exec_pass_end(VkExec *ex) {
+void vk_exec_pass_end_at(VkExec *ex, const char *at, const char *fn) {
     if (!ex->in_pass) return;
+    if (ex == &X && vk_exec_gs_pending(ex)) {   // a held run of geometry fallback draws ends first, and opens the pass again
+        vk_exec_gs_flush(ex);
+        if (!ex->in_pass) return;
+    }
+    if (ex->crumb_pass) vk_draw_crumb_pass_end(ex->crumb_pass, at, fn);
     if (par_slice) { vk_exec_par_hazard(); return; }   // a slice cannot end the pass (parallel passes)
     // The draws this pass's targets take, for the next time (par_start). A pass with fewer draws lowers the count by an
     // eighth only: a big pass comes in several pieces when a counter op ends a collection, and its targets may also
@@ -1045,6 +1076,7 @@ void vk_exec_pass_end(VkExec *ex) {
         if (x) *x = pass_draws;
     }
     vk_exec_oq_pass_end(ex);
+    vk_draw_occ_pass_end(ex);
     vkCmdEndRendering(ex->cb);
     if (ex == &X) vk_sync_mark(ex->cb, 0);
     ex->recorded++;
@@ -1155,6 +1187,14 @@ static void clear_attachment(VkExec *ex, const VkClearAttachment *a) {
     if (!cr.rect.extent.width || !cr.rect.extent.height) return;
     vkCmdClearAttachments(ex->cb, 1, a, 1, &cr);
     ex->recorded++;
+    {
+        uint32_t ci = a->colorAttachment;
+        const VkExecTarget *t = a->aspectMask & VK_IMAGE_ASPECT_COLOR_BIT ? &ex->color[ci < 8 ? ci : 0] : &ex->depth;
+        uint32_t bits;
+        memcpy(&bits, &a->clearValue.depthStencil.depth, 4);
+        vk_draw_occ_event(ex, a->aspectMask & VK_IMAGE_ASPECT_COLOR_BIT ? "clear_color_in_pass" : "clear_depth_in_pass", t->image,
+                          a->aspectMask & VK_IMAGE_ASPECT_COLOR_BIT ? 0 : bits);
+    }
     ex->fb_dirty |= a->aspectMask & VK_IMAGE_ASPECT_COLOR_BIT ? 1u << a->colorAttachment : 0x100u;
 }
 
@@ -1239,6 +1279,11 @@ static void clear_ds(VkExec *ex, const p_clear_ds *c) {
         VkImageSubresourceRange r = {asp, t->level, 1, t->base_layer, t->layers};
         vkCmdClearDepthStencilImage(ex->cb, t->image, VK_IMAGE_LAYOUT_GENERAL, &v, 1, &r);
         ex->recorded++;
+        {
+            uint32_t bits;
+            memcpy(&bits, &d, 4);
+            vk_draw_occ_event(ex, "clear_depth_image", t->image, bits);
+        }
         target_written(t, 0);
         return;
     }
@@ -3230,6 +3275,46 @@ void vk_exec_lookahead(VkExec *ex) {
     }
 }
 
+// Runs of geometry fallback draws (vk_exec_draw.c gs_fallback; DKB_TRACE=perf). Each such draw ends the render pass
+// for its compute half, so a frame of them is a pass per draw. Whether they can share one depends on what lies
+// between them: the walk notes every op that does work (draws, dispatches, copies, clears, barriers, target changes,
+// uniform updates, the end of a submission), and when the op after a run's last fallback draw is not one, the run
+// ends and that op is counted as its end. Logged every 2048 runs: the runs, their mean length, and the ending ops.
+static struct { uint64_t runs, draws, end[OP_COUNT_ + 1]; } gsfb_runs;
+static void gsfb_run_note(VkExec *ex, uint32_t op) {
+    switch (op) {
+    case OP_DRAW: case OP_DRAW_IDX: case OP_DRAW_IDX_IND: case OP_DISPATCH: case OP_DISPATCH_IND: case OP_SET_RT:
+    case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_BARRIER: case OP_COPY_B2B: case OP_COPY_B2T: case OP_COPY_T2B:
+    case OP_COPY_T2T: case OP_COPY_STRIDE: case OP_CLEAR_TEX: case OP_CLEAR_BUF: case OP_RESET_COUNTER: case OP_UPDATE_UB:
+    case OP_SIGNAL_EVENT: case OP_REPORT_COUNTER: case OP_END: break;
+    default: return;
+    }
+    // A held run ends before any op that does work, a fallback draw excepted: an indexed draw that is not one ends
+    // it in prepare_draw, before it records anything (vk_exec_draw.c gs_flush).
+    if (ex == &X && op != OP_DRAW_IDX && vk_exec_gs_pending(ex)) vk_exec_gs_flush(ex);   // helpers never hold one
+    if (ex->gsfb_hit) ex->gsfb_run++;
+    else if (ex->gsfb_run && (rt_trace & RT_TRACE_PERF)) {
+        static PlatMutex lock = PLAT_MUTEX_INIT;
+        plat_mutex_lock(&lock);
+        gsfb_runs.runs++, gsfb_runs.draws += (uint64_t)ex->gsfb_run;
+        gsfb_runs.end[ex->gsfb_last_op < OP_COUNT_ ? ex->gsfb_last_op : OP_COUNT_]++;
+        if (gsfb_runs.runs % 2048 == 0) {
+            char line[1024];
+            size_t o = 0;
+            for (uint32_t i = 0; i <= OP_COUNT_ && o < sizeof line; i++)
+                if (gsfb_runs.end[i])
+                    o += (size_t)snprintf(line + o, sizeof line - o, " %s %llu", i < OP_COUNT_ ? nvn_op_name(i) : "?",
+                                          (unsigned long long)gsfb_runs.end[i]);
+            rt_log("perf: geometry fallback: %llu runs of %.2f draws on average; ended by:%s",
+                   (unsigned long long)gsfb_runs.runs, (double)gsfb_runs.draws / (double)gsfb_runs.runs, line);
+            memset(&gsfb_runs, 0, sizeof gsfb_runs);
+        }
+        plat_mutex_unlock(&lock);
+    }
+    if (!ex->gsfb_hit) ex->gsfb_run = 0;
+    ex->gsfb_hit = 0, ex->gsfb_last_op = op;
+}
+
 static void walk(VkExec *ex, const op_hdr *h, int depth);
 static _Thread_local int par_skip_start;   // stop op after a mid-OP_CALL flush in par_collect_walk: replay it unsliced, as walk() does
 
@@ -3614,6 +3699,7 @@ static void walk(VkExec *ex, const op_hdr *h, int depth) {
                 }
             }
         }
+        gsfb_run_note(ex, h->op);
         if (ex == &X && !ex->in_pass)   // DKB_PASS_GPU: the GPU work of ops outside passes, by op
             switch (h->op) {
             case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_DISPATCH: case OP_DISPATCH_IND: case OP_COPY_B2B: case OP_COPY_B2T:

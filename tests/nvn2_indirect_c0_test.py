@@ -70,8 +70,13 @@ static const GfxShader *shader_for(VkExec *ex, int stage, int *present, int *pen
 static VkPipeline vk_pipeline_compute(const GfxShader *shader, const VkPipeInfo **info) {
     (void)shader; static VkPipeInfo pi; *info = &pi; return 1;
 }
-static void vk_exec_barrier(VkExec *ex) { (void)ex; barriers++; }
-static void vk_exec_barrier_cs(VkExec *ex) { vk_exec_barrier(ex); }   // the compute barrier counts as one
+#define vk_exec_barrier(ex) vk_exec_barrier_at((ex), "", "")
+#define vk_exec_barrier_cs(ex) vk_exec_barrier_cs_at((ex), "", "")
+#define vk_exec_dispatch_barrier(ex) vk_exec_dispatch_barrier_at((ex), "", "")
+#define vk_exec_pass_end(ex) vk_exec_pass_end_at((ex), "", "")
+static void crumb_fill(VkExec *ex) { (void)ex; }   // vk_exec_draw.c: DKB_DRAW_CRUMBS breadcrumbs, off here
+static void vk_exec_barrier_at(VkExec *ex, const char *at, const char *fn) { (void)at, (void)fn; (void)ex; barriers++; }
+static void vk_exec_barrier_cs_at(VkExec *ex, const char *at, const char *fn) { (void)at, (void)fn; vk_exec_barrier(ex); }   // the compute barrier counts as one
 static void vk_exec_note_dispatch(VkExec *ex) { (void)ex; }
 #define VK_MEM_USE(sp) ((void)(sp))
 #define VK_MEM_BOUND(sp) ((void)(sp))

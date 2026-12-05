@@ -215,6 +215,16 @@ void plat_fiber_free(PlatFiber *f) {
     free(f);
 }
 
+void plat_thread_name(char *buf, size_t n) {
+    if (!n) return;
+    buf[0] = 0;
+    PWSTR w = NULL;
+    if (SUCCEEDED(GetThreadDescription(GetCurrentThread(), &w)) && w) {
+        if (!WideCharToMultiByte(CP_UTF8, 0, w, -1, buf, (int)n, NULL, NULL)) buf[0] = 0;
+        LocalFree(w);
+    }
+}
+
 int plat_thread_spawn(PlatThreadFn fn, void *arg, const char *name, size_t stack) {
     PlatThread *t = plat_thread_new_ex(fn, arg, name, stack);
     if (t) plat_thread_detach(t);

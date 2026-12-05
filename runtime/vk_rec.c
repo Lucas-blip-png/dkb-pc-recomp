@@ -32,7 +32,7 @@ static int rec_live;                   // producer: rec_begin started the record
 static PlatThread *rec_thread;
 
 // Producer statistics, logged by rec_stats_log.
-static struct { uint64_t packets, words, drains, fallbacks, drain_ns, full_waits, parts, parts_on; } RS_;
+static struct { uint64_t packets, words, drains, fallbacks, drain_ns, full_waits, parts, parts_on, wakes; } RS_;
 
 enum {
     R_PAD, R_BeginQuery, R_BeginRendering, R_BindDescriptorSets, R_BindIndexBuffer, R_BindPipeline, R_BindVertexBuffers2,
@@ -43,7 +43,7 @@ enum {
     R_SetDepthWriteEnable, R_SetFrontFace, R_SetPrimitiveRestartEnable, R_SetPrimitiveTopology,
     R_SetRasterizerDiscardEnable, R_SetScissorWithCount, R_SetStencilCompareMask, R_SetStencilOp, R_SetStencilReference,
     R_SetStencilTestEnable, R_SetStencilWriteMask, R_SetViewportWithCount, R_WriteTimestamp, R_WriteTimestamp2,
-    R_PushTpl, R_Push, R_VertexInput, R_Bool, R_PolygonMode, R_BlendEnable, R_BlendEquation, R_WriteMask, R_EndCb, R_Crumb, R_Checkpoint, R_BeginCb,
+    R_PushTpl, R_Push, R_VertexInput, R_Bool, R_PolygonMode, R_BlendEnable, R_BlendEquation, R_WriteMask, R_EndCb, R_Crumb, R_Checkpoint, R_Label, R_BeginCb,
     R_Submit, R_Call,
 };
 
@@ -65,6 +65,14 @@ static inline void publish_tail(uint64_t t) {
     __atomic_store_n(&tail, t, __ATOMIC_RELEASE);
 }
 
+// How long the idle recorder spins on head before it sleeps on wake_ev, after the 4096 pause hints. On an Apple M-series
+// core a yield takes about a cycle, so 4096 of them last a few microseconds, less than the replay spends preparing one
+// draw: the recorder slept between almost every two packets and the submitting thread paid a wake (OSHorizonWakeByAddress
+// Any, about 7% of its time in launch 160's samples) for most of them. DKB_REC_SPIN_US (default 100 on
+// macOS, 0 elsewhere) keeps it awake that long; the spin costs a core only while the replay feeds the ring.
+static uint64_t spin_ns;
+static uint64_t rec_sleeps;   // recorder: sleeps on wake_ev (read and reset by rec_stats_log)
+
 static void rec_main(void *arg) {
     (void)arg;
     // Above the replaying thread (vk_sync.c submit_record runs the replay at PLAT_PRIO_ABOVE_NORMAL), which spins in
@@ -78,7 +86,15 @@ static void rec_main(void *arg) {
         uint64_t h = __atomic_load_n(&head, __ATOMIC_ACQUIRE);
         if (t == h) {
             for (int i = 0; i < 4096 && t == h; i++) plat_pause(), h = __atomic_load_n(&head, __ATOMIC_ACQUIRE);
+            if (t == h && spin_ns) {   // the time-based spin: see spin_ns
+                uint64_t end = now_ns() + spin_ns;
+                for (int i = 0; t == h; i++) {
+                    plat_pause(), h = __atomic_load_n(&head, __ATOMIC_ACQUIRE);
+                    if ((i & 255) == 255 && now_ns() > end) break;
+                }
+            }
             if (t == h) {
+                __atomic_add_fetch(&rec_sleeps, 1, __ATOMIC_RELAXED);
                 __atomic_store_n(&sleeping, 1, __ATOMIC_SEQ_CST);
                 h = __atomic_load_n(&head, __ATOMIC_SEQ_CST);
                 if (t == h) plat_event_wait_ns(&wake_ev, 2000000);   // a missed wake costs at most 2 ms
@@ -105,9 +121,18 @@ static void rec_main(void *arg) {
 static int rec_batch;     // read once in rec_begin
 static int unpub;         // producer: packets written since head was last stored
 
+// Sets wake_ev once per sleep: the producer takes sleeping back to 0 itself, so the packets it publishes while the
+// woken recorder is still on its way out of plat_event_wait_ns do not set the event again. Each set is a system call
+// (OSHorizonWakeByAddressAny on macOS): launch 162 made 94 000 of them a second for 14 000 sleeps when every packet
+// set it while sleeping was still 1.
+static inline void wake_once(void) {
+    if (__atomic_load_n(&sleeping, __ATOMIC_RELAXED) && __atomic_exchange_n(&sleeping, 0, __ATOMIC_RELAXED))
+        plat_event_set(&wake_ev), RS_.wakes++;
+}
+
 static void wake(void) {
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
-    if (__atomic_load_n(&sleeping, __ATOMIC_RELAXED)) plat_event_set(&wake_ev);
+    wake_once();
 }
 
 static void wait_space(uint64_t need) {
@@ -232,7 +257,7 @@ static void pub(void) {
         return;
     }
     __atomic_store_n(&head, put_h, __ATOMIC_RELEASE);
-    if (__atomic_load_n(&sleeping, __ATOMIC_RELAXED)) plat_event_set(&wake_ev);
+    wake_once();
 }
 
 void rec_drain(void) {
@@ -262,6 +287,13 @@ void rec_begin(VkCommandBuffer cb) {
             if (rec_batch < 0) rec_batch = 0;
             if (rec_batch > 64) rec_batch = 64;
             if (rec_batch) rt_log("vk_rec: batched head publish every %d packets (DKB_REC_BATCH=%d)", rec_batch, rec_batch);
+            const char *sp = cfg_get("DKB_REC_SPIN_US");
+#ifdef __APPLE__
+            if (!sp || !*sp) sp = "100";
+#endif
+            long us = sp ? strtol(sp, NULL, 10) : 0;
+            spin_ns = us > 0 && us <= 10000 ? (uint64_t)us * 1000 : 0;
+            if (spin_ns) rt_log("vk_rec: the idle recorder spins %ld us before it sleeps (DKB_REC_SPIN_US)", us);
             plat_event_init(&wake_ev, 0, 0);
             rec_thread = plat_thread_new(rec_main, NULL, "vk recorder");
             if (!rec_thread) {
@@ -400,10 +432,11 @@ int rec_begin_part(VkCommandBuffer cb, uint64_t fence, int ts_pair, VkQueryPool 
 void rec_stats_log(void) {
     if (!(rt_trace & RT_TRACE_PERF) || !RS_.parts) return;
     rt_log("vk_rec: %llu of %llu parts recorded by the recorder: %llu packets (%.1f MiB), %llu drains (%llu for a call "
-           "without a packet) waited %.2f ms in all, ring full %llu times",
+           "without a packet) waited %.2f ms in all, ring full %llu times; %llu wakes, recorder slept %llu times (spin %llu us)",
            (unsigned long long)RS_.parts_on, (unsigned long long)RS_.parts, (unsigned long long)RS_.packets,
            RS_.words * 8 / 1048576.0, (unsigned long long)RS_.drains, (unsigned long long)RS_.fallbacks,
-           RS_.drain_ns / 1e6, (unsigned long long)RS_.full_waits);
+           RS_.drain_ns / 1e6, (unsigned long long)RS_.full_waits, (unsigned long long)RS_.wakes,
+           (unsigned long long)__atomic_exchange_n(&rec_sleeps, 0, __ATOMIC_RELAXED), (unsigned long long)(spin_ns / 1000));
     memset(&RS_, 0, sizeof RS_);
 }
 
@@ -706,6 +739,14 @@ void rec_crumb(VkCommandBuffer cb, int kind, uint64_t n) {
     pub();
 }
 
+typedef struct { int kind; uint32_t id; uint64_t a, b, work; } A_Label;
+void rec_label(VkCommandBuffer cb, int kind, uint64_t a, uint64_t b, uint64_t work, uint32_t id) {
+    if (!OWNED(cb)) { vk_crumb_label(cb, kind, a, b, work, id); return; }
+    A_Label *l = put(R_Label, sizeof *l);
+    *l = (A_Label){kind, id, a, b, work};
+    pub();
+}
+
 typedef struct { const void *marker; } A_Checkpoint;
 void rec_checkpoint(VkCommandBuffer cb, const void *marker) {
     if (!OWNED(cb)) { vk_checkpoint(cb, marker); return; }
@@ -871,6 +912,7 @@ static void exec_cb(VkCommandBuffer cb, uint32_t op, void *p) {
     case R_WriteMask: { A_Targets *a = p; ((PFN_vkCmdSetColorWriteMaskEXT)a->fn)(cb, a->first, a->n, a->v); break; }
     case R_Checkpoint: { A_Checkpoint *a = p; vk_checkpoint(cb, a->marker); break; }
     case R_Crumb: { A_Crumb *a = p; vk_crumb(cb, a->kind, a->n); break; }
+    case R_Label: { A_Label *a = p; vk_crumb_label(cb, a->kind, a->a, a->b, a->work, a->id); break; }
     case R_BeginCb: begin_cb(cb, p); break;
     case R_Call: { A_Call *a = p; a->fn(a->arg); break; }
     case R_EndCb: {

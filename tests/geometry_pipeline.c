@@ -19,6 +19,7 @@ VkCtx *vk_ctx(void) { return &fixture_context; }
 uint64_t perf_begin(void) { return 0; }
 void perf_end(int kind, uint64_t start) { (void)kind; (void)start; }
 void perf_count(int kind) { (void)kind; }
+int vk_draw_crumbs_on(void) { return 0; }
 void rt_log(const char *format, ...) { (void)format; }
 // gfx_spirv_final reads the FMZ switches; every other key stays forbidden.
 const char *cfg_get(const char *name) { if (!strcmp(name, "DKB_FMZ") || !strcmp(name, "DKB_FMZ_SEL") ||
@@ -371,7 +372,7 @@ int main(int argc,char **argv) {
     const char *mismatch=geometry_validate(&s,&fixture_context.props.limits);
     CHECK(mismatch && strstr(mismatch,"built-in block mismatch"));
     made=destroyed=pipeline_calls=fail_module=0;
-    CHECK(make_module_linked(&live_vs,live_vs.spirv,live_vs.words,1));
+    CHECK(make_module_linked(&live_vs,live_vs.spirv,live_vs.words,1,0));
     CHECK(captured_clip_declarations[1]==1 && captured_cull_declarations[1]==0);
     s.vs=&vs;free(live_vs.spirv);
     GfxShader reordered; load_shader(&reordered,argv[1],"gs_reordered",GFX_STAGE_GS);

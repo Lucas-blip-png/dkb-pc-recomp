@@ -255,4 +255,6 @@ HOST_OVERRIDE("_ZN2nn2vi18OpenDefaultDisplayEPPNS0_7DisplayE", ov_open_display);
 HOST_OVERRIDE("_ZN2nn2vi11CreateLayerEPPNS0_5LayerEPNS0_7DisplayE", ov_create_layer);
 HOST_OVERRIDE("_ZN2nn2vi15GetNativeWindowEPPvPNS0_5LayerE", ov_native_window);
 HOST_OVERRIDE("_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE", ov_vsync_event);
+// The game's modules export the loader under the NVIDIA name, which this code calls nvnBootstrapLoader; overrides bind
+// by the exported name.
 HOST_OVERRIDE("nvnBootstrapLoader", ov_nvn_bootstrap);

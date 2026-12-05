@@ -63,7 +63,7 @@ class InstallerTest(unittest.TestCase):
         for p in stand_in:
             p.start()
             self.addCleanup(p.stop)
-        base = Path(self.work.name)
+        base = Path(self.work.name).resolve()   # macOS: $TMPDIR is under the /var link, which the installer resolves
         self.root, self.exefs, self.romfs = base / 'source', base / 'dump exefs', base / 'dump romfs'
         self.dest, self.temp = base / 'installed [game]', base / 'temporary'
         self.calls = []

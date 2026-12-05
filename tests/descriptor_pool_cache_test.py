@@ -60,6 +60,7 @@ uint64_t vk_mem_gen(void) { return memory_generation+mirror_generation; }
 uint64_t vk_mem_pool_gen(void) { return memory_generation; }   // a remap below moves the pool mappings
 // DKB_DESC_KEEP follows keep_ab; every other switch stays at its default.
 int rt_knob(const char *name,const char *def) { return !strcmp(name,"DESC_KEEP")?2:atoi(def); }
+void vk_uaf_note(uint64_t handle) { (void)handle; }
 int rt_ab(void) { return keep_ab; }
 uint64_t vk_usnap_gen(void) { return 1; }
 uint32_t vk_texture_slots_gen(void) { return slots_generation; }

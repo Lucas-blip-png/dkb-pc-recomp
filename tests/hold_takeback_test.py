@@ -92,6 +92,7 @@ int rt_knob(const char *name, const char *def) {
     return mock_knob;
 }
 int rt_ab(void) { return mock_ab; }
+void vk_uaf_note(uint64_t handle) { (void)handle; }
 void rt_fatal(const char *fmt, ...) { (void)fmt; abort(); }
 
 static uint64_t n_tb_not_target, n_tb_desc, n_tb_upload;

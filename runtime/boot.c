@@ -13,6 +13,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <errno.h>
 #include <string.h>
 
 #include "cfg.h"
@@ -190,8 +191,14 @@ void rt_write_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h)
     }
     uint32_t ad = b << 16 | a;
     z[zn++] = (uint8_t)(ad >> 24), z[zn++] = (uint8_t)(ad >> 16), z[zn++] = (uint8_t)(ad >> 8), z[zn++] = (uint8_t)ad;
+    // A shot or a frame dump is a diagnostic, so one that cannot be written is logged and skipped instead of ending the
+    // game: launch 179 ended at frame 6000 with "boot: cannot write .../f06000.png" on a disk with 148 MiB free.
     FILE *f = fopen(path, "wb");
-    if (!f) rt_fatal("boot: cannot write %s", path);
+    if (!f) {
+        rt_log("boot: cannot write %s (%s); the picture is skipped", path, strerror(errno));
+        free(z), free(raw);
+        return;
+    }
     static const uint8_t sig[8] = {0x89, 'P', 'N', 'G', 13, 10, 26, 10};
     uint8_t ihdr[13] = {(uint8_t)(w >> 24), (uint8_t)(w >> 16), (uint8_t)(w >> 8), (uint8_t)w,
                         (uint8_t)(h >> 24), (uint8_t)(h >> 16), (uint8_t)(h >> 8), (uint8_t)h, 8, 6, 0, 0, 0};
@@ -199,7 +206,11 @@ void rt_write_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h)
     png_chunk(f, "IHDR", ihdr, 13);
     png_chunk(f, "IDAT", z, (uint32_t)zn);
     png_chunk(f, "IEND", NULL, 0);
-    if (fclose(f)) rt_fatal("boot: cannot write %s", path);
+    int bad = ferror(f);
+    if (fclose(f) || bad) {
+        rt_log("boot: cannot write %s (%s); the picture is skipped", path, strerror(errno));
+        remove(path);
+    }
     free(z);
     free(raw);
 }
@@ -303,6 +314,17 @@ static void save_shot(const tex_t *t, const char *path) {
 // present), box-filtered to 480x270; DKB_SHOTS=w<lo>-<hi>:<step> takes them by world-clock seconds instead, the first
 // present at or after each step (full size with DKB_SHOTS_FULL=1), for finding short glitches. Pipeline builds stay asynchronous, so the
 // pictures show what a player sees. The presented formats shot_pixels converts are saved; another gets one line.
+// The PNG of a series shot is encoded and written by a thread of its own: at 2880x1620 the encode took about 100 ms
+// on the presenting thread, a hitch at every step that the frame-rate runs (a shot every 600 presents) counted as
+// slow windows (launch 167: 21 of its 24 windows under 57 fps held one).
+typedef struct { char path[PLAT_PATH_MAX]; uint8_t *px; uint32_t w, h; } ShotJob;
+static void shot_write(void *arg) {
+    ShotJob *j = arg;
+    rt_write_png(j->path, j->px, j->w, j->h);
+    free(j->px);
+    free(j);
+}
+
 static void series_shot(const tex_t *t, uint64_t n) {
     static int parsed;
     static unsigned long long lo, hi, step, next;
@@ -330,7 +352,11 @@ static void series_shot(const tex_t *t, uint64_t n) {
     uint32_t ow = full ? t->d.width : 480, oh = full ? t->d.height : 270;
     uint8_t *out = malloc(4ull * ow * oh);
     if (!out) rt_fatal("boot: out of memory for a DKB_SHOTS frame");
-    if (!shot_pixels(t, ow, oh, out, 0)) {   // a format shot_pixels does not convert: said once, no file
+    uint64_t t0 = plat_now_ns();
+    int got = shot_pixels(t, ow, oh, out, 0);
+    if (rt_trace & RT_TRACE_PERF) rt_log("boot: DKB_SHOTS frame %llu read back in %.1f ms on the presenting thread",
+                                         (unsigned long long)n, (plat_now_ns() - t0) / 1e6);
+    if (!got) {   // a format shot_pixels does not convert: said once, no file
         static int told;
         if (!told++)
             rt_log("boot: DKB_SHOTS: the presented texture has NVN format %#x, which the shots do not convert; none "
@@ -338,10 +364,11 @@ static void series_shot(const tex_t *t, uint64_t n) {
         free(out);
         return;
     }
-    char path[PLAT_PATH_MAX];
-    snprintf(path, sizeof path, "%s/f%05llu.png", dir, (unsigned long long)n);
-    rt_write_png(path, out, ow, oh);
-    free(out);
+    ShotJob *j = malloc(sizeof *j);
+    if (!j) rt_fatal("boot: out of memory for a DKB_SHOTS frame");
+    snprintf(j->path, sizeof j->path, "%s/f%05llu.png", dir, (unsigned long long)n);
+    j->px = out, j->w = ow, j->h = oh;
+    if (!plat_thread_spawn(shot_write, j, "shot writer", 0)) shot_write(j);
 }
 
 // A --seconds run ends at the first present after the world clock (game time since the save's first frame,
