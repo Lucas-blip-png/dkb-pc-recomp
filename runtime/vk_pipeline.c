@@ -3146,6 +3146,7 @@ static struct {
     uint64_t built[3], have[3], fail[3], warmed[3], noshader, nolib, done, cs_draw;
     double warm_ms[3];
     volatile int32_t kept;                                // libraries entered in libs[] so far
+    volatile int32_t raised;                              // lb_promote ran: the boot prebuild stays at normal priority
     int32_t keep_n;
     int idle;                                          // build at PLAT_PRIO_IDLE (boot), normal (preparation)
     PlatMutex stat;
@@ -3159,10 +3160,12 @@ static struct {
 // The replay or a draw is about to wait for a build. A boot prebuild thread at PLAT_PRIO_IDLE may be inside the driver
 // holding a lock that build needs: Intel's Windows driver serialises builds into one pipeline cache, and on a loaded
 // 4-core laptop the idle thread got no CPU until Windows' starvation boost, so the replay waited 3-13 s per compute
-// pipeline (#645) while the prebuild never finished. Raised to normal, it ends its current build at once; lb_unlock
-// takes it back to idle after that build.
+// pipeline (#645) while the prebuild never finished. Raised to normal, it ends its current build at once, and it stays
+// at normal from then on (LB.raised, read where the threads would drop back to idle): a thread between builds when the
+// flag is set starts its next one at normal too, so the next wait and the exit save do not meet an idle build again.
 static void lb_promote(void) {
     if (!LB.idle || !__atomic_load_n(&LB.running, __ATOMIC_RELAXED)) return;
+    __atomic_store_n(&LB.raised, 1, __ATOMIC_RELEASE);
     for (int i = 0; i < LB.threads; i++)
         if (LB.th[i]) plat_thread_set_priority(LB.th[i], PLAT_PRIO_NORMAL);
 }
@@ -3182,16 +3185,18 @@ VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info) {
         Layout *l = compute_layout(cs, &B, &why);
         VkPipeline pipe = VK_NULL_HANDLE;
         if (!why) {
+            lb_promote();   // under P.lock, as the draw path's call: plat_thread_set_priority is not thread-safe on macOS
             plat_mutex_unlock(&P.lock);
-            lb_promote();
             uint64_t p0 = perf_begin(), t0 = qpc();
             pipe = compute_create(cs, l);
             perf_end(PERF_PIPE, p0);
             double ms = ms_since(t0);
             static int slow_logs;
             if (ms >= 20.0 && __atomic_fetch_add(&slow_logs, 1, __ATOMIC_RELAXED) < 64)
-                rt_log("vk_pipeline: frame %llu: a compute pipeline took %.1f ms to build while the replay waited",
-                       (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 1, ms);
+                rt_log("vk_pipeline: frame %llu: a compute pipeline took %.1f ms to build while the replay waited "
+                       "(boot prebuild: %d threads running, %llu of %zu done)",
+                       (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 1, ms,
+                       (int)__atomic_load_n(&LB.running, __ATOMIC_RELAXED), (unsigned long long)LB.done, LB.n);
             if (!pipe) why = "pipeline creation failed";
             plat_mutex_lock(&P.lock);
             if ((p = pipe_find(&k, sizeof k, h))) {   // lb_compute built it while P.lock was free
@@ -3223,7 +3228,7 @@ static void lb_lock(void) {
 
 static void lb_unlock(void) {
     plat_mutex_unlock(&P.lock);
-    if (LB.idle) plat_thread_priority(PLAT_PRIO_IDLE);
+    if (LB.idle && !__atomic_load_n(&LB.raised, __ATOMIC_ACQUIRE)) plat_thread_priority(PLAT_PRIO_IDLE);
 }
 
 static void lb_count(int kind, int what, double ms) {   // what: 0 built, 1 already there, 2 failed, 3 cache only
@@ -3372,13 +3377,13 @@ static void lb_report(const char *how) {
 // Boot: compute pipelines and kept libraries, all entered for the process.
 static void lb_worker(void *arg) {
     (void)arg;
-    plat_thread_priority(PLAT_PRIO_IDLE);
+    if (!__atomic_load_n(&LB.raised, __ATOMIC_ACQUIRE)) plat_thread_priority(PLAT_PRIO_IDLE);
     for (;;) {
         size_t i = (size_t)plat_inc64(&LB.next) - 1;
         if (i >= LB.n || LB.stop) break;
         plat_thread_priority(PLAT_PRIO_NORMAL);   // gfx_shader's cache lock, disk reads
         const GfxShader *sh = gfx_shader_load_input(LB.e[i].iid, 0);
-        plat_thread_priority(PLAT_PRIO_IDLE);
+        if (!__atomic_load_n(&LB.raised, __ATOMIC_ACQUIRE)) plat_thread_priority(PLAT_PRIO_IDLE);
         if (!sh) {
             plat_mutex_lock(&LB.stat);
             LB.noshader++;
