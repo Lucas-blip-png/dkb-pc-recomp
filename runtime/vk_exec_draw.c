@@ -2752,8 +2752,6 @@ static void feedback_barrier(VkExec *ex) {
     dc->frame->fb_barriers++;
 }
 
-// Marks the attachments the draw with state s writes: colour targets with a nonzero effective write mask, depth with
-// depth writes or the stencil test on.
 #ifndef VK_EXEC_DRAW_HELPER
 // DKB_PAR_FB (vk_exec.c par_fb_check), on the replay thread while it collects a sliced pass: the attachments of the open
 // pass that the next draw's fragment shader samples (feedback_scan), 0x1ff when the shader is not known yet. The
@@ -2866,6 +2864,8 @@ uint32_t vk_exec_draw_fb_writes(VkExec *ex, uint32_t need) {
 }
 #endif
 
+// Marks the attachments the draw with state s writes: colour targets with a nonzero effective write mask, depth with
+// depth writes or the stencil test on.
 static void feedback_written(VkExec *ex, const VkPipeState *s) {
     if (vk_ctx()->feedback == VK_FEEDBACK_OFF) return;
     if (ex->depth.image && !(ex->fb_dirty & 0x100) && ((s->ds.dt && s->ds.dw) || s->ds.st)) ex->fb_dirty |= 0x100;
