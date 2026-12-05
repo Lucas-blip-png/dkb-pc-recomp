@@ -70,6 +70,8 @@ static atomic_int map_open;
 
 int input_map_screen_set(int open) { return atomic_exchange(&map_open, open != 0); }
 
+void input_map_copy_map(InputMap *m) { *m = map_any ? map_map : input_map; }
+
 static const InputMap *active(void) { return map_any && atomic_load_explicit(&map_open, memory_order_relaxed) ? &map_map : &input_map; }
 
 const char *input_action_name(int action) { return action >= 0 && action < ACTION_COUNT ? action_names[action] : NULL; }

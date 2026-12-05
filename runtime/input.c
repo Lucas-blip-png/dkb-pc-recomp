@@ -1378,11 +1378,12 @@ int input_pad_label(int pad_id) {
     return (int)plat_cas32(&pad_labels[pad_id - PAD_SOUTH], 0, 0);
 }
 
-void input_map_snapshot(InputMap *m) {
+void input_map_snapshot(InputMap *m, int map) {
     plat_mutex_lock(&lock);
     if (!state) start();
     if (state > 0) binds_refresh();
-    *m = input_map;
+    if (map) input_map_copy_map(m);
+    else *m = input_map;
     plat_mutex_unlock(&lock);
 }
 

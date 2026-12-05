@@ -91,6 +91,8 @@ void input_map_configure(void);
 // Marks the 3D map screen open (nonzero) or closed (0): the three mapping functions below then read the map tables (runtime/
 // dkb_map.c). Any thread. Returns the previous state.
 int input_map_screen_set(int open);
+// *m = the tables the map screen reads (the normal ones when no map line is set). The menu's map rows (ui/binds_page.cpp).
+void input_map_copy_map(InputMap *m);
 
 // For Switch A, B, X and Y in that order, the face button of its first gamepad binding in layout: s(outh), e(ast),
 // w(est) or n(orth), '?' for none. "sewn" for the Xbox table, "esnw" for the Nintendo one; bind_ lines that move the face
