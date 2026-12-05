@@ -609,13 +609,19 @@ def preflight(layout, options, dest, temp, rep):
             data_format_current and not getattr(options, 'verify', False) and recorded.get('romfs_in_place') and
             exefs_arg and romfs_arg):
         ensure_plain((dest / 'romfs').absolute())
-        checkpoint = loose_checkpoint_current(dest / 'romfs', romfs_arg, data_record)
-        if checkpoint:
-            cached_count, cached_hash = checkpoint
-            if not romfs_count_incomplete(layout, old['game'], cached_count):
-                data_record.update(sha256=cached_hash, romfs_file_count=cached_count,
-                                   romfs_index_schema=ROMFS_INDEX_SCHEMA)
-                dest_in_place_cached = True
+        try:
+            expected_exefs(layout, dest / 'exefs', old['game'])
+        except InstallError as error:
+            if error.id != 'dkb.exefs_invalid':
+                raise
+        else:
+            checkpoint = loose_checkpoint_current(dest / 'romfs', romfs_arg, data_record)
+            if checkpoint:
+                cached_count, cached_hash = checkpoint
+                if not romfs_count_incomplete(layout, old['game'], cached_count):
+                    data_record.update(sha256=cached_hash, romfs_file_count=cached_count,
+                                       romfs_index_schema=ROMFS_INDEX_SCHEMA)
+                    dest_in_place_cached = True
 
     if dest_source:
         nup_arg = None

@@ -1513,6 +1513,34 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
         parse.assert_called_once()
         self.assertEqual(data_runs, [])
 
+    def test_release_update_rebuilds_in_place_checkpoint_when_installed_exefs_is_invalid(self):
+        self.options.romfs_in_place = True
+        self.assertEqual(self.run_install()[0], 0)
+        self.layout = b.replace(self.layout, release='test-update')
+        self.options.exefs = self.options.romfs = None
+        self.options.romfs_in_place = False
+
+        installed_main = self.dest / 'exefs' / 'main'
+        installed_main.write_bytes(b'damaged installed ExeFS')
+        self.calls.clear()
+        data_runs, data_spy = self.track_data_runs()
+        with data_spy, patch.object(b, 'inventory', wraps=b.inventory) as scan:
+            code, events = self.run_install()
+        self.assertEqual(code, 0, events)
+        scan.assert_called_once()
+        self.assertEqual(data_runs, ['dkb_data'])
+        self.assertEqual(installed_main.read_bytes(), (self.exefs / 'main').read_bytes())
+
+        # The preflight computed the Data key before planning dependent steps; a plain rerun must stay current.
+        self.calls.clear()
+        data_runs, data_spy = self.track_data_runs()
+        with data_spy, patch.object(
+                b, 'inventory', side_effect=AssertionError('the repaired in-place checkpoint must be reusable')):
+            code, events = self.run_install()
+        self.assertEqual(code, 0, events)
+        self.assertEqual(data_runs, [])
+        self.assertEqual(self.calls, [])
+
     def test_in_place_checkpoint_revalidates_when_a_file_is_resized_or_missing(self):
         self.options.romfs_in_place = True
         self.assertEqual(self.run_install()[0], 0)
