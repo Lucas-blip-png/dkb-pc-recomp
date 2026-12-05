@@ -77,8 +77,13 @@ const char *input_pad_name(int pad);
 // layout; pad:default keeps each layout's own button. Stick directions take keys only. Invalid entries are logged and
 // skipped; when none is valid the action keeps its bindings. 1 when applied.
 int input_map_bind(const char *button, const char *list);
-// Applies the DKB_BIND_<action> settings (cfg_get) over the defaults: at start, and again when one of them changes.
+// Applies the DKB_BIND_<action> settings (cfg_get) over the defaults: at start, and again when one of them changes. It also
+// builds the tables for the 3D map screen: the same, with each DKB_BIND_MAP_<action> line rebound (same syntax). An action
+// without one keeps its normal binding there, except for a key or pad a map line gave to another action.
 void input_map_configure(void);
+// Marks the 3D map screen open (nonzero) or closed (0): the three mapping functions below then read the map tables (runtime/
+// dkb_map.c). Any thread. Returns the previous state.
+int input_map_screen_set(int open);
 
 // For Switch A, B, X and Y in that order, the face button of its first gamepad binding in layout: s(outh), e(ast),
 // w(est) or n(orth), '?' for none. "sewn" for the Xbox table, "esnw" for the Nintendo one; bind_ lines that move the face

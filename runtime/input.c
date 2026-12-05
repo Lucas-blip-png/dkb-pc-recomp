@@ -111,6 +111,7 @@ static void rec_note_open(const char *path);
 
 void input_file_opened(const char *path) {
     rec_note_open(path);
+    dkb_map_file_opened(path);
     const char *want = __atomic_load_n(&wait_file, __ATOMIC_ACQUIRE);
     if (want && path && strstr(path, want)) plat_xchg32(&wait_file_hit, 1);
 }
@@ -837,7 +838,7 @@ static int pad_layout_get(void) {
 // The DKB_BIND_* values last applied, one per line; the tables are built again when one changes (the menu's remapping rows write
 // them while the game runs). Under lock.
 static unsigned binds_seen = ~0u;
-static char binds_applied[4096];
+static char binds_applied[2 * ACTION_COUNT * 260];
 
 static void binds_refresh(void) {
     unsigned v = cfg_version();
@@ -845,9 +846,9 @@ static void binds_refresh(void) {
     binds_seen = v;
     char now[sizeof binds_applied];
     size_t len = 0;
-    for (int a = 0; a < ACTION_COUNT; a++) {
-        char var[32];
-        snprintf(var, sizeof var, "DKB_BIND_%s", input_action_name(a));
+    for (int a = 0; a < 2 * ACTION_COUNT; a++) {   // the normal lines, then the map screen's
+        char var[40];
+        snprintf(var, sizeof var, a < ACTION_COUNT ? "DKB_BIND_%s" : "DKB_BIND_MAP_%s", input_action_name(a % ACTION_COUNT));
         const char *s = cfg_get(var);
         len += (size_t)snprintf(now + len, len < sizeof now ? sizeof now - len : 0, "%s\n", s ? s : "");
     }

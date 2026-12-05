@@ -197,6 +197,29 @@ bind_X = pad:west, key:space
 bind_Y = pad:north, key:mouse_l
 ```
 
+### Bindings for the map screen
+
+`bind_map_<button>` lines take the same entries as `bind_<button>` and apply only while the 3D map screen is open (`DKB_BIND_MAP_<button>` in the environment). A button with no `bind_map_` line keeps its normal binding there, so a line is only needed for what should differ. A line replaces every normal key and pad button of its button, as `bind_` does, and a key or pad button it gives to a map line is taken from the other buttons on that screen (`bind_map_A = key:mouse_l` makes the left mouse button A and no longer Y). Outside the map nothing changes, and the Controls tab shows and edits the normal bindings only (there is no menu page for the map yet). Pad entries work too and apply to every connected pad.
+
+"Map open" is the game's own map state, from the moment its enter handler runs until its exit handler runs (`recomp/patches-dkb458752.txt` and `patches-dkb100.txt`, patch set `mapstate`, on by default; `DKB_MAP_STATE=0` turns the detection off). The log has one `input: map opened` or `input: map closed` line per change. The pause menu is not the map. Opening any `StageData/*.alsarc*` file (a stage loading) also counts as closed, so a missed exit cannot leave the map bindings on; leaving the map by teleporting from its places list has not been tested.
+
+The inputs the binding syntax has: every key above and the five mouse buttons (`mouse_l mouse_r mouse_m mouse_x1 mouse_x2`). It has no mouse wheel and no Esc (Esc stays the menu key, see Remapping). So of the map wishes A = left mouse, B = Esc, X = middle mouse, Y = C, ZL = wheel down, ZR = wheel up, D-pad = arrow keys, Minus = Tab, everything but B = Esc and the two wheel entries can be written now:
+
+```
+bind_map_A = key:mouse_l, pad:default
+bind_map_X = key:mouse_m, pad:default
+bind_map_Y = key:c, pad:default
+bind_map_LEFT = key:left, pad:default
+bind_map_UP = key:up, pad:default
+bind_map_RIGHT = key:right, pad:default
+bind_map_DOWN = key:down, pad:default
+bind_map_MINUS = key:tab, pad:default
+```
+
+`pad:default` keeps the controller's own button on the map: a line without it replaces the pad buttons too, so a controller would lose them while the map is open. The keyboard button prompts on the map still show the normal keys.
+
+Outside the map the arrow keys are the camera stick (`bind_RSTICK_...`) and C is the right stick click; on the map the D-pad and Y take them, as above. Tab is Plus outside the map and Minus on it, and the left mouse button is Y outside it and A on it.
+
 ## Mouse camera
 
 Enable **Direct mouse camera** in F1 > Controls to use raw mouse distance for rotation in Bananza 1.0.0's normal ground-follow camera: each count turns `0.064 * DKB_MOUSE_SENS` degrees. It is off by default. The toggle and sensitivity apply live. This bypasses the stick's dead zone, acceleration and smoothing, so small movements register and fast turns are not capped at full-stick speed. The game's camera inversion settings and vertical limits still apply, and the native camera handles its orbit and collision. Vertical mouse movement can interrupt the native pitch-adjustment waiting states, just as stick input does. Controller and arrow-key input retain the game's normal behavior when the mouse is idle.
