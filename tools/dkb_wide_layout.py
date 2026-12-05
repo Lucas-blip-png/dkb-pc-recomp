@@ -64,12 +64,16 @@ HUD_ANCHORS = {
         'N_BottleLife_00': (-785, -1), 'N_BottleAdrenaline_00': (-692, -1),
         'N_BottleAdrenaline_01': (-692, -1), 'P_ExplanationPopUp_00': (893, 1),
     },
-    'HudStatus': {'N_Adrenaline_00': (-781, -1), 'N_Hp_00': (-905, -1),
-                  'N_Style_00': (-801, -1), 'N_KeyGuide_00': (-850, -1)},
+    # The Bananergy ring (N_Adrenaline_00), its Bananza badges (N_Style_00), their key guide and the ring's timer gauge
+    # (HudAdrenalineTimer N_Gauge_00) stay in the centred 16:9 area. The badges sit in a scissor pane (S_Scissor_00), and
+    # the game turns that pane into a pixel rectangle for a canvas filling the whole width and clamps it to the target
+    # before the draw is recorded; moved to the edge, the rectangle lies wholly left of x 0 and the game drops the badges,
+    # so the ring would be empty (#659). vk_exec.c dkb_wide_ui_scissor narrows only rectangles that reach the GPU.
+    'HudStatus': {'N_Hp_00': (-905, -1)},
     'HudActionGuide': {'L_Movie_00': (680, 1)},
     'HudDepth': {'N_All': (61, 1)},
     'HudRace': {'N_Tutorial_00': (890, 1)},
-    'HudAdrenalineTimer': {'N_Gauge_00': (-790, -1), 'N_BottleAdrenaline_00': (-692, -1)},
+    'HudAdrenalineTimer': {'N_BottleAdrenaline_00': (-692, -1)},
     # Saving draws its shadow into a local capture before compositing it beside
     # the banana. Move only the final icon/shadow; keep the capture at its origin.
     'Saving': {'P_IcnSdw_01': (-910, -1), 'P_Icn_00': (-910, -1)},
