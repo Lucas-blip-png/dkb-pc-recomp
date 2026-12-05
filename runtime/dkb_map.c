@@ -19,8 +19,8 @@ static void map_exit(Cpu *c) {
 }
 
 // Every file open passes here (input.c input_file_opened). A stage loading opens StageData/<name>.alsarc.zs: the map is
-// not open then, so a missed exit cannot leave the map bindings on. Teleporting from the map's Places list was not
-// tested yet; if the exit handler does not run for it, this is what ends the map bindings.
+// not open then, so a missed exit cannot leave the map bindings on. Teleporting from the map's Places list runs the
+// exit handler itself (3.2.0, #411's save: "map closed" at the A that confirms), so this is only a safety net.
 void dkb_map_file_opened(const char *path) {
     if (!path || !strstr(path, "StageData/") || !strstr(path, ".alsarc")) return;
     if (input_map_screen_set(0)) rt_log("input: map closed (stage load)");
