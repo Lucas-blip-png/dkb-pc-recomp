@@ -1411,7 +1411,16 @@ static void gpu_written_entry(Tex *e) {
         if (f > e->wr_fence) e->wr_fence = f;
         if (e->pub.mirrored) {
             e->gpu_dirty = 1;
-            storage_rewritten(e, 0, &e->gpu_gen);   // CPU writes up to here are older than this render
+            // CPU writes up to here are older than this render. DKB_GPU_WRITE_SNAP (on by default; "ab" for an A/B)
+            // takes the stamp from this submission's write-watch snapshot, one query per 2 MiB region and submission,
+            // as make_fresh_snap does for draw bindings: a query per render cost 7 us, and opening or closing the map
+            // renders into about 3,700 mirrored targets, a 26 ms replay spike each time (#661). A CPU write the
+            // snapshot missed came after the guest's submission, so on the console it races this render either way;
+            // here it is stamped newer at the next snapshot and wins over the render's write-back.
+            static int snap_mode = -1;
+            if (snap_mode < 0) snap_mode = rt_knob("GPU_WRITE_SNAP", "1");
+            if (RT_KNOB_ON(snap_mode)) vk_mem_changed_snap(e->pub.addr, e->t.L.size, 0, submit_epoch, &e->gpu_gen);
+            else storage_rewritten(e, 0, &e->gpu_gen);
             if (wb_exact < 0) wb_exact = cfg_bool("DKB_WB_EXACT");
             if (wb_exact && !e->snap && e->t.L.size <= SNAP_MAX && fills_no_page(e) && !(e->snap = malloc(SNAP_MAX)))
                 rt_fatal("vk: out of memory for a texture's storage copy");
