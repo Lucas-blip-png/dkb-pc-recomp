@@ -2210,7 +2210,11 @@ static struct { uint64_t addr, size, last; } ahead[AHEAD_N];   // texture lock
 static int nahead;   // ranges in use; read without the lock as a hint
 static uint64_t ahead_subs, ahead_copies, ahead_used, ahead_logged;   // texture lock
 static int wb_ahead = -1;
-static int fe_reuse;   // DKB_FENCE_EARLY: vk_texture_copy_small queued copies wb_copies may stand on
+// DKB_FENCE_EARLY: fe_split is the first half's value of the last split whose small copies vk_texture_copy_small
+// queued; fe_reuse is set by vk_texture_write_back_small around the guest's wait for that value or its tail's (F + 1)
+// only, so wb_copies stands on those copies there and nowhere else (not in the A blocks of ab, not at other waits).
+static uint64_t fe_split;
+static int fe_reuse;
 static int wb_queueable(const Tex *e);
 static int wb_queue(Tex *e);
 
@@ -2558,7 +2562,7 @@ void vk_texture_copy_small(uint64_t fence) {
     if (!__atomic_load_n(&nowned, __ATOMIC_ACQUIRE)) return;
     lock();
     wb_cfg_init();
-    fe_reuse = 1;
+    fe_split = fence;
     plat_mutex_lock_shared(&owned_lock);
     int n = 0, first = nwbp;
     for (int i = 0; i < nowned; i++) n += owned[i]->gpu_dirty && owned[i]->t.L.size <= wb_limit;
@@ -2627,7 +2631,9 @@ void vk_texture_write_back_small(uint64_t fence) {
             Tex *x = hit[j];
             hit[j] = hit[j - 1], hit[j - 1] = x;
         }
+    fe_reuse = fe_split && (fence == fe_split || fence == fe_split + 1);   // the guest's wait right after a split
     uint64_t queued = wb_copies(hit, k);
+    fe_reuse = 0;
     for (int i = k; i < n; i++) perf_count(PERF_CNT_WB_SKIP);
     free(hit);
     unlock();

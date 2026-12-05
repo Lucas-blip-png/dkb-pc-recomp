@@ -841,6 +841,7 @@ extern uint64_t vk_fe_first;   // F while a tail records, else 0
 // vk_completion_add for a value whose submission may already be done: run here and now when it is (the caller then
 // sees its effect before the value can be reported done to anyone it tells), else queued in value order.
 void vk_completion_add_early(uint64_t fence, void (*fn)(void *), void *arg);
+void vk_sync_wait_gpu(uint64_t value);   // waits for the GPU to reach value; a GPU hang is reported as the completion thread does
 void vk_fe_ub_note(uint64_t dst, const void *data, uint64_t size);
 void vk_fe_effect(void (*fn)(void *), void *arg);   // a completion callback of the tail, run at F once the tail is queued
 void vk_texture_copy_small(uint64_t fence);   // the guest wait's small target copies, queued behind the first half

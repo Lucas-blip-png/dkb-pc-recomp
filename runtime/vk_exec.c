@@ -3267,6 +3267,7 @@ static inline void apply_vstream_inline(vs_st dst[16], const p_bind_vstream *b) 
 // sibling OP_CALL targets 6 ops ahead. Returns the op at which collection stopped (at d0: *resumed = 0, PC.on == 1 if
 // OP_END else flushed; when stopped mid-OP_CALL with depth > d0: flushes, unwinds remaining callee ops via walk(), and
 // returns the next op at d0 with *resumed = 1).
+static inline int fe_halted(const VkExec *ex);   // DKB_FENCE_EARLY, below
 static const op_hdr *par_collect_walk(VkExec *ex, const op_hdr *h, int d0, int *resumed) {
     int depth = d0, nops = PC.nops;
     int slice_draws = PC.slice_draws, slice_size = PC.slice_size, draws = PC.draws;
@@ -3567,6 +3568,7 @@ stop:
     par_skip_start = 1;
     while (depth > d0) {
         walk(ex, h, depth);
+        if (fe_halted(ex)) break;   // DKB_FENCE_EARLY: the walk stopped before the upscaler; the rest is the tail's
         if (pd_n) par_settle_ready(ex);
         if (split_draws >= split_n) maybe_split(ex);
         h = ret[--depth];
@@ -3640,8 +3642,15 @@ static void fe_stop(const op_hdr *h, int depth) {
     for (int k = 0; k < depth; k++) FE.ret[k] = walk_ret[k];
 }
 
+// The first half's recording stopped before the upscaler: every walk on the way out returns at once, so nothing after
+// the stop is recorded in the first half (vk_exec_record_resume records it). The walks out of a stop are walk's own
+// OP_CALL case, record_impl's handle loop, the loop par_collect_walk unwinds a collection with, and walk's loop after
+// par_collect_walk returned to it: each checks this.
+static inline int fe_halted(const VkExec *ex) { return __builtin_expect(FE.stopped, 0) && FE.armed && ex == &X && x_here; }
+
 static void walk(VkExec *ex, const op_hdr *h, int depth) {
     for (;;) {
+        if (fe_halted(ex)) return;   // DKB_FENCE_EARLY: stopped in a call par_collect_walk went into
         while (h == P.next && !depth) h = par_step(ex, h);
         if (ex == &X) walk_at = h, walk_depth = depth;
         if (h->size < sizeof *h || (h->size & 7) || h->op >= OP_COUNT_)
@@ -3694,7 +3703,7 @@ static void walk(VkExec *ex, const op_hdr *h, int depth) {
             if (depth >= CALL_DEPTH) rt_fatal("vk: command buffer calls nested deeper than %d", CALL_DEPTH);
             if (ex == &X) walk_ret[depth] = nvn_op_next(h);
             walk(ex, nvn_op_first(((const p_jump *)a)->target), depth + 1);
-            if (FE.stopped && ex == &X && x_here && FE.armed) return;   // DKB_FENCE_EARLY: stopped inside the call
+            if (fe_halted(ex)) return;   // DKB_FENCE_EARLY: stopped inside the call
             break;
         case OP_SET_RT: set_rt(ex, a); break;
         case OP_CLEAR_COLOR: clear_color(ex, a); break;
