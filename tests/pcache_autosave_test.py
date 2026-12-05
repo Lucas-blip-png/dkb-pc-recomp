@@ -6,6 +6,7 @@ Compiles the real autosave_once with a fake clock, fake pipeline counts and a fa
 3. Saves stay at least 20 s apart, and nothing is saved when no pipeline was built.
 4. DKB_PCACHE_QUIET=0 saves at the first tick past 20 s, as before.
 5. A save the cache gate refused (pipeline_save(1) returns 0) is retried at the next tick.
+6. GPL stage libraries built into the cache count as builds: a stream of them alone holds the save back.
 """
 import argparse
 import os
@@ -32,7 +33,11 @@ static uint64_t plat_now_ms(void) { return fake_now; }
 static const char *fake_quiet;
 static const char *cfg_get(const char *name) { return !strcmp(name, "DKB_PCACHE_QUIET") ? fake_quiet : NULL; }
 static void rt_log(const char *fmt, ...) { (void)fmt; }
-static struct { int ready; } P = {1};
+enum { LIB_VI, LIB_PR, LIB_FS, LIB_FO };
+static struct { int ready; int lock; struct { uint64_t lib_n[4]; } g; } P = {.ready = 1};
+static int lock_depth;
+static void plat_mutex_lock_shared(int *m) { (void)m; lock_depth++; }
+static void plat_mutex_unlock_shared(int *m) { (void)m; lock_depth--; }
 static struct { uint32_t pend_n; } K;
 static void keys_flush(void) {}
 static void gfx_shader_record_flush(int force) { (void)force; }
@@ -89,6 +94,16 @@ int main(int argc, char **argv) {
         run(150000, 110000, 150000);
         CHECK(saves == 3 && save_at[1] == 120000 && save_at[2] == 140000, "saves at %llu, %llu (%d)",
               (unsigned long long)save_at[1], (unsigned long long)save_at[2], saves);
+    } else if (!strcmp(mode, "libs")) {
+        run(100000, 100000, 100001);   // one pipeline, then stage libraries only, one per tick up to 109.5 s
+        for (; fake_now <= 120000; fake_now += 500) {
+            if (fake_now >= 101000 && fake_now < 110000) P.g.lib_n[fake_now % 1000 ? LIB_PR : LIB_FS]++;
+            P.g.lib_n[LIB_VI]++, P.g.lib_n[LIB_FO]++;   // shaderless libraries: not built into the cache, not counted
+            autosave_once();
+        }
+        CHECK(lock_depth == 0, "P.lock left held");
+        CHECK(saves == 1 && save_at[0] == 112500, "save at %llu (%d saves), not 3 s after the last library",
+              (unsigned long long)save_at[0], saves);
     } else if (!strcmp(mode, "refused")) {
         refuse = 2;
         run(110000, 100000, 100001);
@@ -142,6 +157,9 @@ class PcacheAutosaveTest(unittest.TestCase):
 
     def test_refused_save_retries(self):
         self.scenario('refused')
+
+    def test_stage_libraries_count_as_builds(self):
+        self.scenario('libs')
 
 
 if __name__ == '__main__':

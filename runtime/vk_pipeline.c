@@ -3933,13 +3933,20 @@ static int pipeline_save(int try_only) {
     }
     size_t size = 0;
     void *data = NULL;
-    uint64_t t0 = plat_now_ms();
-    int got = vkGetPipelineCacheData(P.device, P.cache, &size, NULL) == VK_SUCCESS && size && (data = malloc(size)) &&
-              vkGetPipelineCacheData(P.device, P.cache, &size, data) == VK_SUCCESS;
+    uint64_t t0 = qpc();
+    int got = vkGetPipelineCacheData(P.device, P.cache, &size, NULL) == VK_SUCCESS && size;
+    uint64_t t1 = qpc(), t2 = t1;
+    if (got && (data = malloc(size))) {
+        t2 = qpc();
+        got = vkGetPipelineCacheData(P.device, P.cache, &size, data) == VK_SUCCESS;
+    } else {
+        got = 0;
+    }
+    uint64_t t3 = qpc();
     pcache_fetch_end();
-    if (got && (rt_trace & RT_TRACE_PERF))
-        rt_log("vk_pipeline: cache copied for the save: %.1f MiB in %llu ms%s", size / 1048576.0,
-               (unsigned long long)(plat_now_ms() - t0), try_only ? " (autosave)" : "");
+    if (got && (rt_trace & RT_TRACE_PERF))   // the two vkGetPipelineCacheData calls, without the malloc between them
+        rt_log("vk_pipeline: cache copied for the save: %.1f MiB in %.1f ms%s", size / 1048576.0,
+               ((t1 - t0) + (t3 - t2)) / 1e6, try_only ? " (autosave)" : "");
     if (got && !plat_file_write_atomic(P.cache_path, data, size)) rt_log("vk_pipeline: cannot write %s", P.cache_path);
     free(data);
     plat_mutex_unlock(&save_lock);
@@ -3959,12 +3966,14 @@ void vk_pipeline_save(void) {
 
 // The game never shuts the device down (boot.c and the window end the process), so the cache is saved while it
 // runs: at most every 20 s, and only after new pipelines were built. New pipeline keys are appended every 2 s.
-// The save also waits until no new pipeline was built for DKB_PCACHE_QUIET ms (default 3000; 0 saves as soon as one
-// was), or for 2 minutes after the first build since the last save. vkGetPipelineCacheData holds the driver's lock
-// on the cache while it copies it (a 164 MiB cache took about 70 ms on NVIDIA's Linux driver), and a build into the
-// cache waits for that lock. New pipelines come in bursts: opening Bananza's map for the first time builds a few over
-// several frames, the save their count started then ran in the middle of the burst, and the replay waited for a
-// build stuck behind the copy, every thread of the game idle for 80 ms.
+// The save also waits until nothing was built into the cache for DKB_PCACHE_QUIET ms (default 3000; 0 saves as soon as
+// something was), or for 2 minutes after the first build since the last save. vkGetPipelineCacheData holds the
+// driver's lock on the cache while it copies it (75-100 ms for 157-181 MiB on NVIDIA's Linux driver), and a build into
+// the cache waits for that lock. Builds come in bursts: the frame where a Bananza level first draws builds many, and
+// the save that their count set off ran in the middle of the burst and made that frame about 100 ms longer.
+// "Built into the cache" counts the full pipelines and, with GPL, the vertex and fragment stage libraries (lib_create
+// builds them into the same cache): a draw that waits builds its own libraries at once, while the full pipelines,
+// the ones vk_pipeline_stats counts, come later at low priority.
 static void autosave_once(void) {
     static uint64_t last_n, last_ms, last_keys, seen_n, seen_ms, burst_ms;
     static int quiet = -1;
@@ -3974,7 +3983,9 @@ static void autosave_once(void) {
     gfx_shader_record_flush(0);
     VkPipeStats s;
     vk_pipeline_stats(&s);
-    uint64_t n = s.graphics + s.compute;
+    plat_mutex_lock_shared(&P.lock);
+    uint64_t n = s.graphics + s.compute + P.g.lib_n[LIB_PR] + P.g.lib_n[LIB_FS];
+    plat_mutex_unlock_shared(&P.lock);
     if (quiet < 0) {
         const char *e = cfg_get("DKB_PCACHE_QUIET");
         quiet = e && *e ? atoi(e) : 3000;
