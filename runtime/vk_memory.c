@@ -3962,6 +3962,30 @@ static int pre_nwtmp, pre_cwtmp, pre_nstmp, pre_cstmp, pre_cache_valid;
 // snapshot that already holds this part's writes.
 static MRange *pre_wraw, *pre_sraw;
 static int pre_nwraw, pre_cwraw, pre_nsraw, pre_csraw;
+// The ranges the held parts' write-back jobs took since the replay thread last waited for those jobs
+// (vk_mem_mirror_wb_held), sorted by pool and offset and disjoint (replay thread). The write-back thread submits a job
+// when it gets to it, so without a wait its copy can run after a later part wrote the same bytes again and put that
+// part's bytes into guest memory. A differential write-back skips the bytes equal to its snapshot, trusting guest memory
+// to hold them: when one part clears a range and the next writes the old values back, the late held copy leaves the
+// zeros in guest memory and the end of the submission, comparing with a snapshot taken before both parts, skips them.
+// So a part that writes one of these ranges again waits for the jobs before its snapshot (pre_collect_uncovered): their
+// copies then come ahead of it in queue order, and the snapshot stays differential, keeping the CPU writes made
+// meanwhile on the same pages (#485). held_waits counts those waits for the mirror summary.
+static MRange *held_w;
+static int nheld_w;
+static int cheld_w;
+static volatile int64_t held_waits;
+static void wb_jobs_wait(void);
+
+static int held_overlaps(const PoolRec *r, uint64_t a, uint64_t b) {
+    int lo = 0, hi = nheld_w;
+    while (lo < hi) {   // the first range of r ending above a
+        int m = lo + (hi - lo) / 2;
+        if ((uintptr_t)held_w[m].r < (uintptr_t)r || (held_w[m].r == r && held_w[m].off + held_w[m].size <= a)) lo = m + 1;
+        else hi = m;
+    }
+    return lo < nheld_w && held_w[lo].r == r && held_w[lo].off < b;
+}
 static uint32_t pre_cache_upto;
 
 static int pre_find_first_seg(const PreSeg *seg, int n, const PoolRec *r, uint64_t a) {
@@ -7477,7 +7501,7 @@ static void pre_collect_uncovered(uint32_t upto, MRange **wtmp, int *nwtmp, int 
     *nwtmp = 0, *nstmp = 0;
     pre_nwraw = pre_nsraw = 0;
     int nwkill = 0, nskill = 0;
-    int deferred = 0;
+    int deferred = 0, held_hit = 0;
     uint32_t seen_walk = pre_walk_writes;
     uint32_t seen_work = __atomic_load_n(&pre_worker_seq, __ATOMIC_ACQUIRE);
     int locked = mirror_lock_if_shared();
@@ -7502,8 +7526,10 @@ static void pre_collect_uncovered(uint32_t upto, MRange **wtmp, int *nwtmp, int 
             continue;
         }
         wbl[i].pre_scanned = 1;
-        if (a < b && !pre_map_covers(&wpre_map, wbl[i].r, a, b))
+        if (a < b && !pre_map_covers(&wpre_map, wbl[i].r, a, b)) {
+            if (nheld_w && !held_hit) held_hit = held_overlaps(wbl[i].r, a, b);
             range_add(wtmp, nwtmp, cwtmp, wbl[i].r, a, b - a);
+        }
     }
     int s_adv = 1;
     for (int i = stw_scan; i < nstw; i++) {
@@ -7545,8 +7571,10 @@ static void pre_collect_uncovered(uint32_t upto, MRange **wtmp, int *nwtmp, int 
                 continue;
             }
             w->a[i].pre_scanned = 1;
-            if (a < b && !pre_map_covers(&wpre_map, w->a[i].r, a, b))
+            if (a < b && !pre_map_covers(&wpre_map, w->a[i].r, a, b)) {
+                if (nheld_w && !held_hit) held_hit = held_overlaps(w->a[i].r, a, b);
                 range_add(wtmp, nwtmp, cwtmp, w->a[i].r, a, b - a);
+            }
         }
         for (int i = w->scan_s; i < w->ns; i++) {
             if (w->s[i].tag > upto) { w_def = deferred = 1; ss_adv = 0; continue; }
@@ -7569,6 +7597,11 @@ static void pre_collect_uncovered(uint32_t upto, MRange **wtmp, int *nwtmp, int 
     // whose prologue vk_mem_mirror_pending_for skips) loses its stale snapshots too.
     if (nwkill) pre_map_rawify_batch(&wpre_map, wkill, nwkill);
     if (nskill) pre_map_rawify_batch(&spre_map, skill, nskill);
+    if (held_hit) {   // a held job's range written again: its copy goes to the queue before this part's snapshot
+        wb_jobs_wait();
+        nheld_w = 0;
+        __atomic_add_fetch(&held_waits, 1, __ATOMIC_RELAXED);
+    }
     pre_seen_walk_writes = seen_walk;
     pre_seen_worker_seq = seen_work;
     pre_has_deferred = deferred;
@@ -7657,6 +7690,7 @@ static void mirror_begin(void) {
     mirror_diff_cur = RT_KNOB_ON(mirror_diff_mode);
     wpre_map.n = spre_map.n = 0;
     wpre_map.cur = spre_map.cur = NULL;
+    nheld_w = 0;
     npre_pend = pre_end_done = 0;
     pre_sealed_next = 0;
     pre_walk_writes = pre_seen_walk_writes = 0;
@@ -7992,8 +8026,9 @@ static uint64_t wb_take_tagged(MRange *a, int *n, uint32_t upto, MRange **out, i
 // write-back into a command buffer of its own pool and submits it, while the walk goes on: done at the held part's end
 // by the walk, the 13,700 ranges of a held pass in the Hilltop Layer of Surf Hills kept the part off the queue 400 us,
 // while the GPU waited for it. The submission's end (vk_mem_mirror_end) waits for the jobs, so its last part, which
-// signals the fence, follows their copies in queue order. A copy that lands after a later part wrote the same range again
-// copies newer bytes, and that write is noted again with its own tag and copied at its own time.
+// signals the fence, follows their copies in queue order. A later part of the same submission that writes one of a job's
+// ranges again first waits for the jobs (held_w, pre_collect_uncovered), so a copy never lands after it: copying its
+// bytes would leave guest memory unlike the snapshot its own differential write-back compares with.
 typedef struct { uint64_t fence; uint32_t upto, sub; uint64_t min_bytes; MRange *own; int nown; PreSeg *pre; int npre; int took_locals; } WbJob;
 #define WB_JOBS 16
 static struct {
@@ -8131,7 +8166,9 @@ void vk_mem_mirror_wb_held(uint64_t fence, uint32_t upto, uint64_t min_bytes) {
     WbJob j = {fence, upto, msub, min_bytes, NULL, 0, NULL, 0, 0};
     int cown = 0;
     if (wb_take_tagged(wbl, &nwbl, upto, &j.own, &j.nown, &cown)) wbl_scan = 0;
-    if (mirror_diff_cur && wpre_map.n) {
+    // The slice threads' lists are taken here even with no snapshot yet, so that held_w holds every range this job
+    // writes back (the write-back thread would otherwise take some later, unseen by the replay thread).
+    if (mirror_diff_cur) {
         for (WbLocal *w = __atomic_load_n(&wb_locals, __ATOMIC_ACQUIRE); w; w = w->next) {
             plat_mutex_lock(&w->lock);
             if (wb_take_tagged(w->a, &w->n, upto, &j.own, &j.nown, &cown)) w->scan_a = 0;
@@ -8142,6 +8179,10 @@ void vk_mem_mirror_wb_held(uint64_t fence, uint32_t upto, uint64_t min_bytes) {
         PreMap taken = {0};
         pre_cut_copy(&wpre_map, j.own, j.nown, &taken);
         j.pre = taken.seg, j.npre = taken.n;
+        while (cheld_w < nheld_w + j.nown) grow((void **)&held_w, &cheld_w, sizeof *held_w);
+        memcpy(held_w + nheld_w, j.own, (size_t)j.nown * sizeof *held_w);
+        nheld_w += j.nown;
+        mr_normalize(&held_w, &nheld_w);
     }
     plat_mutex_lock(&WB.lock);
     if (!WB.t) {
@@ -8201,6 +8242,7 @@ int vk_mem_mirror_end(VkCommandBuffer cb, uint64_t fence) {
                  VK_ACCESS_2_HOST_READ_BIT | VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
         nwbl = 0;
     }
+    nheld_w = 0;
     if (st_cur) {   // from here on the job's ranges keep the next submissions' uploads off those bytes
         plat_mutex_lock(&st_lock);
         st_cur->ended = 1;
@@ -8284,14 +8326,14 @@ static void mirror_log(uint64_t frame) {
     rt_log("mem: mirror frame %llu: pools %lld, %.1f MiB device-local; stay imported: budget %lld (%.1f MiB), untracked "
            "%lld, overlapping %lld, failed %lld; per frame: submits %.2f, syncs %.1f, upload %.3f MiB in %.1f ranges, "
            "first use %.2f pools %.3f MiB, own GPU writes not copied in %.3f MiB, write-back %.3f MiB in %.1f ranges "
-           "(before the end: %.2f command buffers, %.3f MiB), flush calls %.1f (%.3f MiB), queries %.1f pre-snap (%.1f MiB) + %.1f sync, "
+           "(before the end: %.2f command buffers, %.3f MiB, waits for them %.2f), flush calls %.1f (%.3f MiB), queries %.1f pre-snap (%.1f MiB) + %.1f sync, "
            "prologues %.2f (cpu %.3f ms), tracking cpu %.3f ms (pre-snap %.3f, syncs %.3f), sync snaps %.1f MiB, "
            "pre-snapped pools %.1f (used %.1f, unused %.1f MiB)%s",
            (unsigned long long)frame, (long long)m_live_n, m_live_bytes / M, (long long)m_refused_n[MR_BUDGET],
            m_refused_bytes[MR_BUDGET] / M, (long long)m_refused_n[MR_UNTRACKED], (long long)m_refused_n[MR_OVERLAP],
            (long long)m_refused_n[MR_ALLOC], a.subs / f, a.syncs / f, a.upload_bytes / f / M, a.upload_copies / f,
            a.first_n / f, a.first_bytes / f / M, a.own_bytes / f / M, a.wb_bytes / f / M, a.wb_copies / f,
-           a.early_n / f, a.early_bytes / f / M, fc / f, fb / f / M,
+           a.early_n / f, a.early_bytes / f / M, (double)plat_xchg64(&held_waits, 0) / f, fc / f, fb / f / M,
            a.presnap_queries / f, a.presnap_bytes / f / M, a.sync_queries / f, a.prologues / f, qpc_ms(a.pro_t) / f,
            qpc_ms(a.presnap_t + a.sync_t) / f,
            qpc_ms(a.presnap_t) / f, qpc_ms(a.sync_t) / f, a.sync_bytes / f / M, a.presnap_pools / f, a.presnap_used / f,
