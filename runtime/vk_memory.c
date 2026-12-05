@@ -1646,6 +1646,8 @@ static uint64_t snap_regions(uint64_t r0, uint64_t r1, uint32_t epoch) {
 
 int vk_mem_changed_snap(uint64_t addr, uint64_t size, uint32_t since, uint32_t epoch, uint32_t *now) {
     if (!size) { *now = since; return 0; }
+    // With DKB_WB_LAZY (Linux, off by default) this copy into a region already snapped in this epoch is stamped only
+    // at the next snapshot, newer than a render stamped from this one (vk_texture.c gpu_written_entry)
     wb_open(addr, size);
     uint64_t lo = addr & ~0xfffull, hi = (addr + size + 0xfff) & ~0xfffull;
     uint64_t r0 = lo >> SNAP_SHIFT, r1 = (hi - 1) >> SNAP_SHIFT;
