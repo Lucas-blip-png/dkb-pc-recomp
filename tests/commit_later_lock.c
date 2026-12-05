@@ -33,6 +33,10 @@ void rt_log(const char *fmt, ...) {
     (void)fmt;
 }
 
+// memory.c written_pages reads DKB_WW_FAST through rt_knob; the stubs answer the default (on, never an A/B block).
+int rt_ab(void) { return 0; }
+int rt_knob(const char *name, const char *def) { (void)name; return def && def[0] == '1'; }
+
 void rt_fatal(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
