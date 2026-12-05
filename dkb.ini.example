@@ -497,7 +497,8 @@
 # wb_ahead = 0
 # Signals the game's frame fence before the temporal upscaler (FSR 4, FSR 3.1, DLSS) and the passes after it, when they
 # write nothing the game reads, so the next frame does not wait for them (docs/dkb-testing.md, DKB_FENCE_EARLY). Only
-# with the replay on the submitting thread and shadow storage (Linux). 0 off, 1 on, ab alternates with DKB_AB's blocks.
+# with the replay on the submitting thread, shadow storage (Linux) and objmv = 0. 0 off, 1 on, ab alternates with DKB_AB's
+# blocks.
 # fence_early = 0
 # Extra lines in the log, comma separated: svc, host, ipc, fs, gfx, perf, sched, audio, present or all. The menu's
 # Performance log sets perf (frame timings). Default: none.

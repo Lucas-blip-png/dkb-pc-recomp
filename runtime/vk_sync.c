@@ -1000,6 +1000,9 @@ static int fe_ready(void) {
         const char *why = NULL;
         if (m && vk_replay_async()) why = "the replay is asynchronous (DKB_REPLAY_ASYNC)";
         else if (m && !vk_mem_shadow_on()) why = "no shadow storage (the GPU would read guest memory itself)";
+        // vk_exec.c vk_exec_fe_arm never arms while the object store is on; read the setting itself, since
+        // vk_objmv_on is set only at the replay's first submission.
+        else if (m && nvn_ubo_obj_on()) why = "object motion vectors are on (DKB_OBJMV, on by default: objmv = 0 turns them off)";
         if (why) rt_log("vk: DKB_FENCE_EARLY off: %s", why), m = 0;
         else if (m)
             rt_log("vk: DKB_FENCE_EARLY=%s: the guest's fence before the upscaler and the passes after it, when they write "
