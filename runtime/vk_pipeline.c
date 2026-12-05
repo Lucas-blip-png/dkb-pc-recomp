@@ -2602,6 +2602,8 @@ int vk_pipeline_async_on(void) { return A.on; }
 
 // A draw needs a pipeline a prebuild job owns: the job moves to the draw queue, or its worker to normal priority.
 // Caller holds P.lock.
+static void lb_promote(void);
+
 static void promote(Pipe *p) {
     Job *j = p->job;
     if (!j || !j->low) return;
@@ -2867,6 +2869,7 @@ static VkPipeline graphics(const VkPipeState *s, const VkPipeInfo **info, int as
     }
     if (p && p->building && !p->info.pipeline) {
         promote(p);
+        lb_promote();
         // Only a one-shot draw (ONESHOT_WAIT_MS, seconds) steals: a full-screen draw's budget is a few ms, and a stolen
         // build cannot be cut short, so stealing there would turn the budget's skip into a whole cold build.
         if (wait_ms >= 1000 && !P.gpl) job_steal(p);   // create_graphics counts its build as the render thread's pipeline time
@@ -3153,6 +3156,17 @@ static struct {
     uint64_t sig;                                      // FNV-1a of shader-prepared.bin: a new list starts over
 } LB = {.stat = PLAT_MUTEX_INIT};
 
+// The replay or a draw is about to wait for a build. A boot prebuild thread at PLAT_PRIO_IDLE may be inside the driver
+// holding a lock that build needs: Intel's Windows driver serialises builds into one pipeline cache, and on a loaded
+// 4-core laptop the idle thread got no CPU until Windows' starvation boost, so the replay waited 3-13 s per compute
+// pipeline (#645) while the prebuild never finished. Raised to normal, it ends its current build at once; lb_unlock
+// takes it back to idle after that build.
+static void lb_promote(void) {
+    if (!LB.idle || !__atomic_load_n(&LB.running, __ATOMIC_RELAXED)) return;
+    for (int i = 0; i < LB.threads; i++)
+        if (LB.th[i]) plat_thread_set_priority(LB.th[i], PLAT_PRIO_NORMAL);
+}
+
 VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info) {
     if (info) *info = NULL;
     if (!cs || !ensure_init()) return VK_NULL_HANDLE;
@@ -3169,6 +3183,7 @@ VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info) {
         VkPipeline pipe = VK_NULL_HANDLE;
         if (!why) {
             plat_mutex_unlock(&P.lock);
+            lb_promote();
             uint64_t p0 = perf_begin(), t0 = qpc();
             pipe = compute_create(cs, l);
             perf_end(PERF_PIPE, p0);
@@ -3924,7 +3939,12 @@ static int pipeline_save(int try_only) {
     return 1;
 }
 
+// Every caller is an exit (the window closed, Quit game, the guest's exit): the boot prebuild stops after its current
+// build, raised so that build ends now. The blocking save below waits until no build runs on the gated drivers, and an
+// idle-priority build on a loaded CPU kept Quit game from ending the process (#645).
 void vk_pipeline_save(void) {
+    plat_xchg32(&LB.stop, 1);
+    lb_promote();
     pipeline_save(0);
 }
 
