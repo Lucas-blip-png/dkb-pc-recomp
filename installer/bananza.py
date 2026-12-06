@@ -1507,14 +1507,15 @@ class Dlss(Step):
 class Renhdrum(Step):
     """RenHDrum's renhdrum.dll and its license files next to dkb.exe (installer/renhdrum.py), on Windows. The library
     is MIT OR Apache-2.0, so nothing is asked; the game loads it only while renhdrum = auto (F1 > Controls). A failed
-    download warns and setup goes on without it; the next setup tries again."""
+    download warns and setup goes on without it; the next setup tries again. --renhdrum off, recorded as
+    state['renhdrum'] = 'off' so a later setup keeps it, fetches nothing and leaves files already there untouched."""
     id = 'dkb_renhdrum'
 
     def key(self, ctx):
-        return digest('renhdrum', renhdrum.TAG)
+        return digest('renhdrum', renhdrum.TAG, ctx.state.get('renhdrum') or 'on')
 
     def current(self, ctx, record):
-        if not fsr4_platform():
+        if not fsr4_platform() or ctx.state.get('renhdrum') == 'off':
             return True
         try:   # sizes only here; verify hashes them
             return record.get('files') is True and all(
@@ -1523,11 +1524,14 @@ class Renhdrum(Step):
             return False
 
     def verify(self, ctx, record):
-        return not fsr4_platform() or renhdrum.installed(ctx.dest)
+        return not fsr4_platform() or ctx.state.get('renhdrum') == 'off' or renhdrum.installed(ctx.dest)
 
     def run(self, ctx):
         if not fsr4_platform():
             ctx.reporter.log('renhdrum: renhdrum.dll is for Windows only; nothing fetched')
+            return {'files': False}
+        if ctx.state.get('renhdrum') == 'off':
+            ctx.reporter.log('renhdrum: turned off; nothing fetched, files already there stay')
             return {'files': False}
         for _, name, _, _ in renhdrum.FILES:
             ensure_plain(ctx.dest / name)
@@ -1915,6 +1919,11 @@ def main(options):
         elif ctx.state.get('dlss') not in (None, dlss.TAG):
             ctx.state.pop('dlss', None)   # accepted for another release: its license is to be accepted again
             rep.warning('warn.dkb_dlss_new_release', release=dlss.TAG)
+        choice = getattr(options, 'renhdrum', None)   # on (the default) or off: recorded, so a later setup keeps it
+        if choice == 'off':
+            ctx.state['renhdrum'] = 'off'
+        elif choice == 'on':
+            ctx.state.pop('renhdrum', None)
         unpack_mod_zips(dest, rep)   # before the steps: a zip's code patches count in this run
         steps = all_steps()
         rep.emit('start', release=layout.release, mode=ctx.mode, dev=layout.dev, dest=str(dest), log=str(log),

@@ -690,6 +690,27 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
         self.assertIn('warn.dkb_renhdrum_failed', [e.get('id') for e in events if e['type'] == 'warning'])
         self.assertFalse(b.statefile.load(self.dest, b.STATE)['steps']['dkb_renhdrum']['files'])
 
+    def test_renhdrum_off_fetches_nothing_and_keeps_files(self):
+        # --renhdrum off is recorded (a later setup without the flag keeps it), fetches nothing and leaves a
+        # renhdrum.dll already in the folder byte for byte; on turns the download back on.
+        fetched = []
+        platform = patch.object(b, 'fsr4_platform', return_value=True)
+        platform.start()
+        self.addCleanup(platform.stop)
+        with patch.object(b.renhdrum, 'fetch', side_effect=lambda *a, **k: fetched.append(a)):
+            self.options.renhdrum = 'off'
+            self.assertEqual(self.run_install()[0], 0)
+            (self.dest / 'renhdrum.dll').write_bytes(b'user managed')
+            self.options.renhdrum = None
+            self.assertEqual(self.run_install()[0], 0)
+            self.assertEqual(fetched, [])
+            self.assertEqual(b.statefile.load(self.dest, b.STATE)['renhdrum'], 'off')
+            self.assertEqual((self.dest / 'renhdrum.dll').read_bytes(), b'user managed')
+            self.options.renhdrum = 'on'
+            self.assertEqual(self.run_install()[0], 0)
+            self.assertEqual(len(fetched), 1)
+            self.assertNotIn('renhdrum', b.statefile.load(self.dest, b.STATE))
+
     def test_dlss_only_after_accept(self):
         # Without --dlss nothing is fetched; accept fetches into the install folder and records the release, which a
         # later setup keeps without asking again; a failed fetch warns and is tried again; off stops it.

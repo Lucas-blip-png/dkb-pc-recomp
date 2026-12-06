@@ -523,13 +523,13 @@ which were done and on what:
 
 [RenHDrum](https://github.com/trzz1214/RenHDrum) plays the game's HD vibration on a DualSense (USB or Bluetooth HD
 haptics), a Switch Pro Controller (HD rumble) and an Xbox pad (four motors). The setup downloads `renhdrum.dll` from the
-[RenHDrum v0.7.0 release](https://github.com/trzz1214/RenHDrum/releases/tag/v0.7.0) next to `dkb.exe` with its license files.
+[RenHDrum v0.7.2 release](https://github.com/trzz1214/RenHDrum/releases/tag/v0.7.2) next to `dkb.exe` with its license files.
 The installer verifies each file against its pinned SHA-256 (`installer/renhdrum.py`). A
-failed download is a warning and the game runs without it. For a portable copy, download it from that release yourself
+failed download is a warning and the game runs without it. `--renhdrum off` (the window's "Download RenHDrum" box) stops fetching it and leaves files already there alone. For a portable copy, download it from that release yourself
 and put it next to `dkb.exe`. The setting is also in F1 > Controls (Detailed haptics). At start-up the log has
 the line `input: RenHDrum loaded (...)`, `input: RenHDrum not used (<reason>)` or `input: RenHDrum off (...)`.
 
-- `renhdrum = auto` (`DKB_RENHDRUM`, or F1 > Controls) enables the 0.7.x bridge. Use the pinned 0.7.0 DLL.
+- `renhdrum = auto` (`DKB_RENHDRUM`, or F1 > Controls) enables the 0.7.x bridge. Use the pinned 0.7.2 DLL.
   Later 0.x versions can pass the version check, but their compatibility is unverified. A missing DLL or one that
   fails the version check falls back to normal rumble. The default is `renhdrum = off` because some
   third-party pads drop their connection on receiving HD packets. Restart the game to apply a change.
