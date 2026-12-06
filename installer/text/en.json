@@ -302,7 +302,7 @@
  "step.dkb_translator": "Preparing the shader translator",
  "step.dkb_shaders": "Translating the game's shaders (once, a few minutes)",
  "step.dkb_wide": "Preparing UltraWide and 16:10 backgrounds and HUD layouts",
- "info.dkb_wide_skipped": "INFO: UltraWide & 16:10 layout generation skipped by user; existing folders are preserved.",
+ "dkb.info.wide_layouts_skipped": "INFO: UltraWide & 16:10 layout generation skipped by user; existing folders are preserved.",
  "warn.dkb_wide_failed": "Ultrawide layout generation failed (exit code {code}); setup will continue without installing new overlays. Existing overlays are unchanged. Details: {log}. Rerun setup to retry.",
  "step.dkb_prompts": "Preparing controller button prompts",
  "warn.dkb_prompts_failed": "Some controller button prompts could not be prepared (exit code {code}). Setup will continue. Details: {log}. Rerun setup to retry.",

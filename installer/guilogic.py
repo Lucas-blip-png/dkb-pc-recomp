@@ -729,6 +729,8 @@ def describe_event(cat, e):
         elif e.get('reason'):
             text += f' ({e["reason"]})'
         return text
+    if kind == 'info':
+        return cat(e['id'], **(e.get('params') or {}))
     if kind == 'progress':
         text = cat(f'phase.{e["step"]}.{e["phase"]}')
         if e.get('total'):

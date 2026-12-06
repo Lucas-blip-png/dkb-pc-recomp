@@ -1307,7 +1307,7 @@ class WideLayouts(Step):
 
     def on_skip(self, ctx, reason):
         if reason == 'disabled':
-            ctx.reporter.log(render(ctx.reporter.catalog, 'info.dkb_wide_skipped'))
+            ctx.reporter.info('dkb.info.wide_layouts_skipped')
 
     def key(self, ctx):
         return digest(ctx.keys['dkb_data'], ctx.info['game'], WIDE_SIZES, TALL_SIZES,

@@ -51,6 +51,12 @@ def fold(*events):
 
 
 class ParseTest(unittest.TestCase):
+    def test_bananza_info_event_appears_in_the_window_log(self):
+        event = {'type': 'info', 'id': 'dkb.info.wide_layouts_skipped', 'params': {}}
+        self.assertEqual(
+            describe_event(Catalog('en', 'bananza'), event),
+            'INFO: UltraWide & 16:10 layout generation skipped by user; existing folders are preserved.')
+
     def test_event_line(self):
         self.assertEqual(parse_line('{"type": "step", "step": "check", "state": "started"}\n')['step'], 'check')
 
