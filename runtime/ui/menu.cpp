@@ -676,8 +676,7 @@ static void row_gpu(void) {
     opt_choice_list("DKB_GPU_INDEX", UI_MENU_GPU, vals, names, g_gpu_n + 1, UI_MENU_GPU_DESC);
 }
 
-// The game language: one entry per language offered (a Switch code that names it), each under its own name. Portuguese
-// is Brazilian only: Bananza ships Mals/USpt and no EUpt.
+// The game language: one entry per language offered (a Switch code that names it), each under its own name.
 static void row_game_lang(void) {
     static const struct { const char *code; UiTextId name; } langs[] = {
         {"en-US", UI_MENU_LANGNAME_EN}, {"ja", UI_MENU_LANGNAME_JA}, {"fr", UI_MENU_LANGNAME_FR},
