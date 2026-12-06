@@ -474,6 +474,9 @@ int vk_mem_changed(uint64_t addr, uint64_t size, uint32_t since, uint32_t *now);
 // this epoch (a guest submission). For checks that may see writes made during the epoch one epoch late.
 int vk_mem_changed_snap(uint64_t addr, uint64_t size, uint32_t since, uint32_t epoch, uint32_t *now);
 void vk_mem_snap_stats(uint64_t *checks, uint64_t *calls, uint64_t *untracked);   // since the last call
+// Without a write watch (macOS): the regions over [addr, addr+size) are candidates for the next freeze pass, because
+// a texture there kept the bytes of its last upload (vk_memory.c WW_NONE). Elsewhere it does nothing.
+void vk_mem_freeze_hint(uint64_t addr, uint64_t size);
 
 // Upload batch: one command buffer on gfx_queue that texture uploads and texel copies record into. begin/end bracket
 // the recording (recursive lock); vk_staging (between them) returns a mapped host buffer that lives until the batch
@@ -932,6 +935,8 @@ typedef struct {
     // Descriptor update template per set (vk_pipeline.c make_tpl): reads one VkDescSlot per descriptor, in binding order,
     // from the start of the set's descriptors. VK_NULL_HANDLE: the set is written with VkWriteDescriptorSet structs.
     VkDescriptorUpdateTemplate tpl[2];
+    int ssbo_len;                          // compute push set: push each storage buffer's bound range as a push constant
+                                           // at its binding (spirv_ssbo_len.h), where the stage reads its lengths
 } VkPipeInfo;
 // One descriptor of the packed array a descriptor update template reads (VkPipeInfo.tpl), 24 bytes for every type; the
 // bytes a type leaves unused are zero, so equal descriptors compare equal byte for byte.
@@ -1003,5 +1008,40 @@ void vk_clear_stencil_masked(VkCommandBuffer cb, VkFormat format, uint32_t sampl
                              VkImageView view, uint32_t width, uint32_t height, VkRect2D scissor,
                              uint32_t mask, uint32_t value);
 void vk_clear_shutdown(VkDevice device);   // after device idle, before destroying the device
+
+#ifdef __APPLE__
+// On macOS the queue calls of every file that includes vk.h go to the driver's own entry points (vkGetDeviceProcAddr,
+// set right after the device is made; the loader's exported functions until then), not through the loader's
+// trampolines, which find the driver's function through the dispatch pointer the loader keeps in the first word of
+// the handle. MoltenVK writes its own marker back into that word whenever it names the object in a report to a
+// messenger (MVKVulkanAPIObject getVkHandle), and it reports a failed command buffer on the queue from its completion
+// thread: the next vkQueueSubmit through the loader then read the marker as a pointer and crashed (in libvulkan
+// vkQueueSubmit, reading 0x1cdc0de). vk_device.c mvk_report_cb puts the word back for the device's handles it is told
+// about; the queue, which the submitting threads use while MoltenVK reports, needs no word. Other platforms keep the
+// loader's functions.
+typedef struct {
+    PFN_vkQueueSubmit submit;
+    PFN_vkQueueSubmit2 submit2;
+    PFN_vkQueueWaitIdle wait_idle;
+    PFN_vkQueuePresentKHR present;
+} VkQueueFns;
+extern VkQueueFns vk_queue_fns;
+static inline VkResult vk_queue_submit(VkQueue q, uint32_t n, const VkSubmitInfo *s, VkFence f) {
+    return vk_queue_fns.submit ? vk_queue_fns.submit(q, n, s, f) : (vkQueueSubmit)(q, n, s, f);
+}
+static inline VkResult vk_queue_submit2(VkQueue q, uint32_t n, const VkSubmitInfo2 *s, VkFence f) {
+    return vk_queue_fns.submit2 ? vk_queue_fns.submit2(q, n, s, f) : (vkQueueSubmit2)(q, n, s, f);
+}
+static inline VkResult vk_queue_wait_idle(VkQueue q) {
+    return vk_queue_fns.wait_idle ? vk_queue_fns.wait_idle(q) : (vkQueueWaitIdle)(q);
+}
+static inline VkResult vk_queue_present(VkQueue q, const VkPresentInfoKHR *p) {
+    return vk_queue_fns.present ? vk_queue_fns.present(q, p) : (vkQueuePresentKHR)(q, p);
+}
+#define vkQueueSubmit(q, n, s, f) vk_queue_submit(q, n, s, f)
+#define vkQueueSubmit2(q, n, s, f) vk_queue_submit2(q, n, s, f)
+#define vkQueueWaitIdle(q) vk_queue_wait_idle(q)
+#define vkQueuePresentKHR(q, p) vk_queue_present(q, p)
+#endif
 
 #include "vk_rec.h"   // last: its macros route the vkCmd* calls of every file that includes vk.h

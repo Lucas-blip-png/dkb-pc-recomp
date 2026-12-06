@@ -1057,7 +1057,7 @@ static int untracked_same(Tex *e, int ch) {
     uint64_t h = storage_hash(e);
     int same = e->hashed && e->uploaded && h == e->chash;
     e->chash = h, e->hashed = 1;
-    if (same) n_hash_kept++;
+    if (same) n_hash_kept++, vk_mem_freeze_hint(e->pub.addr, e->t.L.size);   // frozen, the next checks skip the hash
     return same;
 }
 
