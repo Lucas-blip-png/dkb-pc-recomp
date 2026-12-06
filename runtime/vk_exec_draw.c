@@ -132,15 +132,22 @@
 
 enum { W_PROGRAM, W_SHADER, W_PIPELINE, W_NO_VS, W_INDEX, W_UB, W_BIND, W_SSBO_ALIGN, W_SSBO_SLOT, W_RESTART, W_INDIRECT, W_FAULT_SKIP, W_FAULT_SKIP2, W_SKIP_VS, W_SKIP_FS, W_SKIP_CS, W_RESET, W_GEOMETRY, W_LIST_RESTART, W_COUNT };
 
+// Logs the first time a key comes, and again when its count reaches 10, 100, 1000 and so on, so the log says how
+// many draws or dispatches each reason dropped, not only that one did. The arguments of the later lines are those of
+// the call that reached the count.
 static void warn_once(int key, const char *fmt, ...) {
-    static volatile int32_t seen[W_COUNT];
-    if (__atomic_exchange_n(&seen[key], 1, __ATOMIC_RELAXED)) return;
+    static volatile uint64_t count[W_COUNT];
+    uint64_t c = __atomic_add_fetch(&count[key], 1, __ATOMIC_RELAXED), p = 1;
+    while (p < c && p <= UINT64_MAX / 10) p *= 10;
+    if (p != c) return;
     char msg[256];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(msg, sizeof msg, fmt, ap);
     va_end(ap);
-    rt_log("vk: %s (logged once)", msg);
+    if (c == 1) rt_log("vk: %s (first time; logged again at 10, 100, 1000... times)", msg);
+    else rt_log("vk: %s (%llu times so far, at frame %llu)", msg, (unsigned long long)c,
+                (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED));
 }
 
 static void *grow(void *p, int *cap, size_t elem) {
