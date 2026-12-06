@@ -59,7 +59,7 @@ enum { PAR_WHY_UNSEEN, PAR_WHY_NONE, PAR_WHY_NEW, PAR_WHY_SMALL, PAR_WHY_BANNED,
 // twin: the texture ids (of the pool the pass sampled them from) whose depth twins par_start copies before the pass
 // begins (vk_exec_draw_twins_copy), learned from the slices that needed one (vk_exec_par_twin).
 #define PAR_TWINS 4
-typedef struct { uint64_t sig; uint32_t draws; uint8_t banned, ntwin; uint32_t twin[PAR_TWINS]; } ParHist;
+typedef struct { uint64_t sig; uint32_t draws; uint8_t banned, ntwin, fbneed; uint32_t twin[PAR_TWINS]; } ParHist;
 typedef struct { int n; uint32_t id[PAR_TWINS]; } ParTwins;
 // The depth twins the replay thread copied for an unsliced pass (vk_exec_draw.c twin_prepare), kept for its target
 // set's history until the pass ends (vk_exec_pass_end): its next sliced pass copies them ahead, and its slices do not
@@ -184,6 +184,11 @@ static struct {
     VkQueryControlFlags oq_flags;
     uint8_t dlss_done;                           // vk_dlss_scene_draw settled for this pass (captured or ineligible)
     uint8_t inline_binds;                        // 1: par_bind_op handles binds inline (0 when DKB_DRAW_PROFILE is on)
+    uint8_t fbchk;                               // DKB_PAR_FB: the collection checks draws for feedback restarts (par_fb_stop)
+    uint32_t fbd;                                // with fbchk: attachments the collected draws of this pass may have written
+    uint32_t fball;                              // with fbchk: the pass's attachments (fbd can grow no further)
+    uint32_t sfb[PAR_MAX_SLICES];                // each slice's starting fb_dirty (0x1ff without fbchk: all written)
+    uint8_t schk[PAR_MAX_SLICES];                // each slice's collection had fbchk
 } PC;
 
 // A recording thread's secondary command buffers: its own pool (pools are used by one thread at a time) and the ones whose
@@ -2053,8 +2058,17 @@ static void par_log(void) {
 // hazard: a target set is left unsliced after PAR_BAN_AFTER of those, and at once after a draw that stores over a
 // uniform snapshot copy, which makes later bindings depend on the draw order (vk_exec_par_order_hazard).
 static int par_collecting(void) { return PC.on; }
-void vk_exec_par_hazard(void) { if (!par_hazard) par_hazard = 1; }
-void vk_exec_par_order_hazard(void) { if (par_hazard < 2) par_hazard = 2; }
+// DKB_PAR_FB: inside a feedback restart (par_fbsite), and whether the slice met a hazard from anything else (par_nonfb).
+static _Thread_local int par_fbsite, par_nonfb;
+void vk_exec_par_fb_site(int on) { par_fbsite = on; }
+void vk_exec_par_hazard(void) {
+    if (!par_fbsite) par_nonfb = 1;
+    if (!par_hazard) par_hazard = 1;
+}
+void vk_exec_par_order_hazard(void) {
+    par_nonfb = 1;
+    if (par_hazard < 2) par_hazard = 2;
+}
 void vk_exec_par_twin_seen(VkExec *ex, uint32_t id) {
     if (!par_mode || ex != &X) return;
     uint64_t sig = par_sig(ex);
@@ -2272,6 +2286,48 @@ static int par_threads(void) {
     return par_mode;
 }
 
+// DKB_PAR_FB (off by default; 1 on, ab: on in the B blocks of DKB_AB), only with VK_FEEDBACK_RESTART (RADV's default):
+// a slice starts with every attachment counted as written (par_record), so the first of its draws that samples an
+// attachment of the pass asks for a pass restart, which a slice cannot make: a hazard, and after PAR_BAN_AFTER of them
+// the target set is never sliced again. On the heavy wide view of Bananza 3.2.0 (RX 7900 XT, RADV) that left the two
+// biggest passes, about 2,900 of 7,900 draws a frame, on the submitting thread for the rest of the run, banned within
+// three frames of the level loading (the hazards came from vk_exec_pass_end in pass_restart, called by
+// vk_exec_draw.c feedback_prepare).
+// With it on, the collection keeps what the draws it took may have written (vk_exec_draw_fb_writes: feedback_written's
+// rule with the draw's fragment shader outputs, every output while the shader is not known) and asks each draw which attachments
+// its fragment shader samples (vk_exec_draw_fb_sampled). A draw that samples one of those ends the collection before
+// it, and starts the next one: the pass ends behind the slices and begins again behind the full barrier of
+// vk_exec_pass_begin, which is the restart the unsliced replay makes there (feedback_prepare), and its slices start
+// from what the collection knows (sfb) instead of all attachments. In the A blocks of ab, a target set whose
+// collection stopped that way is refused like a banned one (fbneed), which is the steady state without the switch,
+// minus the hazards' dropped restarts.
+static int par_fb_mode = -1;
+static _Thread_local int par_fb_stop;   // the collection ended before a draw that restarts the pass: start the next at it
+static uint64_t par_fb_stops, par_fb_refused, par_fb_small;
+static int par_fb_knob(void) {
+    if (par_fb_mode < 0) {
+        int m = rt_knob("PAR_FB", "0");
+        if (m && vk_ctx()->feedback != VK_FEEDBACK_RESTART) m = 0;
+        if (m) rt_log("vk: a sliced pass's collection ends before a draw that samples an attachment its draws may have "
+                      "written, and its slices start from those writes (DKB_PAR_FB=%s)", m == 2 ? "ab" : "1");
+        par_fb_mode = m;
+    }
+    return par_fb_mode;
+}
+
+// par_take, par_collect_walk: 1 when the draw at ex ends the collection (DKB_PAR_FB); else the draw's writes are added.
+static inline int par_fb_check(VkExec *ex) {
+    if (!PC.fbchk) return 0;
+    if (PC.draws && PC.fbd && (vk_exec_draw_fb_sampled(ex) & PC.fbd)) {   // never at the first draw: it starts the collection
+        ParHist *e = par_find(PC.sig, 0);
+        if (e) e->fbneed = 1;
+        par_fb_stops++;
+        par_fb_stop = 1;
+        return 1;
+    }
+    return 0;
+}
+
 static int par_start(VkExec *ex) {
     par_threads();
     // An open pass (a clear opened it) can still be sliced: it is ended and opened again below. One look per pass.
@@ -2293,6 +2349,16 @@ static int par_start(VkExec *ex) {
     if (!e) return pass_why = PAR_WHY_NEW, par_no[0]++, 0;
     if (e->draws < PAR_MIN_DRAWS) return pass_why = PAR_WHY_SMALL, par_no[0]++, 0;
     if (e->banned >= PAR_BAN_AFTER) return pass_why = PAR_WHY_BANNED, par_no[1]++, 0;
+    int fbm = par_fb_knob();
+    if (fbm && e->fbneed && !RT_KNOB_ON(fbm)) return pass_why = PAR_WHY_BANNED, par_no[1]++, par_fb_refused++, 0;
+    // A set whose collections end at feedback restarts comes in pieces, and after the big one Bananza's G-buffer pass
+    // has a run of pieces of 10-30 draws (a draw samples the depth the draws before it wrote): slicing those cost more
+    // than they took (2.3 ms a frame more replay on that view). Such a set's piece is sliced only when the same piece
+    // took PAR_MIN_DRAWS or more the last time (par_expect, kept for those only).
+    if (fbm && e->fbneed) {
+        uint32_t *px = par_expect(par_piece_key(sig, 0), 0);
+        if (!px || *px < PAR_MIN_DRAWS) return pass_why = PAR_WHY_SMALL, par_no[0]++, par_fb_small++, 0;
+    }
     if (ex->pass_noatt) return pass_why = PAR_WHY_NOATT, par_no[2]++, 0;
     // Before the restart below: a device that cannot inherit queries must not lose the open pass for nothing.
     if (!vk_exec_oq_sliceable()) return pass_why = PAR_WHY_QUERY, pass_tried = 1, par_skipped_oq++, 0;
@@ -2350,6 +2416,11 @@ static int par_start(VkExec *ex) {
     PC.on = 1, PC.sig = sig, PC.draws = 0, PC.twin = known;
     PC.dlss_done = 0, PC.inline_binds = (uint8_t)vk_exec_draw_inline_ok(ex);
     PC.slice_size = PC.slice_draws = par_size();   // the first draw starts a slice
+    // ab: the A blocks collect as without the switch (no check), apart from refusing the fbneed sets above.
+    PC.fbchk = (uint8_t)(fbm && RT_KNOB_ON(fbm)), PC.fbd = ex->fb_dirty;   // 0: the pass has just begun
+    PC.fball = ex->depth.image ? 0x100 : 0;
+    for (uint32_t i = 0; i < ex->pass_ncolor && i < 8; i++)
+        if (ex->color[i].image) PC.fball |= 1u << i;
     par_t0 = kern_now_ns();
     par_wake_workers();   // they spin while the pass is collected
     return 1;
@@ -2520,6 +2591,7 @@ static int par_take(VkExec *ex, const op_hdr *h, const void *a) {
     // (par_indirect) brings that back.
     case OP_DRAW: case OP_DRAW_IDX: case OP_DRAW_IDX_IND:
         if (h->op == OP_DRAW_IDX_IND && !par_indirect()) return 0;
+        if (par_fb_check(ex)) return 0;
         if (PC.slice_draws >= PC.slice_size && PC.nslices < PAR_MAX_SLICES) {
             // A new slice starts at this draw, from ex as it is now; the one before is complete and goes to the workers.
             if (PC.nslices > PC.s0) par_publish();
@@ -2530,10 +2602,12 @@ static int par_take(VkExec *ex, const op_hdr *h, const void *a) {
             PC.snote[i] = (uint8_t)vk_sync_noting();
             PC.stag[i] = wb_tag_walk;
             pss0[i] = (uint16_t)PC.s0;
+            PC.sfb[i] = PC.fbchk ? PC.fbd : 0x1ff, PC.schk[i] = PC.fbchk;
             __atomic_store_n(&pdone[i], 0, __ATOMIC_RELAXED);
             PC.slice_draws = 0;
             PC.slice_size = par_size();
         }
+        if (PC.fbchk && PC.fbd != PC.fball) PC.fbd |= vk_exec_draw_fb_writes(ex, PC.fball & ~PC.fbd);
         PC.slice_draws++, PC.draws++;
         vk_exec_frame.draws_seen++;
         // DLSS takes the scene's depth and camera from the first scene draw of a pass, in draw order. The slices are
@@ -2556,6 +2630,7 @@ typedef struct {
     ParCb cb;
     uint32_t fb_dirty;
     int recorded, hazard;
+    uint8_t fbu;         // DKB_PAR_FB: its hazards all came from feedback restarts, in a collection that did not check
     ViewEnt *views;      // views the slice made (freed with the submission)
     int nviews;
     VkSyncNote *note;    // what the slice drew, for DKB_PERF_SLOW_GPU_MS (par_notes), NULL when its part is untimed
@@ -2564,6 +2639,7 @@ typedef struct {
 } ParOut;
 
 static ParOut par_out[PAR_MAX_SLICES];
+static int par_hz_fbu;   // DKB_PAR_FB: all hazards par_outputs met last were ParOut.fbu ones (par_hazards)
 
 // Records slice i into a secondary command buffer of pp, from the slice's copy of the replay state, into w.
 static void par_rec_note(int worker, int i, uint64_t ns) {   // DKB_TRACE=perf: who recorded slice i, and how long
@@ -2590,7 +2666,7 @@ static void par_record(int i, ParPool *pp, VkExec *w, struct DrawCtx *dc) {
     w->cb = cb, w->recorded = 0, w->dirty = VK_EXEC_DIRTY_ALL;
     // Feedback targets: what earlier slices wrote is not known here, so every attachment counts as written and the
     // slice's first draw that samples one records its by-region barrier (vk_exec_draw.c feedback_barrier).
-    w->fb_dirty = 0x1ff;
+    w->fb_dirty = PC.sfb[i];   // 0x1ff unless DKB_PAR_FB's collection knew better (par_take)
     w->views = NULL, w->nviews = 0, w->cap_views = 0;   // the slice's own; merged into the primary's after
     w->barrier_at = w->cs_tail = w->cs_barrier_at = -1, w->game_barrier = 0;
     w->fb_fs = NULL, w->fb_serial = w->fb_pass = w->fb_sampled = 0, w->tex_serial = 0, w->fs_tex_serial = 0, w->pipe_serial = 0;
@@ -2599,7 +2675,7 @@ static void par_record(int i, ParPool *pp, VkExec *w, struct DrawCtx *dc) {
     vk_usnap_view(par_usd[PC.supd[i]] + 1);   // the drops made before the pass began
     vk_texture_view(par_ttb[PC.supd[i]] + 1);   // hide non-waiting takebacks made after the pass began
     vk_dlss_jitter_view(&par_jit[PC.supd[i]]);   // the jitter as of the pass's start (vk_dlss.c vk_dlss_jitter_take)
-    par_slice = 1, par_hazard = 0, par_ntw = 0;
+    par_slice = 1, par_hazard = 0, par_ntw = 0, par_nonfb = 0, par_fbsite = 0;
     VkSyncNote *note = vk_sync_slice_note_begin(PC.snote[i]);   // not the part's note, which the replay keeps writing
     vk_mem_count_quiet(1), vk_usnap_quiet(1);
     uint32_t tag = vk_mem_wb_tag(PC.stag[i]);
@@ -2617,7 +2693,8 @@ static void par_record(int i, ParPool *pp, VkExec *w, struct DrawCtx *dc) {
     vk_mem_count_quiet(0), vk_usnap_quiet(0), vk_usnap_view(0), vk_texture_view(0);
     vk_dlss_jitter_view(NULL);
     if (vkEndCommandBuffer(cb) != VK_SUCCESS) rt_fatal("vk: secondary command buffer end failed");
-    par_out[i] = (ParOut){{pp, cb}, w->fb_dirty, w->recorded, par_hazard, w->views, w->nviews, note, par_ntw};
+    par_out[i] = (ParOut){{pp, cb}, w->fb_dirty, w->recorded, par_hazard, (uint8_t)(!par_nonfb && !PC.schk[i]),
+                          w->views, w->nviews, note, par_ntw};
     memcpy(par_out[i].tw, par_tw, sizeof par_tw);
 }
 
@@ -2742,6 +2819,11 @@ static void par_flush(VkExec *ex) {
             rt_log("perf: sliced passes %llu with %llu slices and %llu draws; %llu passes not sliced for want of "
                    "inherited queries", (unsigned long long)par_passes, (unsigned long long)par_slices,
                    (unsigned long long)par_sliced_draws, (unsigned long long)par_skipped_oq);
+        if (par_mode > 0 && par_fb_mode > 0)
+            rt_log("perf: walk: collections ended before a draw that samples a written attachment %llu, passes refused in "
+                   "the A blocks for it %llu, small pieces of such sets left unsliced %llu (DKB_PAR_FB)",
+                   (unsigned long long)par_fb_stops, (unsigned long long)par_fb_refused, (unsigned long long)par_fb_small);
+        par_fb_stops = par_fb_refused = par_fb_small = 0;
         if (par_mode > 0) {
             char line[400];
             size_t o = 0;
@@ -3059,13 +3141,14 @@ static int par_outputs(VkExec *ex, int s0, int s1, int held, uint64_t sig, const
     VkCommandBuffer *cbs = malloc(sizeof *cbs * (size_t)(n ? n : 1));
     if (!done || !cbs) rt_fatal("vk: out of memory");
     done->n = 0;
-    int hazard = 0;
+    int hazard = 0, fbu = 1;
     for (int i = s0; i < s1; i++) {
         ParOut *o = &par_out[i];
         done->cb[done->n++] = o->cb;
         cbs[i - s0] = o->cb.cb;
         if (!held) ex->fb_dirty |= o->fb_dirty, ex->recorded += o->recorded;
         if (o->hazard > hazard) hazard = o->hazard;
+        if (o->hazard && !o->fbu) fbu = 0;
         if (o->ntw) {
             ParHist *e = par_find(sig, 1);
             int miss = o->ntw > PAR_TWINS;
@@ -3083,6 +3166,7 @@ static int par_outputs(VkExec *ex, int s0, int s1, int held, uint64_t sig, const
                                "sliced pass", o->tw[k]);
                 } else miss = 1;
             }
+            if (miss) fbu = 0;
             if (miss && !hazard) hazard = 1;
         }
         for (int k = 0; k < o->nviews; k++) {   // the slice's views go with the submission like the primary's
@@ -3092,6 +3176,7 @@ static int par_outputs(VkExec *ex, int s0, int s1, int held, uint64_t sig, const
         free(o->views);
     }
     *done_out = done, *cbs_out = cbs;
+    par_hz_fbu = fbu;
     return hazard;
 }
 
@@ -3108,6 +3193,13 @@ static void par_hazards(int hazard, uint64_t sig) {
     // A feedback target learned inside a slice is one: its pass restart was dropped, and the next pass attaches
     // the target in the feedback layout, so a few hazards are expected; a set that keeps having them is left alone.
     par_no[3]++;
+    // DKB_PAR_FB: hazards that only dropped feedback restarts, in a collection that did not check for them (the A
+    // blocks of ab), mark the set for checking instead of counting towards its ban: its next collection in a B block
+    // splits at those draws. A checked collection whose slice still had one counts as before.
+    if (par_fb_mode > 0 && hazard == 1 && par_hz_fbu) {
+        e->fbneed = 1;
+        return;
+    }
     if (hazard >= 2 && e->banned < PAR_BAN_AFTER) {
         // A draw of a slice stored into a range a uniform snapshot copy covers: which later bindings take the copy
         // follows the draw order, which slices recorded at once do not keep.
@@ -3511,6 +3603,10 @@ static const op_hdr *par_collect_walk(VkExec *ex, const op_hdr *h, int d0, int *
             continue;
         case OP_DRAW: case OP_DRAW_IDX: case OP_DRAW_IDX_IND:
             if (__builtin_expect(nops == PAR_MAX_OPS || vk_dump_armed || (op == OP_DRAW_IDX_IND && !par_indirect()), 0)) goto stop;
+            if (__builtin_expect(PC.fbchk, 0)) {
+                PC.draws = draws;   // par_fb_check reads it
+                if (par_fb_check(ex)) goto stop;
+            }
             if (__builtin_expect(slice_draws >= slice_size && PC.nslices < PAR_MAX_SLICES, 0)) {
                 if (last_vattr) apply_vattr_inline(ex->pipe.vattr, last_vattr), last_vattr = NULL;
                 if (last_vstream) apply_vstream_inline(ex->pipe.vstream, last_vstream), last_vstream = NULL;
@@ -3523,10 +3619,12 @@ static const op_hdr *par_collect_walk(VkExec *ex, const op_hdr *h, int d0, int *
                 PC.snote[i] = (uint8_t)vk_sync_noting();
                 PC.stag[i] = wb_tag_walk;
                 pss0[i] = (uint16_t)PC.s0;
+                PC.sfb[i] = PC.fbchk ? PC.fbd : 0x1ff, PC.schk[i] = PC.fbchk;
                 __atomic_store_n(&pdone[i], 0, __ATOMIC_RELAXED);
                 slice_draws = 0;
                 slice_size = par_size();
             }
+            if (__builtin_expect(PC.fbchk, 0) && PC.fbd != PC.fball) PC.fbd |= vk_exec_draw_fb_writes(ex, PC.fball & ~PC.fbd);
             slice_draws++, draws++;
             vk_exec_frame.draws_seen++;
             draws_total++, pass_draws++;
@@ -3564,7 +3662,9 @@ stop:
         for (int k = d0; k < depth; k++) walk_ret[k] = ret[k];
         walk_at = h, walk_depth = depth;
     }
-    par_skip_start = 1;
+    // A stop before a draw that restarts the pass (DKB_PAR_FB) lets that draw start the next collection.
+    par_skip_start = !par_fb_stop;
+    par_fb_stop = 0;
     while (depth > d0) {
         walk(ex, h, depth);
         if (pd_n) par_settle_ready(ex);
@@ -3587,6 +3687,10 @@ static void walk(VkExec *ex, const op_hdr *h, int depth) {
         if (PC.on && !P.next && par_collect_walk_on() && h->op != OP_END) {
             int res = 0;
             h = par_collect_walk(ex, h, depth, &res);
+            if (par_fb_stop) {   // DKB_PAR_FB: the draw it stopped at starts the next collection (par_start below)
+                par_fb_stop = 0;
+                if (!res) continue;
+            }
             if (res) continue;
             a = nvn_op_payload(h);
         } else if (h->op != OP_END && h->op != OP_BEGIN && h->op != OP_JUMP && h->op != OP_CALL) {
@@ -3598,10 +3702,18 @@ static void walk(VkExec *ex, const op_hdr *h, int depth) {
                 }
                 par_end_op[h->op]++;
                 par_flush(ex);
+                if (par_fb_stop) {   // DKB_PAR_FB: this draw starts the next collection
+                    par_fb_stop = 0;
+                    continue;
+                }
             } else if (!skip_par && par_run_op(h->op) == 2 && par_start(ex)) {
                 if (!P.next && par_collect_walk_on()) {
                     int res = 0;
                     h = par_collect_walk(ex, h, depth, &res);
+                    if (par_fb_stop) {
+                        par_fb_stop = 0;
+                        if (!res) continue;
+                    }
                     if (res) continue;
                     a = nvn_op_payload(h);
                 } else if (par_take(ex, h, a)) {
@@ -3611,6 +3723,10 @@ static void walk(VkExec *ex, const op_hdr *h, int depth) {
                 } else {
                     par_end_op[h->op]++;
                     par_flush(ex);
+                    if (par_fb_stop) {
+                        par_fb_stop = 0;
+                        continue;
+                    }
                 }
             }
         }
