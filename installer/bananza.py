@@ -1302,6 +1302,13 @@ class WideLayouts(Step):
     """Validate both HUD variants for every wide menu preset before publishing any overlay."""
     id = 'dkb_wide'
 
+    def enabled(self, ctx):
+        return ctx.state.get('wide_layouts') != 'off'
+
+    def on_skip(self, ctx, reason):
+        if reason == 'disabled':
+            ctx.reporter.info('dkb.info.wide_layouts_skipped')
+
     def key(self, ctx):
         return digest(ctx.keys['dkb_data'], ctx.info['game'], WIDE_SIZES, TALL_SIZES,
                       source_key(ctx.layout, 'tools/dkb_wide_layout.py', 'tools/ultrawide_layout.py'))
@@ -1587,8 +1594,8 @@ class Cleanup(Step):
 
 
 def all_steps():
-    return [Check(), Data(), Translator(), Lift(), Compile(), Shaders(), WideLayouts(), PadPrompts(), Fsr4(), Dlss(), Renhdrum(), Prepare(),
-            Cleanup()]
+    return [Check(), Data(), Translator(), Lift(), Compile(), Shaders(), WideLayouts(), PadPrompts(), Fsr4(), Dlss(),
+            Renhdrum(), Prepare(), Cleanup()]
 
 
 def cancel(*_):
@@ -1924,6 +1931,11 @@ def main(options):
             ctx.state['renhdrum'] = 'off'
         elif choice == 'on':
             ctx.state.pop('renhdrum', None)
+        choice = getattr(options, 'wide_layouts', None)
+        if choice == 'off':
+            ctx.state['wide_layouts'] = 'off'
+        elif choice == 'on':
+            ctx.state.pop('wide_layouts', None)
         unpack_mod_zips(dest, rep)   # before the steps: a zip's code patches count in this run
         steps = all_steps()
         rep.emit('start', release=layout.release, mode=ctx.mode, dev=layout.dev, dest=str(dest), log=str(log),
