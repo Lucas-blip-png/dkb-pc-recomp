@@ -429,6 +429,7 @@ class App:
                                                 command=lambda: setattr(self, 'renhdrum_touched', True))
             self.bind_text(self.renhdrum_box, 'text', 'dkb.ui.renhdrum')
             self.renhdrum_box.pack(anchor='w', pady=(8, 0))
+        if self.game == 'bananza':
             self.wide_layouts_box = ttk.Checkbutton(
                 f, variable=self.wide_layouts_var,
                 command=lambda: setattr(self, 'wide_layouts_touched', True))
