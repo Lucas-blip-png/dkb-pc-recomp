@@ -254,6 +254,13 @@ class FormTest(unittest.TestCase):
         self.assertEqual(cmd[cmd.index('--renhdrum') + 1], 'off')
         self.assertNotIn('--renhdrum', Form(dest=str(self.dir / 'out'), game='bananza').command('py.exe'))
 
+    def test_command_wide_layouts_off(self):
+        form = Form(dest=str(self.dir / 'out'), game='bananza', wide_layouts=False)
+        cmd = form.command('py.exe')
+        self.assertEqual(cmd[cmd.index('--wide-layouts') + 1], 'off')
+        default_cmd = Form(dest=str(self.dir / 'out'), game='bananza').command('py.exe')
+        self.assertEqual(default_cmd[default_cmd.index('--wide-layouts') + 1], 'on')
+
     def test_installed_folder_needs_only_itself(self):
         out = self.dir / 'out'
         statefile.save(self._mkdir(out), statefile.empty('r0') | {'lang': 'ru'})

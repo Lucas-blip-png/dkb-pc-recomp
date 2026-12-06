@@ -803,6 +803,42 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
         self.assertEqual(code, 0, events)
         self.assertEqual(self.calls, [])
 
+    def test_wide_layouts_disabled_on_fresh_install_does_not_generate_folders(self):
+        self.options.wide_layouts = 'off'
+        code, events = self.run_install()
+        self.assertEqual(code, 0, events)
+        self.assertFalse(any(step == 'dkb_wide' for step, _ in self.calls))
+        self.assertFalse(any((self.dest / name).exists() for name in b.WIDE_FOLDERS))
+        self.assertEqual(b.statefile.load(self.dest, b.STATE)['wide_layouts'], 'off')
+
+    def test_wide_layouts_option_skips_generation_and_preserves_existing_folders(self):
+        self.assertEqual(self.run_install()[0], 0)
+        before = {name: b.tree_key(self.dest / name) for name in b.WIDE_FOLDERS}
+
+        self.options.wide_layouts = 'off'
+        self.calls.clear()
+        code, events = self.run_install()
+        self.assertEqual(code, 0, events)
+        self.assertFalse(any(step == 'dkb_wide' for step, _ in self.calls))
+        self.assertEqual({name: b.tree_key(self.dest / name) for name in b.WIDE_FOLDERS}, before)
+        self.assertEqual(b.statefile.load(self.dest, b.STATE)['wide_layouts'], 'off')
+
+        # A later run with no explicit CLI choice retains the saved off setting and still leaves every file alone.
+        self.options.wide_layouts = None
+        self.calls.clear()
+        code, events = self.run_install()
+        self.assertEqual(code, 0, events)
+        self.assertFalse(any(step == 'dkb_wide' for step, _ in self.calls))
+        self.assertEqual({name: b.tree_key(self.dest / name) for name in b.WIDE_FOLDERS}, before)
+
+        # Turning it back on reuses the still-valid generated folders rather than rebuilding them.
+        self.options.wide_layouts = 'on'
+        self.calls.clear()
+        code, events = self.run_install()
+        self.assertEqual(code, 0, events)
+        self.assertFalse(any(step == 'dkb_wide' for step, _ in self.calls))
+        self.assertNotIn('wide_layouts', b.statefile.load(self.dest, b.STATE))
+
     def test_wide_presets_install_both_variants_and_repair_without_rebuild(self):
         self.assertEqual(self.run_install()[0], 0)
         for name in b.WIDE_FOLDERS:

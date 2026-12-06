@@ -1586,9 +1586,12 @@ class Cleanup(Step):
                 p.rmdir()
 
 
-def all_steps():
-    return [Check(), Data(), Translator(), Lift(), Compile(), Shaders(), WideLayouts(), PadPrompts(), Fsr4(), Dlss(), Renhdrum(), Prepare(),
-            Cleanup()]
+def all_steps(wide_layouts=True):
+    steps = [Check(), Data(), Translator(), Lift(), Compile(), Shaders()]
+    if wide_layouts:
+        steps.append(WideLayouts())
+    steps.extend((PadPrompts(), Fsr4(), Dlss(), Renhdrum(), Prepare(), Cleanup()))
+    return steps
 
 
 def cancel(*_):
@@ -1924,8 +1927,13 @@ def main(options):
             ctx.state['renhdrum'] = 'off'
         elif choice == 'on':
             ctx.state.pop('renhdrum', None)
+        choice = getattr(options, 'wide_layouts', None)
+        if choice == 'off':
+            ctx.state['wide_layouts'] = 'off'
+        elif choice == 'on':
+            ctx.state.pop('wide_layouts', None)
         unpack_mod_zips(dest, rep)   # before the steps: a zip's code patches count in this run
-        steps = all_steps()
+        steps = all_steps(wide_layouts=ctx.state.get('wide_layouts') != 'off')
         rep.emit('start', release=layout.release, mode=ctx.mode, dev=layout.dev, dest=str(dest), log=str(log),
                  game=info['game'], game_exe='dkb' + EXE, steps=[s.id for s in steps])
         result = run_steps(steps, ctx)
