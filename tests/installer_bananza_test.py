@@ -805,9 +805,14 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
 
     def test_wide_layouts_disabled_on_fresh_install_does_not_generate_folders(self):
         self.options.wide_layouts = 'off'
-        code, events = self.run_install()
+        with patch.object(b.Reporter, 'log', autospec=True) as log:
+            code, events = self.run_install()
         self.assertEqual(code, 0, events)
+        self.assertTrue(any('INFO: UltraWide & 16:10 layout generation skipped by user' in call.args[-1]
+                            for call in log.call_args_list))
         self.assertFalse(any(step == 'dkb_wide' for step, _ in self.calls))
+        skipped = next(e for e in events if e.get('type') == 'step' and e.get('step') == 'dkb_wide')
+        self.assertEqual((skipped['state'], skipped['reason']), ('skipped', 'disabled'))
         self.assertFalse(any((self.dest / name).exists() for name in b.WIDE_FOLDERS))
         self.assertEqual(b.statefile.load(self.dest, b.STATE)['wide_layouts'], 'off')
 
@@ -820,6 +825,8 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
         code, events = self.run_install()
         self.assertEqual(code, 0, events)
         self.assertFalse(any(step == 'dkb_wide' for step, _ in self.calls))
+        skipped = next(e for e in events if e.get('type') == 'step' and e.get('step') == 'dkb_wide')
+        self.assertEqual((skipped['state'], skipped['reason']), ('skipped', 'disabled'))
         self.assertEqual({name: b.tree_key(self.dest / name) for name in b.WIDE_FOLDERS}, before)
         self.assertEqual(b.statefile.load(self.dest, b.STATE)['wide_layouts'], 'off')
 
@@ -829,6 +836,8 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
         code, events = self.run_install()
         self.assertEqual(code, 0, events)
         self.assertFalse(any(step == 'dkb_wide' for step, _ in self.calls))
+        skipped = next(e for e in events if e.get('type') == 'step' and e.get('step') == 'dkb_wide')
+        self.assertEqual((skipped['state'], skipped['reason']), ('skipped', 'disabled'))
         self.assertEqual({name: b.tree_key(self.dest / name) for name in b.WIDE_FOLDERS}, before)
 
         # Turning it back on reuses the still-valid generated folders rather than rebuilding them.

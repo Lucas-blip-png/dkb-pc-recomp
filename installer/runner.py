@@ -36,6 +36,14 @@ class Step:
     transient = False
     always = False
 
+    def enabled(self, ctx):
+        """Whether this step is part of the current run. Disabled steps remain visible as skipped."""
+        return True
+
+    def on_skip(self, ctx, reason):
+        """Optional side effect for a skipped step, such as an informational log entry."""
+        pass
+
     def key(self, ctx):
         """Fingerprint of the step's inputs; may read ctx.keys of earlier steps."""
         return ''
@@ -79,11 +87,13 @@ class Context:
                 self.keys[s.id] = s.key(self)
         for s in self.steps:
             rec = self.record(s.id)
-            if s.always or s.id in forced:
-                self.runs[s.id] = True
+            if not s.enabled(self):
+                self.runs[s.id], self.reasons[s.id] = False, 'disabled'
+            elif s.always or s.id in forced:
+                self.runs[s.id], self.reasons[s.id] = True, ''
             else:
                 self.runs[s.id] = not (rec and rec.get('key') == self.keys[s.id] and s.current(self, rec))
-            self.reasons[s.id] = '' if self.runs[s.id] else 'current'
+                self.reasons[s.id] = '' if self.runs[s.id] else 'current'
         for i in range(len(self.steps) - 2, -1, -1):
             s, after = self.steps[i], self.steps[i + 1]
             if s.transient and self.runs[s.id] and not self.runs[after.id]:
@@ -124,7 +134,9 @@ def run_steps(steps, ctx):
                  skip={s.id: ctx.reasons[s.id] for s in steps if not ctx.runs[s.id]})
         for s in steps:
             if not ctx.runs[s.id]:
-                rep.step(s.id, 'skipped', reason=ctx.reasons[s.id])
+                reason = ctx.reasons[s.id]
+                rep.step(s.id, 'skipped', reason=reason)
+                s.on_skip(ctx, reason)
                 continue
             current = s.id
             rep.step(s.id, 'started')
