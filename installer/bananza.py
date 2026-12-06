@@ -12,6 +12,7 @@ import copy
 import importlib.util
 import json
 import os
+import sys
 import shutil
 import signal
 import stat
@@ -91,8 +92,13 @@ def contains(parent, child):
     return child == parent or parent in child.parents
 
 
+# macOS keeps /var, /tmp and /etc as fixed links into /private, so every temporary folder ($TMPDIR is under /var)
+# has one above it. They are part of the system, not a redirect someone placed, and do not count as links here.
+SYSTEM_LINKS = {Path('/var'), Path('/tmp'), Path('/etc')} if sys.platform == 'darwin' else set()
+
+
 def ensure_plain(path):
-    if any(linked(p) for p in (path, *path.parents)):
+    if any(linked(p) and p not in SYSTEM_LINKS for p in (path, *path.parents)):
         raise InstallError('dkb.path_link', path=str(path))
 
 

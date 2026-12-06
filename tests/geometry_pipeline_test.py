@@ -6,6 +6,8 @@ are extracted verbatim from gfx_shader.c. Original probe programs are authored,
 translated and spirv-val checked before the C checks run.
 """
 import argparse
+import os
+import sys
 import hashlib
 import json
 from pathlib import Path
@@ -16,6 +18,8 @@ import spirv_interface_test as interface
 import vk_geometry_probe_test as probe
 import vk_geometry_passthrough_probe_test as portable_probe
 import geometry_shader_fixture as original
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import host_cc  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -353,7 +357,7 @@ def main():
     exe = args.out / 'pipeline.exe'
     run([args.cc, '-std=gnu11', f'-O{args.opt}', '-ffunction-sections', '-fdata-sections',
          '-I', ROOT / 'runtime', '-I', args.deps / 'include', '-I', args.deps / 'include/vma',
-         generated, '-Wl,--gc-sections,--exclude-all-symbols', '-o', exe], args.out / 'compile.log')
+         generated, *host_cc.GC_SECTIONS_NO_EXPORTS, '-o', exe], args.out / 'compile.log')
     output = run([exe.resolve(), args.out.resolve()], args.out / 'test.log')
     legacy = (args.out / 'legacy-key.bin').read_bytes()
     # Frozen from d9fe9f7's actual VkPipeState/KeyRec/rec_fill on the 64-bit ABI,
