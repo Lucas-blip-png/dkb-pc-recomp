@@ -148,7 +148,10 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateFence(VkDevice d, const VkFenceCreateInfo
     (void)d; NEED(i->sType == VK_STRUCTURE_TYPE_FENCE_CREATE_INFO && !i->flags && !a); *f = H(VkFence, 7); return VK_SUCCESS;
 }
 VKAPI_ATTR VkResult VKAPI_CALL vkEndCommandBuffer(VkCommandBuffer cb) { NEED(cb == slots[cur_slot].cb && end_step); return VK_SUCCESS; }
-VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(VkQueue q, uint32_t n, const VkSubmitInfo2 *s, VkFence f) {
+#ifdef __APPLE__
+VkQueueFns vk_queue_fns;   // vk.h routes the macOS queue calls through it; zero means the loader entry points
+#endif
+VKAPI_ATTR VkResult VKAPI_CALL (vkQueueSubmit2)(VkQueue q, uint32_t n, const VkSubmitInfo2 *s, VkFence f) {
     (void)q; NEED(queue_held && n == 1 && pro_step > upload_step);
     NEED(!s->waitSemaphoreInfoCount);
     if (s->signalSemaphoreInfoCount) {

@@ -26,6 +26,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "spirv_gs_fallback.h"
+#include "spirv_ssbo_len.h"
 #include "cfg.h"
 #include "gfx_spirv.h"
 #include "msort.h"
@@ -130,7 +132,7 @@
 #define NVN_STAGE_CS 5
 #define ONESHOT_WAIT_MS 30000u   // prepare_draw: how long a one-shot draw waits for its pipeline before it is skipped
 
-enum { W_PROGRAM, W_SHADER, W_PIPELINE, W_NO_VS, W_INDEX, W_UB, W_BIND, W_SSBO_ALIGN, W_SSBO_SLOT, W_RESTART, W_INDIRECT, W_FAULT_SKIP, W_FAULT_SKIP2, W_SKIP_VS, W_SKIP_FS, W_SKIP_CS, W_RESET, W_GEOMETRY, W_LIST_RESTART, W_COUNT };
+enum { W_PROGRAM, W_SHADER, W_PIPELINE, W_NO_VS, W_INDEX, W_UB, W_BIND, W_SSBO_ALIGN, W_SSBO_SLOT, W_RESTART, W_INDIRECT, W_FAULT_SKIP, W_FAULT_SKIP2, W_SKIP_VS, W_SKIP_FS, W_SKIP_CS, W_RESET, W_GEOMETRY, W_LIST_RESTART, W_GEOMETRY_DEPTH, W_GSFB, W_GSFB_END = W_GSFB + 16, W_COUNT };
 
 static void warn_once(int key, const char *fmt, ...) {
     static volatile int32_t seen[W_COUNT];
@@ -171,6 +173,40 @@ typedef struct {
     uint32_t *written_slot;              // note_written: open-addressed index of written, entry = index + 1, 0 empty
     uint32_t written_slots;              // a power of two
 } CbRes;
+
+// ---- geometry fallback runs (gs_fallback, gs_flush)
+// A compute build of bind_resources held for a later dispatch: per set, a push with its template (kind 1, the packed
+// descriptors at d + d0), a push of write structs (kind 2, w + w0, pointing into d and bv) or an allocated set (kind 3);
+// and the storage buffer lengths pushed as constants (pc). bad: the build did not fit.
+enum { GS_CAP_DESC = 32, GS_PEND_MAX = 64 };
+typedef struct GsCap {
+    int bad, nset, pc;
+    struct { int kind; uint32_t s, d0, bytes, w0, nw; VkDescriptorSet set; } set[2];
+    VkDescSlot d[GS_CAP_DESC];
+    VkWriteDescriptorSet w[GS_CAP_DESC];
+    VkBufferView bv[GS_CAP_DESC];
+    uint32_t range[SPIRV_SSBO_LEN_SLOTS];
+} GsCap;
+// The fixed state record_fixed takes from VkExec: a run's depth passes draw with what the last vertex pass recorded,
+// so a draw with other values ends the run first.
+typedef struct GsFixed {
+    float vp[6], dr[2], bc[4];
+    p_poly_offset po;
+    uint32_t st[6], pw, ph;
+    VkRect2D sc;
+    int has_vp;
+} GsFixed;
+// One draw of a run: its compute pass (cp, cinfo, the held build, n triangles) and its depth pass (dp, dinfo, its
+// state ds; dp null: none) over its host buffer.
+typedef struct GsPend {
+    VkPipeline cp, dp;
+    const VkPipeInfo *cinfo, *dinfo;
+    uint32_t n;
+    VkDescriptorBufferInfo host;
+    VkPipeState ds;
+    GsCap cap;
+} GsPend;
+static void gs_flush(VkExec *ex);
 
 // ---- the draw context
 
@@ -459,6 +495,21 @@ typedef struct DrawCtx {
     VkExecFrame *frame;                  // the frame counters this thread's draws add to: vk_exec_frame or helper_frame
     VkExecFrame helper_frame;            // a helper's, added to vk_exec_frame when the replay thread takes its part
     uint8_t geometry_input;              // normalized actual draw primitive; zero outside opt-in GS
+    // gs_fallback: want while prepare_draw looks up a draw's stages for it, ready once it found them (vs, gs); host is
+    // the bound range of the host buffer the two passes share; locs_of / locs memo the geometry stage's inputs
+    // pend: the draws of the current run whose compute and depth passes wait for gs_flush (npend of them; fixed: the
+    // fixed state they were drawn with); cap: while set, bind_resources stores a compute build there instead of
+    // recording it.
+    struct {
+        int want, ready;
+        const GfxShader *vs, *gs, *locs_of;
+        uint32_t locs;
+        VkDescriptorBufferInfo host;
+        struct GsPend *pend;
+        int npend;
+        struct GsFixed *fixed;
+        struct GsCap *cap;
+    } gsfb;
     int twin_dispatch;                   // op_dispatch*: the resources being bound are a dispatch's (helpers bind only
                                          // draws, which take no twin)
     // bind_resources: the descriptor writes, packed descriptors, texel buffer views and pending texture bindings of
@@ -4138,6 +4189,25 @@ static int tex_repeat(VkExec *ex, const VkPipeInfo *info, const TexPend *tp, int
     return 0;
 }
 
+// Holds set s of a compute build in c (GsCap): its packed descriptors, and its write structs pointed at the copies.
+static void gs_cap_set(GsCap *c, int kind, uint32_t s, const VkDescSlot *d, uint32_t nd, uint32_t d0, uint32_t bytes,
+                       const VkWriteDescriptorSet *w, const VkBufferView *bv, uint32_t i0, uint32_t i1, VkDescriptorSet set) {
+    uint32_t w0 = c->nset ? c->set[c->nset - 1].w0 + c->set[c->nset - 1].nw : 0, nw = kind == 2 ? i1 - i0 : 0;
+    if (c->nset >= 2 || nd > GS_CAP_DESC || w0 + nw > GS_CAP_DESC) { c->bad = 1; return; }
+    memcpy(c->d, d, nd * sizeof *d);   // the whole array each time: a later set's copy holds the earlier set's too
+    if (kind == 2) {
+        memcpy(c->bv, bv, nd * sizeof *bv);
+        for (uint32_t k = 0; k < nw; k++) {
+            VkWriteDescriptorSet *o = &c->w[w0 + k];
+            *o = w[i0 + k];
+            if (o->pBufferInfo) o->pBufferInfo = &c->d[(const VkDescSlot *)(const void *)o->pBufferInfo - d].buffer;
+            if (o->pImageInfo) o->pImageInfo = &c->d[(const VkDescSlot *)(const void *)o->pImageInfo - d].image;
+            if (o->pTexelBufferView) o->pTexelBufferView = &c->bv[o->pTexelBufferView - bv];
+        }
+    }
+    c->set[c->nset++] = (__typeof__(c->set[0])){kind, s, d0, bytes, w0, nw, set};
+}
+
 static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
     DrawCtx *const dc = DC_OF(ex);
     VkWriteDescriptorSet *const w = dc->bind_w;
@@ -4146,6 +4216,7 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
     if (info->n_bindings > MAX_BINDINGS) rt_fatal("vk: %u descriptor bindings exceed the replay's %d", info->n_bindings, MAX_BINDINGS);
     bind_stats(dc, info);
     int gfx = info->bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS;
+    GsCap *const cap = gfx ? NULL : dc->gsfb.cap;   // gs_fallback: held for gs_flush instead of recorded
     int skip = gfx ? bind_skip_on(dc) : 0, same = 0, was_valid = dc->B.res_valid;
     if (skip) {
         same = bind_sig(ex, info);
@@ -4215,6 +4286,9 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
             DP_MARK(DP_SIG);   // the loop's own work since the last binding
             for (uint32_t k = 0; k < cnt; k++) o[k].buffer = ubo_info(ex, st, r->slot + (int)k);
             DP_MARK(DP_UBO);
+        } else if (b->kind == GFX_RES_SSBO && (r->flags & GFX_RES_SSBO_HOST)) {
+            o->buffer = dc->gsfb.host;   // gs_fallback's own buffer
+            dc->RS.volatile_ = 1;
         } else if (b->kind == GFX_RES_SSBO) {
             DP_MARK(DP_SIG);
             for (uint32_t k = 0; k < cnt; k++) o[k].buffer = ssbo_info(ex, st, r, r->flags & 1);
@@ -4320,8 +4394,27 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
                 dc->BS.push_skip++;
                 continue;
             }
-            if (info->tpl[s]) rec_push_tpl(vk_pipeline_push_tpl_fn(), ex->cb, info->tpl[s], info->layout, s, ds, dbytes);
+            if (cap) gs_cap_set(cap, info->tpl[s] ? 1 : 2, s, d, nd, d0[s], dbytes, w, bv, i0, i1, VK_NULL_HANDLE);
+            else if (info->tpl[s]) rec_push_tpl(vk_pipeline_push_tpl_fn(), ex->cb, info->tpl[s], info->layout, s, ds, dbytes);
             else rec_push(vk_pipeline_push_fn(), ex->cb, info->bind_point, info->layout, s, i1 - i0, w + i0);
+            if (!gfx && info->ssbo_len) {   // the stage's storage buffer lengths (spirv_ssbo_len.c): range per binding
+                uint32_t range[SPIRV_SSBO_LEN_SLOTS] = {0};
+                for (uint32_t i = i0, j = d0[s]; i < i1; i++) {
+                    const VkPipeBinding *b = &info->bindings[i];
+                    uint32_t cnt = b->count ? b->count : 1;
+                    if (b->type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && b->binding < SPIRV_SSBO_LEN_SLOTS) {
+                        VkDeviceSize r = d[j].buffer.range;
+                        static int whole_logged;
+                        if (r == VK_WHOLE_SIZE && !__atomic_exchange_n(&whole_logged, 1, __ATOMIC_RELAXED))
+                            rt_log("vk: a compute storage buffer bound whole: its length reads 4 GiB - 1 (logged once)");
+                        range[b->binding] = r > UINT32_MAX ? UINT32_MAX : (uint32_t)r;
+                    }
+                    j += cnt;
+                }
+                if (cap) memcpy(cap->range, range, sizeof range), cap->pc = 1;
+                else vkCmdPushConstants(ex->cb, info->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof range, range);
+                dc->RS.cmds++;
+            }
             dc->BS.push++;
             dc->RS.cmds++;
             if (gfx) {
@@ -4335,7 +4428,8 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
         } else if (!gfx || s > 1) {
             VkDescriptorSet set = alloc_set(ex, s ? info->set_layout1 : info->set_layout);
             write_set(info, s, set, ds, w, i0, i1);
-            vkCmdBindDescriptorSets(ex->cb, info->bind_point, info->layout, s, 1, &set, 0, NULL);
+            if (cap) gs_cap_set(cap, 3, s, d, 0, 0, 0, w, bv, i0, i1, set);
+            else vkCmdBindDescriptorSets(ex->cb, info->bind_point, info->layout, s, 1, &set, 0, NULL);
         } else {
             VkDescriptorSetLayout sl = s ? info->set_layout1 : info->set_layout;
             // Dynamic uniform buffers (DKB_DYN_UBO): the offset leaves the descriptor for the bind, so a set that
@@ -4842,6 +4936,7 @@ static int geometry_draw(VkExec *ex, uint32_t prim) {
             if (m->ngs_state == 5) {
                 if (vk_geometry_input(prim) != GFX_GEOMETRY_TRIANGLES) return 0;
                 if (!vk_geometry_supported()) {
+                    if (dc->gsfb.want) return dc->geometry_input = GFX_GEOMETRY_TRIANGLES, 2;   // gs_fallback
                     warn_once(W_GEOMETRY, "native GS: the device has no geometryShader: draws that need one are skipped");
                     __atomic_fetch_add(&gfx_counters.draws_skipped, 1, __ATOMIC_RELAXED);
                     return -1;
@@ -4871,6 +4966,7 @@ static int geometry_draw(VkExec *ex, uint32_t prim) {
                 // Metal has no geometry stage (MoltenVK): skip before the pipeline and the lowered GS are built. The vertex
                 // and fragment stages alone would draw black, so the draw is dropped and counted in draws skipped.
                 if (!vk_geometry_supported()) {
+                    if (dc->gsfb.want) return dc->geometry_input = GFX_GEOMETRY_TRIANGLES, 2;   // gs_fallback
                     warn_once(W_GEOMETRY, "native GS: the device has no geometryShader: draws that need one are skipped");
                     __atomic_fetch_add(&gfx_counters.draws_skipped, 1, __ATOMIC_RELAXED);
                     return -1;
@@ -5063,6 +5159,7 @@ static int prepare_draw_impl(VkExec *ex, int prim, int32_t count, int restart) {
     if (skip_all < 0) skip_all = getenv("DKB_SKIP_DRAWS") != NULL;
     if (skip_all) return 0;
     int want_gs = geometry_draw(ex, (uint32_t)prim);
+    if (dc->gsfb.npend && want_gs != 2) gs_flush(ex);   // a draw that is not a fallback draw ends the run
     if (want_gs < 0) return 0;
     cb_res(ex);
     dummies_init();
@@ -5148,6 +5245,7 @@ static int prepare_draw_impl(VkExec *ex, int prim, int32_t count, int restart) {
     if (light_quad_fault_skip(ex, vs, fs) || skip_vs_listed(ex) || skip_fs_listed(ex)) return 0;
     DP_MARK(DP_SHADER);
     if (!vs || (has_fs && !fs) || (want_gs && (!has_gs || !gs))) return 0;
+    if (want_gs == 2) return dc->gsfb.vs = vs, dc->gsfb.gs = gs, dc->gsfb.ready = 1, 0;   // drawn by gs_fallback
     if (!geometry_feedback_safe(ex, vs, gs)) return 0;
     uint32_t fbl = feedback_prepare(ex, fs);
     twin_prepare(ex, vs, fs);   // after feedback_prepare: its restart keeps the twins fresh (pass_restart)
@@ -5493,6 +5591,315 @@ static int restart_for(const VkExec *ex, int prim, int itype) {
     return 0;
 }
 
+// ---- geometry fallback (DKB_GS_FALLBACK, docs/maxwell.md "No geometry stage")
+// MoltenVK has no geometry stage. The passthrough triangle stage of Donkey Kong Bananza's terrain (NVN 2 origin fe20eddfcbcf143e)
+// does two things. Its storage writes cull each triangle and append the survivors' indices to a list that later
+// indirect draws read. Its emits are a depth prepass: the draw has colour writes off and depth test and write on (LESS),
+// and the stage emits each survivor at its own position and each culled triangle at (2, 2, 2, 1), off screen. The
+// indirect colour draws then test depth EQUAL against that prepass, so without it they pass no sample (an occlusion
+// count per draw: 53 of 57 terrain draws drew nothing with depth on, 4.0 million samples with depth off). Such a draw runs here
+// as three passes over a host buffer (spirv_gs_fallback.h): a points draw of the vertex stage with rasterisation off
+// stores each vertex's position and the outputs the geometry stage reads; the geometry stage as compute, one invocation
+// a triangle, with the guest resources of the geometry stage, also storing the positions it emits; and a triangle
+// list draw of those positions with the draw's own depth, stencil and cull state and no fragment stage (DKB_GS_DEPTH).
+// The draw's indices are read on the CPU, so it applies to an indexed triangle list in host memory; anything else is
+// still skipped and counted in draws skipped.
+static int gs_fallback_on(void) {
+    static int on = -1;
+    if (on < 0) on = cfg_bool("DKB_GS_FALLBACK");
+    return on;
+}
+
+// DKB_GS_DEPTH (default 1): pass C, the depth prepass of the geometry stage's emits; 0 drops the emits as before.
+static int gs_depth_on(void) {
+    static int on = -1;
+    if (on < 0) on = cfg_bool("DKB_GS_DEPTH");
+    return on;
+}
+
+// Depth passes the fallback drew, and the draws that had a depth stage but could not draw it (pipeline still building,
+// no pass), logged at 1, 10, 100 and so on.
+static void gs_depth_count(int want, int drawn, uint32_t tris) {
+    static uint64_t drawn_n, missed_n, tris_n;
+    if (!want) return;
+    uint64_t d = drawn ? __atomic_add_fetch(&drawn_n, 1, __ATOMIC_RELAXED) : __atomic_load_n(&drawn_n, __ATOMIC_RELAXED);
+    uint64_t m = drawn ? __atomic_load_n(&missed_n, __ATOMIC_RELAXED) : __atomic_add_fetch(&missed_n, 1, __ATOMIC_RELAXED);
+    uint64_t t = __atomic_add_fetch(&tris_n, tris, __ATOMIC_RELAXED), x = drawn ? d : m;
+    int pow10 = 0;
+    for (uint64_t p = 1; p <= x; p *= 10) if (p == x) pow10 = 1;
+    if (pow10) rt_log("geometry fallback: depth passes drawn %llu, missed %llu (pipeline building or no pass), %llu triangles in all (frame %llu)",
+                      (unsigned long long)d, (unsigned long long)m, (unsigned long long)t,
+                      (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED));
+}
+
+// DKB_GS_BATCH (default 1): a run of fallback draws shares one end of the pass. Each draw's vertex pass is recorded
+// in the open pass as it comes; its compute and depth passes wait (GsPend) until the run ends, then gs_flush ends the
+// pass once, makes every dispatch and opens it again for every depth pass. Drawn one by one, each draw ended the pass
+// for its dispatch and opened it again for its depth pass: Donkey Kong Bananza's terrain draws 150-450 of them a frame in runs of
+// about 12, and every end stores and reloads the 1080p targets (30.6 FPS against 50.6 with the same settings and no
+// depth pass, 58.2 FPS with the run shared). The order changes within a run only: the run's dispatches come after all
+// its vertex passes, which write only their own host buffers, and each depth pass still follows its dispatch.
+// 0 draws each one at once as before.
+static int gs_batch_on(void) {
+    static int on = -1;
+    if (on < 0) on = cfg_bool("DKB_GS_BATCH");
+    return on;
+}
+
+static void gs_fixed(const VkExec *ex, GsFixed *f) {
+    memset(f, 0, sizeof *f);   // the padding too: the run compares the bytes
+    memcpy(f->vp, ex->vp[0], sizeof f->vp), memcpy(f->dr, ex->depth_range, sizeof f->dr);
+    memcpy(f->bc, ex->blend_color, sizeof f->bc);
+    f->po = ex->poly_offset;
+    memcpy(f->st, ex->st_vmask, 8), memcpy(f->st + 2, ex->st_wmask, 8), memcpy(f->st + 4, ex->st_ref, 8);
+    f->pw = ex->pass_w, f->ph = ex->pass_h, f->sc = vk_exec_scissor(ex), f->has_vp = ex->has_vp;
+}
+
+// Records a build gs_cap_set held: the set pushes or binds, then the storage buffer lengths.
+static void gs_cap_play(VkExec *ex, const VkPipeInfo *info, const GsCap *c) {
+    for (int k = 0; k < c->nset; k++) {
+        const __typeof__(c->set[0]) *e = &c->set[k];
+        if (e->kind == 1) rec_push_tpl(vk_pipeline_push_tpl_fn(), ex->cb, info->tpl[e->s], info->layout, e->s, c->d + e->d0, e->bytes);
+        else if (e->kind == 2) rec_push(vk_pipeline_push_fn(), ex->cb, info->bind_point, info->layout, e->s, e->nw, c->w + e->w0);
+        else vkCmdBindDescriptorSets(ex->cb, info->bind_point, info->layout, e->s, 1, &e->set, 0, NULL);
+        ex->recorded++;
+    }
+    if (c->pc) vkCmdPushConstants(ex->cb, info->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof c->range, c->range), ex->recorded++;
+}
+
+static void gs_depth_count(int want, int drawn, uint32_t tris);
+
+// The end of a run: the held dispatches after one barrier (it ends the pass, so the vertex stores are seen), then the
+// pass opened again (a full barrier after the dispatches) for the depth passes. They draw with the viewport, scissor
+// and stencil values the run's last vertex pass recorded, which gs_fallback keeps equal across the run (GsFixed), and
+// leave VkExec.dirty alone: the next draw records what changed since.
+static void gs_flush(VkExec *ex) {
+    DrawCtx *const dc = DC_OF(ex);
+    int np = dc->gsfb.npend, any = 0;
+    if (!np) return;
+    dc->gsfb.npend = 0;   // first: the barrier's end of the pass comes back here (vk_exec_gs_flush)
+    GsPend *const P = dc->gsfb.pend;
+    VkDescriptorBufferInfo host = dc->gsfb.host;   // a draw drawn at once may be binding its own
+    vk_exec_barrier(ex);
+    for (int i = 0; i < np; i++) {
+        bind_pipeline(ex, VK_PIPELINE_BIND_POINT_COMPUTE, P[i].cp);
+        gs_cap_play(ex, P[i].cinfo, &P[i].cap);
+        vkCmdDispatch(ex->cb, (P[i].n + GSFB_LOCAL_SIZE - 1) / GSFB_LOCAL_SIZE, 1, 1);
+        ex->recorded++;
+        vk_exec_note_dispatch(ex);
+        any |= P[i].dp != VK_NULL_HANDLE;
+    }
+    dc->PM.valid = 0, dc->B.st_is_pm = 0, dc->B.st_valid = 0;
+    if (any) vk_exec_pass_begin(ex);
+    int vb = 0;
+    for (int i = 0; i < np; i++) {
+        if (!P[i].dp) continue;
+        int drawn = 0;
+        if (ex->in_pass) {
+            bind_pipeline(ex, VK_PIPELINE_BIND_POINT_GRAPHICS, P[i].dp);
+            vk_pipeline_set_dynamic_from(ex->cb, &P[i].ds, dc->B.st_valid ? &dc->B.st : NULL);
+            ex->recorded++;
+            dc->B.st = P[i].ds, dc->B.st_valid = 1;
+            dc->gsfb.host = P[i].host;
+            dc->B.res_valid = 0;
+            bind_resources(ex, P[i].dinfo);
+            if (!vb++) bind_vertex_buffers(ex);
+            vkCmdDraw(ex->cb, 3 * P[i].n, 1, 0, 0);
+            ex->recorded++;
+            drawn = 1;
+        }
+        gs_depth_count(1, drawn, P[i].n);
+    }
+    dc->B.st_valid = 0, dc->B.res_valid = 0, dc->gsfb.host = host;
+    static int told;
+    if (!told++) rt_log("geometry fallback: a run of %d draws shares one end of the pass (DKB_GS_BATCH)", np);
+}
+
+#if !HELPER_COPY
+// vk_exec.c: the walk's ops that are not fallback draws, and every end of a pass, end a run first.
+int vk_exec_gs_pending(VkExec *ex) { return DC_OF(ex)->gsfb.npend; }
+void vk_exec_gs_flush(VkExec *ex) { gs_flush(ex); }
+#endif
+
+// Each reason counts on a key of its own, so one reason's count does not hide the others.
+static void gs_fallback_skip(const char *why) {
+    static const char *seen[W_GSFB_END - W_GSFB];
+    int k = 0;
+    for (; k < W_GSFB_END - W_GSFB - 1; k++) {
+        const char *cur = __atomic_load_n(&seen[k], __ATOMIC_ACQUIRE);
+        if (cur == why) break;
+        if (!cur) {
+            const char *none = NULL;
+            if (__atomic_compare_exchange_n(&seen[k], &none, why, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) || none == why) break;
+        }
+    }
+    warn_once(W_GSFB + k, "geometry fallback: a draw is skipped: %s", why);
+    __atomic_fetch_add(&gfx_counters.draws_skipped, 1, __ATOMIC_RELAXED);
+}
+
+static void gs_fallback(VkExec *ex, const p_draw_idx *d, int restart) {
+    DrawCtx *const dc = DC_OF(ex);
+    dc->gsfb.ready = 0;
+    if (IN_SLICE(dc)) { vk_exec_par_hazard(); return; }   // it ends the pass: the pass is recorded again unsliced
+    if (d->prim != NVN_DRAW_PRIMITIVE_TRIANGLES || d->count < 3) return gs_fallback_skip("not a triangle list");
+    if (dc->gsfb.locs_of != dc->gsfb.gs) dc->gsfb.locs = gfx_shader_gs_input_locs(dc->gsfb.gs), dc->gsfb.locs_of = dc->gsfb.gs;
+    uint32_t locs = dc->gsfb.locs;
+    if (locs == ~0u) return gs_fallback_skip("a geometry stage whose inputs the rewrite does not know");
+    const GfxShader *vs = gfx_shader_gs_fallback(dc->gsfb.vs, locs);
+    if (!vs) return gs_fallback_skip("a vertex stage the rewrite does not know");
+    const GfxShader *cs = gfx_shader_gs_fallback(dc->gsfb.gs, locs);
+    if (!cs) return gs_fallback_skip("a geometry stage the rewrite does not know");
+    static const uint32_t isize[3] = {1, 2, 4};
+    uint64_t bytes = (uint64_t)d->count * isize[d->itype];
+    VkMemSpan sp;
+    if (!vk_mem_resolve(d->ibuf, bytes, &sp) || sp.alloc) return gs_fallback_skip("indices outside host memory");
+    vk_mem_count(sp.cls, VK_MUSE_CPU_READ, bytes);
+    // Triangles with a restart index are dropped: a list restarts at every triangle anyway.
+    const void *ip = (const void *)(uintptr_t)d->ibuf;
+    uint32_t tris = (uint32_t)d->count / 3, lo = UINT32_MAX, hi = 0, rmark = d->itype == 0 ? 0xff : d->itype == 1 ? 0xffff : ~0u;
+    for (uint32_t i = 0; i < tris * 3; i++) {
+        uint32_t v = d->itype == 0 ? ((const uint8_t *)ip)[i] : d->itype == 1 ? ((const uint16_t *)ip)[i] : ((const uint32_t *)ip)[i];
+        if (restart && v == rmark) continue;
+        v += (uint32_t)d->base_vertex;
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+    }
+    if (lo > hi) return;
+    uint32_t nv = hi - lo + 1, stride = gsfb_stride(locs);
+    const GfxShader *dvs = gs_depth_on() ? gfx_shader_gs_fallback_depth(vs, cs) : NULL;
+    uint64_t emit_at = GSFB_HDR_WORDS + 3ull * tris + (uint64_t)nv * stride;
+    uint64_t words = emit_at + (dvs ? (uint64_t)GSFB_EMIT_WORDS * tris : 0);
+    if (!__atomic_load_n(&LIM.ubo_max, __ATOMIC_ACQUIRE)) limits_init();
+    if (words * 4 > LIM.sbo_max) return gs_fallback_skip("a draw too large for the host buffer");
+    VkBuffer hb;
+    VkDeviceSize ho;
+    uint32_t *h = (uint32_t *)scratch(ex, words * 4, &hb, &ho), n = 0;
+    uint32_t *ix = h + GSFB_HDR_WORDS;
+    for (uint32_t t = 0; t < tris; t++) {
+        uint32_t v[3];
+        int skip = 0;
+        for (int k = 0; k < 3; k++) {
+            uint32_t i = 3 * t + (uint32_t)k;
+            v[k] = d->itype == 0 ? ((const uint8_t *)ip)[i] : d->itype == 1 ? ((const uint16_t *)ip)[i] : ((const uint32_t *)ip)[i];
+            skip |= restart && v[k] == rmark;
+        }
+        if (skip) continue;
+        for (int k = 0; k < 3; k++) ix[3 * n + (uint32_t)k] = v[k] + (uint32_t)d->base_vertex;
+        n++;
+    }
+    h[GSFB_HDR_TRIS] = n, h[GSFB_HDR_MINV] = lo, h[GSFB_HDR_INDEX] = GSFB_HDR_WORDS;
+    h[GSFB_HDR_VERTEX] = GSFB_HDR_WORDS + 3 * tris;
+    h[GSFB_HDR_EMIT] = (uint32_t)emit_at;
+    if (dvs) memset(h + emit_at, 0, 4ull * GSFB_EMIT_WORDS * n);   // a triangle the stage emits nothing for draws nothing
+    vk_mem_count(VK_MCLS_SCRATCH, VK_MUSE_SSBO, words * 4);
+    dc->gsfb.host = (VkDescriptorBufferInfo){hb, ho, words * 4};
+
+    // Pass A: the vertex stage over [lo, hi] as points. The pass prepare_draw opened is still open.
+    VkPipeState s = ex->pipe;
+    s.vs = vs, s.fs = NULL, s.gs = NULL;
+    s.prim = (uint8_t)NVN_DRAW_PRIMITIVE_POINTS, s.raster_discard = 1, s.feedback = 0, s.prim_restart = 0, s.y_flip = 1;
+    s.depth_minus_w = (uint8_t)(nvn_depth_minus_w() != 0);
+    const VkPipeInfo *info = NULL;
+    int pending = 0;
+    VkPipeline p = vk_pipeline_graphics_async(&s, &info, &pending, 0);
+    if (pending) return perf_count(PERF_CNT_SHADER_SKIP);   // built in the background: the draw comes back next frame
+    if (!p || !info) return gs_fallback_skip("the vertex pipeline could not be created");
+    const VkPipeInfo *cinfo = NULL;
+    VkPipeline cp = vk_pipeline_compute(cs, &cinfo);
+    if (!cp || !cinfo) return gs_fallback_skip("the compute pipeline could not be created");
+    // Pass C's pipeline: the draw's state with the emitted positions as a triangle list and no fragment stage.
+    VkPipeState ds = ex->pipe;
+    VkPipeline dp = VK_NULL_HANDLE;
+    const VkPipeInfo *dinfo = NULL;
+    if (dvs) {
+        ds.vs = dvs, ds.fs = NULL, ds.gs = NULL;
+        ds.prim = (uint8_t)NVN_DRAW_PRIMITIVE_TRIANGLES, ds.raster_discard = 0, ds.feedback = 0, ds.prim_restart = 0, ds.y_flip = 1;
+        ds.depth_minus_w = s.depth_minus_w;
+        int dpend = 0;
+        dp = vk_pipeline_graphics_async(&ds, &dinfo, &dpend, 0);
+        if (dpend || !dp || !dinfo) {   // built in the background (the next frames have it) or not at all
+            if (!dpend) warn_once(W_GEOMETRY_DEPTH, "geometry fallback: the depth pass pipeline could not be created");
+            dp = VK_NULL_HANDLE;
+        }
+    }
+    // A run holds draws drawn with the same fixed state, up to GS_PEND_MAX: another one ends it before this vertex pass.
+    int batch = gs_batch_on();
+    if (batch && !dc->gsfb.pend) {
+        dc->gsfb.pend = calloc(GS_PEND_MAX, sizeof *dc->gsfb.pend), dc->gsfb.fixed = calloc(1, sizeof *dc->gsfb.fixed);
+        if (!dc->gsfb.pend || !dc->gsfb.fixed) rt_fatal("vk: out of memory for the geometry fallback's runs");
+    }
+    GsFixed fx;
+    if (batch) gs_fixed(ex, &fx);
+    if (dc->gsfb.npend && (!batch || dc->gsfb.npend >= GS_PEND_MAX || memcmp(&fx, dc->gsfb.fixed, sizeof fx))) gs_flush(ex);
+    dc->PM.valid = 0, dc->B.st_is_pm = 0;   // the bound pipeline and state are no longer the memo's
+    bind_pipeline(ex, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
+    if (!dc->B.st_valid || memcmp(&dc->B.st, &s, sizeof s)) {
+        vk_pipeline_set_dynamic_from(ex->cb, &s, dc->B.st_valid ? &dc->B.st : NULL);
+        ex->recorded++;
+        dc->B.st = s, dc->B.st_valid = 1;
+    }
+    record_fixed(ex);
+    dc->B.res_valid = 0;   // the descriptor-build skip does not see the host buffer
+    bind_resources(ex, info);
+    bind_vertex_buffers(ex);
+    vkCmdDraw(ex->cb, nv, 1, lo, (uint32_t)d->base_instance);
+    ex->recorded++;
+    dc->frame->draws++;
+    if (batch) {   // passes B and C wait for the end of the run (gs_flush)
+        GsPend *e = &dc->gsfb.pend[dc->gsfb.npend];
+        e->cap.bad = e->cap.nset = e->cap.pc = 0;
+        dc->gsfb.cap = &e->cap;
+        dc->B.res_valid = 0;
+        bind_resources(ex, cinfo);
+        dc->gsfb.cap = NULL;
+        if (!e->cap.bad) {
+            e->cp = cp, e->cinfo = cinfo, e->n = n, e->host = dc->gsfb.host, e->dp = dp, e->dinfo = dinfo;
+            if (dp) e->ds = ds;
+            else gs_depth_count(dvs != NULL, 0, n);
+            if (!dc->gsfb.npend) *dc->gsfb.fixed = fx;
+            dc->gsfb.npend++;
+            goto noted;
+        }
+        static int told_bad;
+        if (!told_bad++) rt_log("geometry fallback: a compute build too large to hold for the run: drawn at once");
+    }
+    // Pass B: the geometry stage as compute, after the vertex stores (the barrier ends the pass; the next draw opens it).
+    vk_exec_barrier(ex);
+    bind_pipeline(ex, VK_PIPELINE_BIND_POINT_COMPUTE, cp);
+    dc->B.res_valid = 0;
+    bind_resources(ex, cinfo);
+    vkCmdDispatch(ex->cb, (n + GSFB_LOCAL_SIZE - 1) / GSFB_LOCAL_SIZE, 1, 1);
+    ex->recorded++;
+    vk_exec_note_dispatch(ex);
+    dc->B.st_valid = 0;   // the next draw sets its whole state again
+    // Pass C: the emitted triangles into the draw's depth target. Opening the pass puts a full barrier after the
+    // dispatch, so the vertex stage reads the positions it stored.
+    int depth_drawn = 0;
+    if (dp) {
+        vk_exec_pass_begin(ex);
+        if (ex->in_pass) {
+            bind_pipeline(ex, VK_PIPELINE_BIND_POINT_GRAPHICS, dp);
+            vk_pipeline_set_dynamic_from(ex->cb, &ds, NULL);
+            ex->recorded++;
+            dc->B.st = ds, dc->B.st_valid = 1;
+            record_fixed(ex);
+            dc->B.res_valid = 0;
+            bind_resources(ex, dinfo);
+            bind_vertex_buffers(ex);
+            vkCmdDraw(ex->cb, 3 * n, 1, 0, 0);
+            ex->recorded++;
+            dc->B.st_valid = 0;
+            depth_drawn = 1;
+        }
+    }
+    gs_depth_count(dvs != NULL, depth_drawn, n);
+noted:
+    note_work(ex, 0, nv);
+    static int told;
+    if (!told++) rt_log("geometry fallback: the triangle stage runs as compute (%u triangles, %u vertices, Locations %#x)%s", n, nv, locs,
+                        dvs ? ", its emitted triangles drawn into depth" : ", its emits dropped (no depth pass)");
+}
+
 static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     DrawCtx *const dc = DC_OF(ex);
     dc->c0_binst = (uint32_t)d->base_instance;
@@ -5500,7 +5907,11 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     if (d->itype < 0 || d->itype > 2) return warn_once(W_INDEX, "index type %d is unknown: draw skipped", d->itype);
     int restart = restart_for(ex, d->prim, d->itype);
     if (post_fx_skip(ex)) return;
-    if (d->count <= 0 || !prepare_draw(ex, d->prim, d->count, restart)) return;
+    dc->gsfb.want = gs_fallback_on(), dc->gsfb.ready = 0;
+    int drawn = d->count > 0 && prepare_draw(ex, d->prim, d->count, restart);
+    dc->gsfb.want = 0;
+    if (dc->gsfb.ready) return gs_fallback(ex, d, restart);
+    if (!drawn) return;
     dc->frame->draws++;
     uint64_t bytes = (uint64_t)d->count * isize[d->itype];
     VkMemSpan sp;
@@ -5595,12 +6006,14 @@ static int mvk_upscale_cs(uint64_t h) {
            h == 0xbd63ebb7ee8d50eaull || h == 0x9bf9c9b0219fa9b4ull || h == 0xc714f7479e0e112bull;
 }
 
-// The upscaler's compute shaders: by SPIR-V hash and, with DKB_MVK_UPSCALE_BLIT set explicitly (from evolis-game's
-// low-spec fork), also by NVN 2 origin, which does not move with the translator or the host's shader options. MoltenVK's
-// default stays on the hashes alone.
+// The upscaler's compute shaders: by SPIR-V hash and by NVN 2 origin, which does not move with the translator or the
+// host's shader options. The origin is checked on MoltenVK, where the blit is on by default, and wherever
+// DKB_MVK_UPSCALE_BLIT is set explicitly (from evolis-game's low-spec fork). With the hashes alone a translator change
+// turned the workaround off without a word: the 3.2.0 build's translator gives 0x420531205dddde10 and
+// 0xa96b1914a8f91890, which the list lacks, and on an M4 Max the scene came out dark red and black.
 static int mvk_upscale_match(VkExec *ex, const GfxShader *cs) {
     if (mvk_upscale_cs(gfx_shader_spirv_fnv(cs))) return 1;
-    if (!cfg_is_set("DKB_MVK_UPSCALE_BLIT")) return 0;
+    if (!vk_caps.moltenvk && !cfg_is_set("DKB_MVK_UPSCALE_BLIT")) return 0;
     uint64_t o = stage_origin(DC_OF(ex), ex->prog, NVN_STAGE_CS);
     return o == 0xe27e4707534b74e8ull || o == 0x3582d55d1149d49bull;
 }
@@ -5616,7 +6029,8 @@ static int blit_ok(VkFormat f, int dst) {
 
 // Records the blit in place of the dispatch; 0 when this is not the upscaler or the blit cannot be done (the shader
 // then runs). The caller has already put a full barrier before it (vk_exec_barrier in op_dispatch) and puts one after.
-static int mvk_upscale_blit(VkExec *ex, const GfxShader *cs) {
+static int game_upscaler(VkExec *ex, const GfxShader *cs, const VkPipeInfo *info, const p_dispatch *d);
+static int mvk_upscale_blit(VkExec *ex, const GfxShader *cs, const VkPipeInfo *info, const p_dispatch *d) {
     static int on = -1;
     // On by default on MoltenVK only; DKB_MVK_UPSCALE_BLIT=1 turns it on elsewhere too (from evolis-game's low-spec
     // fork: a weak GPU runs the blit in place of the game's upscaler, trading its reconstruction for frame time).
@@ -5624,7 +6038,9 @@ static int mvk_upscale_blit(VkExec *ex, const GfxShader *cs) {
     // The hash is kept with the shader (gfx_shader_spirv_fnv): a cache of the last shader alone missed on nearly every
     // dispatch, as dispatches alternate between compute shaders, and hashing the whole SPIR-V each time took about 12%
     // of the replaying thread on an M4.
-    if (!on || !mvk_upscale_match(ex, cs)) return 0;
+    // By hash or origin, else by shape (game_upscaler): the 3.2.0 dynamic-resolution variant (0xa96b1914a8f91890 at
+    // 1397x786) has an origin the list lacks, and while it ran as a shader the mine of the first level came out black.
+    if (!on || (!mvk_upscale_match(ex, cs) && !game_upscaler(ex, cs, info, d))) return 0;
     uint64_t hs = ex->tex[NVN_STAGE_CS][0], hd = ex->img[NVN_STAGE_CS][1];
     view_t vs, vd;
     int hvs = 0, hvd = 0;
@@ -5855,7 +6271,7 @@ static void op_dispatch(VkExec *ex, const p_dispatch *d) {
     bind_resources(ex, info);
     dc->twin_dispatch = 0;
     note_upscaler(ex, cs, info, d);
-    int blit = mvk_upscale_blit(ex, cs);
+    int blit = mvk_upscale_blit(ex, cs, info, d);
     int dlss = blit ? 0 : dlss_upscale(ex, cs, info, d);
     if (dlss) vk_exec_draw_new_cb(ex), ex->dirty = VK_EXEC_DIRTY_ALL;   // NGX left its own pipeline, descriptors and state
     if (dlss < 0) {                    // it failed: the game's upscaler runs on its own binds again

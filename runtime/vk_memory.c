@@ -1535,6 +1535,45 @@ static uint32_t reg_last[RT_ADDRESS_LIMIT >> REG_SHIFT];    // gen_lock: ww_ep o
 static uint32_t reg_tried[RT_ADDRESS_LIMIT >> REG_SHIFT];   // gen_lock: ww_ep of its last freeze candidacy
 static uint32_t *fcand;                       // gen_lock: regions to try at the next freeze pass
 static int nfcand, cfcand;
+
+// Freezing without a write watch (macOS, where plat_mem_written reports every range untracked). Nothing there tells a
+// region idle, so the texture checks name the candidates instead: a mirrored texture whose storage hash matched its
+// last upload's (vk_texture.c untracked_same) hints its regions (vk_mem_freeze_hint), and freeze_pass freezes them.
+// While every region of a texture stays frozen, its check answers unchanged from the generations without hashing the
+// bytes (1.6 ms a frame of hashing, 37 MiB, in dense scenes). Two rules keep that answer right:
+// - Each freeze stamps every page of the region with a new generation, under gen_lock with the freeze. A check taken
+//   before the freeze, when writes were invisible, then sees a page newer than its own generation, and the check
+//   answers untracked (-1, the storage hash decides) instead of unchanged. So does a thaw, write and freeze again
+//   between two checks.
+// - A region thawed by a write (memory.c thaw_fault, counted by mem_thaws) waits before it is frozen again: 250 ms
+//   doubled for each thaw that came within 10 s of its freeze, up to about a minute, so a region the CPU writes every
+//   frame costs a few faults, not one a frame. A region mem_freeze refuses (a page that
+//   is not read-write) is asked again after 5 s.
+#ifdef __APPLE__
+#define WW_NONE 1
+#else
+#define WW_NONE 0
+#endif
+#define HINT_N 256
+static PlatMutex hint_lock = PLAT_MUTEX_INIT;
+static uint32_t hints[HINT_N];   // hint_lock: regions to try at the next freeze pass
+static int nhints;
+typedef struct { uint32_t thaws, frz_ms, next_ms; uint8_t strikes; } FrzBack;
+static FrzBack *frz_back;        // gen_lock: per region, allocated at the first hint
+static uint64_t n_hint_frz, n_hint_back;   // gen_lock: hinted regions frozen, held back by the backoff (perf line)
+
+void vk_mem_freeze_hint(uint64_t addr, uint64_t size) {
+    if (!WW_NONE || !freeze_idle || !size || addr + size > RT_ADDRESS_LIMIT) return;
+    uint64_t r0 = addr >> REG_SHIFT, r1 = (addr + size - 1) >> REG_SHIFT;
+    for (uint64_t r = r0; r <= r1; r++) {
+        if (mem_frozen(r << REG_SHIFT)) continue;
+        plat_mutex_lock(&hint_lock);
+        int dup = 0;
+        for (int i = nhints - 1; i >= 0 && i >= nhints - 8 && !dup; i--) dup = hints[i] == (uint32_t)r;
+        if (!dup && nhints < HINT_N) hints[nhints++] = (uint32_t)r;
+        plat_mutex_unlock(&hint_lock);
+    }
+}
 static uint64_t n_frz_refused;                // gen_lock: candidates mem_freeze refused
 
 static uint32_t *gen_slot(uint64_t page_addr, int create) {
@@ -1598,7 +1637,7 @@ int vk_mem_changed(uint64_t addr, uint64_t size, uint32_t since, uint32_t *now) 
     }
     plat_mutex_unlock(&gen_lock);
     *now = g;
-    return tracked ? changed : -1;
+    return tracked && !(WW_NONE && changed) ? changed : -1;   // WW_NONE: only frozen ranges count as tracked
 }
 
 // Write-watch snapshots per submission: the guest address space in 2 MiB regions, each queried at most once per epoch
@@ -1678,7 +1717,7 @@ int vk_mem_changed_snap(uint64_t addr, uint64_t size, uint32_t since, uint32_t e
     if (untracked) __atomic_add_fetch(&n_snap_untracked, 1, __ATOMIC_RELAXED);
     if (excl) plat_mutex_unlock(&gen_lock);
     else plat_mutex_unlock_shared(&gen_lock);
-    return untracked ? -1 : changed;
+    return untracked || (WW_NONE && changed) ? -1 : changed;   // WW_NONE: a frozen range newer than since is hashed
 }
 
 void vk_mem_snap_stats(uint64_t *checks, uint64_t *calls, uint64_t *untracked) {
@@ -7079,7 +7118,47 @@ void nvn_pool_flushed(const pool_t *p, uint64_t off, uint64_t size) {
 
 // gen_lock exclusive: freezes up to FREEZE_PER_SUB candidate regions still idle. The query after the
 // protection collects the writes made before it took effect.
+static void freeze_hinted(void) {
+    uint32_t take[HINT_N];
+    plat_mutex_lock(&hint_lock);
+    int n = nhints;
+    memcpy(take, hints, n * sizeof *take);
+    nhints = 0;
+    plat_mutex_unlock(&hint_lock);
+    if (!n) return;
+    if (!frz_back && !(frz_back = calloc(RT_ADDRESS_LIMIT >> REG_SHIFT, sizeof *frz_back))) return;
+    uint32_t ms = (uint32_t)plat_now_ms();
+    for (int i = 0, done = 0; i < n && done < FREEZE_PER_SUB; i++) {
+        uint32_t j = take[i];
+        uint64_t a = (uint64_t)j << REG_SHIFT;
+        FrzBack *b = &frz_back[j];
+        if (mem_frozen(a) || ww_ep - reg_last[j] < (uint32_t)freeze_idle) continue;   // reg_last: vk_guest_written
+        uint32_t t = mem_thaws(a);
+        if (t != b->thaws) {   // thawed since our last freeze
+            b->strikes = (uint32_t)(ms - b->frz_ms) < 10000u ? (uint8_t)(b->strikes < 8 ? b->strikes + 1 : 8) : 0;
+            b->thaws = t;
+            b->next_ms = (ms + (250u << b->strikes)) | 1;
+        }
+        if (b->next_ms && (int32_t)(ms - b->next_ms) < 0) { n_hint_back++; continue; }
+        done++;
+        if (!mem_freeze(a)) {   // a page that is not read-write, say: asked again in 5 s, not at every hint
+            n_frz_refused++;
+            b->next_ms = (ms + 5000u) | 1;
+            continue;
+        }
+        b->thaws = mem_thaws(a), b->frz_ms = ms, b->next_ms = 0;
+        uint32_t g = ++gen_now;   // see WW_NONE: checks from before the freeze see a newer page
+        for (uint64_t p = a; p < a + (1ull << REG_SHIFT); p += 1ull << GEN_PAGE_SHIFT) {
+            uint32_t *slot = gen_slot(p, 1);
+            if (slot) *slot = g;
+        }
+        reg_max[j] = g;
+        n_hint_frz++;
+    }
+}
+
 static void freeze_pass(void) {
+    if (WW_NONE) freeze_hinted();
     for (int done = 0; nfcand && done < FREEZE_PER_SUB;) {
         uint64_t j = fcand[--nfcand], a = j << REG_SHIFT;
         if (ww_ep - reg_last[j] < (uint32_t)freeze_idle || mem_frozen(a)) continue;
@@ -8222,8 +8301,8 @@ static void mirror_log(uint64_t frame) {
     plat_mutex_lock(&gen_lock);
     uint64_t wc = ww_calls, wb = ww_bytes, wt = ww_ticks, dc = ww_dirty_calls, dt = ww_dirty_ticks, wp = ww_pages;
     ww_pages = 0;
-    uint64_t nr = n_frz_refused;
-    ww_calls = ww_bytes = ww_ticks = ww_dirty_calls = ww_dirty_ticks = n_frz_refused = 0;
+    uint64_t nr = n_frz_refused, hf = n_hint_frz, hb = n_hint_back;
+    ww_calls = ww_bytes = ww_ticks = ww_dirty_calls = ww_dirty_ticks = n_frz_refused = n_hint_frz = n_hint_back = 0;
     uint64_t wcpu = ww_cpu_ns, who[WW_WHO_N], sl_ns = ww_slow_ns, sl_cpu = ww_slow_cpu, sl_a = ww_slow_addr,
              sl_n = ww_slow_size, sl_p = ww_slow_pages;
     int sl_who = ww_slow_who;
@@ -8243,11 +8322,13 @@ static void mirror_log(uint64_t frame) {
         rt_log("mem: write-watch frame %llu: per frame, every consumer: %.1f queries over %.1f MiB, %.3f ms (%.1f found "
                "%.0f written pages, %.3f ms); frozen %.0f MiB; since the last line: freezes %llu, thaws by a write %llu, by a file read "
                "or mapping change %llu, refused %llu (a guarded page %llu, held after a thaw %llu, never frozen %llu, page "
-               "states %llu), background commits of staged pools %llu over %.1f MiB in %.1f ms (%llu dropped)",
+               "states %llu), background commits of staged pools %llu over %.1f MiB in %.1f ms (%llu dropped); hinted by texture "
+               "checks (no write watch): frozen %llu, held back after a thaw or a refusal %llu",
                (unsigned long long)frame, wc / wf, wb / wf / 1048576.0, qpc_ms(wt) / wf, dc / wf, wp / wf, qpc_ms(dt) / wf,
                fz * 2.0, (unsigned long long)ff, (unsigned long long)ft, (unsigned long long)fo, (unsigned long long)nr,
                (unsigned long long)fr[0], (unsigned long long)fr[1], (unsigned long long)fr[2], (unsigned long long)fr[3],
-               (unsigned long long)cl[0], cl[1] / 1048576.0, cl[2] / 1e6, (unsigned long long)cl[3]);
+               (unsigned long long)cl[0], cl[1] / 1048576.0, cl[2] / 1e6, (unsigned long long)cl[3],
+               (unsigned long long)hf, (unsigned long long)hb);
     if (rt_trace & RT_TRACE_PERF) {
         // #317: the queries' wall time against their CPU time, the slowest one, and what else asked the kernel about
         // guest memory meanwhile (VirtualQuery and VirtualProtect by kind, the pointer guards' cache misses).

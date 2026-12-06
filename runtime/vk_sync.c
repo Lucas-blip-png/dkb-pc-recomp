@@ -192,7 +192,9 @@ typedef struct { uint32_t pair, noted, prologue; uint64_t fence; PartNote note; 
 // of the first: the pass's targets (vk_exec.c vk_exec_pass_begin), or 0 for what runs outside passes (barriers,
 // dispatches, copies, clears). Every 600 frames the perf trace lists the costliest keys. Marks of a part that the
 // replay holds back (vk_sync_split_defer) may land in the next part's list; their time then goes to the wrong key.
-#define MK_Q 65536
+// The ring's size. Metal keeps a counter sample buffer to 32768 bytes, so on MoltenVK a larger pool makes it emulate
+// the timestamps on the CPU; 4096 queries still span several frames of passes.
+static uint32_t mk_q;
 static VkQueryPool mk_pool;
 static uint32_t mk_next;
 static int mk_on = -1;
@@ -204,8 +206,9 @@ void vk_sync_mark(VkCommandBuffer cb, uint64_t key) {
     if (note_in_slice || ts_cur < 0) return;
     if (mk_on < 0) {
         mk_on = rt_knob("PASS_GPU", "0");
+        mk_q = vk_caps.moltenvk ? 4096 : 65536;
         VkQueryPoolCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP,
-                                    .queryCount = MK_Q};
+                                    .queryCount = mk_q};
         if (mk_on && vkCreateQueryPool(vk_ctx()->device, &qi, NULL, &mk_pool) != VK_SUCCESS) mk_on = 0;
     }
     if (!mk_on) return;
@@ -215,7 +218,7 @@ void vk_sync_mark(VkCommandBuffer cb, uint64_t key) {
         if (!p) return;
         note.marks = p, note.mcap = cap;
     }
-    uint32_t q = mk_next++ % MK_Q;   // ponytail: a ring read within a few frames, no busy check
+    uint32_t q = mk_next++ % mk_q;   // ponytail: a ring read within a few frames, no busy check
     vkCmdResetQueryPool(cb, mk_pool, q, 1);
     vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, mk_pool, q);
     note.marks[note.nmarks++] = (PassMark){q, key};

@@ -1008,6 +1008,10 @@ void vk_exec_pass_begin(VkExec *ex) {
 
 void vk_exec_pass_end(VkExec *ex) {
     if (!ex->in_pass) return;
+    if (ex == &X && vk_exec_gs_pending(ex)) {   // a held run of geometry fallback draws ends first, and opens the pass again
+        vk_exec_gs_flush(ex);
+        if (!ex->in_pass) return;
+    }
     if (par_slice) { vk_exec_par_hazard(); return; }   // a slice cannot end the pass (parallel passes)
     // The draws this pass's targets take, for the next time (par_start). A pass with fewer draws lowers the count by an
     // eighth only: a big pass comes in several pieces when a counter op ends a collection, and its targets may also
@@ -3230,6 +3234,21 @@ void vk_exec_lookahead(VkExec *ex) {
     }
 }
 
+// A run of geometry fallback draws held for one end of the pass (vk_exec_draw.c gs_flush) ends before any op that does
+// work, a fallback draw excepted: an indexed draw that is not one ends it in prepare_draw, before it records anything.
+// Only the replay thread holds one.
+static void gs_run_end(VkExec *ex, uint32_t op) {
+    switch (op) {
+    case OP_DRAW: case OP_DRAW_IDX_IND: case OP_DISPATCH: case OP_DISPATCH_IND: case OP_SET_RT:
+    case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_BARRIER: case OP_COPY_B2B: case OP_COPY_B2T: case OP_COPY_T2B:
+    case OP_COPY_T2T: case OP_COPY_STRIDE: case OP_CLEAR_TEX: case OP_CLEAR_BUF: case OP_RESET_COUNTER: case OP_UPDATE_UB:
+    case OP_SIGNAL_EVENT: case OP_REPORT_COUNTER: case OP_END:
+        if (ex == &X && vk_exec_gs_pending(ex)) vk_exec_gs_flush(ex);
+        break;
+    default: break;
+    }
+}
+
 static void walk(VkExec *ex, const op_hdr *h, int depth);
 static _Thread_local int par_skip_start;   // stop op after a mid-OP_CALL flush in par_collect_walk: replay it unsliced, as walk() does
 
@@ -3614,6 +3633,7 @@ static void walk(VkExec *ex, const op_hdr *h, int depth) {
                 }
             }
         }
+        gs_run_end(ex, h->op);
         if (ex == &X && !ex->in_pass)   // DKB_PASS_GPU: the GPU work of ops outside passes, by op
             switch (h->op) {
             case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_DISPATCH: case OP_DISPATCH_IND: case OP_COPY_B2B: case OP_COPY_B2T:
