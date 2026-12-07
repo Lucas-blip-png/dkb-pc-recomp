@@ -81,15 +81,16 @@ class RenhdrumTest(unittest.TestCase):
 
     def test_pinned_release(self):
         self.pins.stop()
-        self.assertEqual([name for _, name, _, _ in renhdrum.FILES],
-                         ['renhdrum.dll', 'RenHDrum-LICENSE-MIT', 'RenHDrum-LICENSE-APACHE', 'RenHDrum-NOTICE'])
+        licenses = ['RenHDrum-LICENSE-MIT', 'RenHDrum-LICENSE-APACHE', 'RenHDrum-NOTICE']
+        self.assertEqual([name for _, name, _, _ in renhdrum.WINDOWS_FILES], ['renhdrum.dll', *licenses])
+        self.assertEqual([name for _, name, _, _ in renhdrum.LINUX_FILES], ['librenhdrum.so', *licenses])
         header = ROOT / 'runtime/third_party/renhdrum/renhdrum.h'
         version = re.search(r'^#define RENHDRUM_VERSION (0x[0-9a-fA-F]+)$', header.read_text(encoding='utf-8'), re.MULTILINE)
         self.assertIsNotNone(version)
         major, minor, patch = map(int, renhdrum.TAG.removeprefix('v').split('.'))
         # the vendored header is 0.7.0; the DLL may be any 0.7.x patch release (docs/dkb-testing.md)
         self.assertEqual(int(version[1], 16) >> 8, major << 8 | minor)
-        for url, _, size, sha in renhdrum.FILES:
+        for url, _, size, sha in renhdrum.WINDOWS_FILES + renhdrum.LINUX_FILES:
             self.assertTrue(url.startswith('https://'))
             self.assertIn(renhdrum.TAG, url)
             self.assertGreater(size, 0)
