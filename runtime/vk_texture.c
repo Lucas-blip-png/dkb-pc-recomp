@@ -1443,6 +1443,7 @@ void vk_texture_release(const tex_t *t) {
     Tex *e = nvn_hm_get(&by_key, &k);
     if (e && !e->released) {
         e->released = 1;
+        __atomic_add_fetch(&e->pub.guest_gen, 1, __ATOMIC_RELEASE);
         nreleased++;
         rel_append(e);
         tex_gen_bump(k.addr);
@@ -3045,6 +3046,20 @@ void vk_texture_census(VkTexCensus *s) {
         else s->live++, s->own_live += e->alloc != NULL, s->bytes_live += bytes;
     }
     unlock();
+}
+
+int vk_texture_live_at(uint64_t addr, VkImage image, uint32_t guest_gen) {
+    if (!addr || image == VK_NULL_HANDLE) return 0;
+    lock();
+    int live = 0;
+    for (Tex *p = nvn_hm_get(&by_addr, &addr); p; p = p->next_at) {
+        if (p->pub.image == image && !p->released && vk_tex_guest_gen(&p->pub) == guest_gen) {
+            live = 1;
+            break;
+        }
+    }
+    unlock();
+    return live;
 }
 
 void vk_texture_shutdown(void) {
