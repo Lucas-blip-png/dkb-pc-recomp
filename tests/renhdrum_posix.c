@@ -1,4 +1,4 @@
-// Checks runtime/third_party/renhdrum/renhdrum_posix.h against the Win32 behaviour the RenHDrum bridge relies on.
+// Win32 behaviour checks for renhdrum_posix.h.
 #define _GNU_SOURCE
 #include <stdint.h>
 #include <stdio.h>

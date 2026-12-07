@@ -2,8 +2,7 @@
 
 Usage: python tests/renhdrum_posix_test.py --cc /path/to/clang
 
-tests/renhdrum_posix.c checks the locks, atomics, threads and timer against the Win32 behaviour the bridge relies on.
-The subprocess timeout catches a wait that never ends.
+Compiles and runs tests/renhdrum_posix.c under a timeout.
 """
 import argparse
 import os
