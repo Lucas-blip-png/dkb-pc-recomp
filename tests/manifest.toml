@@ -53,6 +53,13 @@ area = "cpu"
 cmd = ["{python}", "tests/spin_waits_test.py"]
 
 [[test]]
+name = "gen-worker-death"
+tier = 0
+area = "cpu"
+cmd = ["{python}", "tests/gen_worker_death_test.py"]
+paths = ["recomp/gen.py", "tests/gen_worker_death_test.py"]
+
+[[test]]
 name = "pack-shader-cache"
 tier = 0
 area = "shaders"
