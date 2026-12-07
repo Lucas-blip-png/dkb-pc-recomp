@@ -366,6 +366,7 @@ void rt_frame_presented(const tex_t *t, uint64_t n) {
     fs_save_flush();
     gfx_backend()->save();   // the pipeline cache and keys; nothing on a back end without a device
     input_script_report();
+    fnprof_write();
     prof_write();
     fflush(stderr);
     gfx_exit_release();
@@ -412,6 +413,7 @@ static void boot_main(void *arg) {
     ldr_load(rt_config()->exefs);
     rt_patches_init();
     dkb_camera_init();
+    dkb_map_init();
     frame_step_init();
     res_init();
     cb_addr[0] = hostfn_register("<rtld loader_ready>", cb_loader_ready);

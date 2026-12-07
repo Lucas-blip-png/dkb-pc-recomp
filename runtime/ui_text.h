@@ -131,6 +131,10 @@ typedef enum {
     UI_BINDS_TAKEN,           // "%s was taken from %s": the key, the action that lost it
     UI_BINDS_SWAPPED,         // "%s swapped with %s": the two actions
     UI_BINDS_RESET, UI_BINDS_RESET_DESC,
+    UI_BINDS_SET, UI_BINDS_SET_DESC,   // the row that switches the page between the play and the map screen bindings
+    UI_BINDS_SET_PLAY, UI_BINDS_SET_MAP,
+    UI_BINDS_HELP_MAP,        // the help under the map set's heading
+    UI_BINDS_SAME,            // "Same as play": a map row with no line of its own
     // the actions, in action order (input_map.h B_A .. B_SR_DOWN)
     UI_BIND_A, UI_BIND_B, UI_BIND_X, UI_BIND_Y, UI_BIND_LCLICK, UI_BIND_RCLICK, UI_BIND_L, UI_BIND_R, UI_BIND_ZL,
     UI_BIND_ZR, UI_BIND_PLUS, UI_BIND_MINUS, UI_BIND_LEFT, UI_BIND_UP, UI_BIND_RIGHT, UI_BIND_DOWN,
@@ -151,6 +155,7 @@ typedef enum {
     UI_KEY_ENTER, UI_KEY_BACKSPACE, UI_KEY_RSHIFT, UI_KEY_RCTRL, UI_KEY_LALT, UI_KEY_CAPSLOCK, UI_KEY_INSERT,
     UI_KEY_DELETE, UI_KEY_HOME, UI_KEY_END, UI_KEY_PAGEUP, UI_KEY_PAGEDOWN,
     UI_KEY_NUM_FMT,           // "Num %s": a numpad key
+    UI_KEY_WHEEL_UP, UI_KEY_WHEEL_DOWN,   // KEY_WHEEL_UP, KEY_WHEEL_DOWN (after the punctuation keys)
     // gamepad buttons, in pad id order PAD_SOUTH .. PAD_TOUCHPAD, then the PlayStation face labels
     UI_PAD_SOUTH, UI_PAD_EAST, UI_PAD_WEST, UI_PAD_NORTH, UI_PAD_LSTICK, UI_PAD_RSTICK, UI_PAD_L, UI_PAD_R,
     UI_PAD_START, UI_PAD_BACK, UI_PAD_DPAD_LEFT, UI_PAD_DPAD_UP, UI_PAD_DPAD_RIGHT, UI_PAD_DPAD_DOWN, UI_PAD_ZL,
@@ -165,7 +170,7 @@ typedef enum {
     // Language names, each in its own language and the same in every row (game language and menu language lists)
     UI_MENU_LANGNAME_EN, UI_MENU_LANGNAME_JA, UI_MENU_LANGNAME_FR, UI_MENU_LANGNAME_DE, UI_MENU_LANGNAME_IT,
     UI_MENU_LANGNAME_ES, UI_MENU_LANGNAME_NL, UI_MENU_LANGNAME_RU, UI_MENU_LANGNAME_ZH_HANS,
-    UI_MENU_LANGNAME_ZH_HANT, UI_MENU_LANGNAME_KO,
+    UI_MENU_LANGNAME_ZH_HANT, UI_MENU_LANGNAME_KO, UI_MENU_LANGNAME_PT_BR,
 
     // Advanced
     UI_MENU_ADV_WARNING,
@@ -282,14 +287,15 @@ enum { UI_DESC_BYTES = 2048 };
 // UTF-8 text for id in the language of ov_language(); English when the catalog has no row for that language.
 const char *ui_text(UiTextId id);
 // The same for an explicit catalog language ("en", "ja", "fr", "de", "it", "es", "nl", "pt", "ru", "zh-Hans",
-// "zh-Hant", "ko"); an empty entry gives the English text.
+// "zh-Hant", "ko"; "pt-BR" is a menu-only row); an empty entry gives the English text.
 const char *ui_text_in(const char *lang, UiTextId id);
 // 1 when the row of lang has its own text for id (no fallback to English), for the probe.
 int ui_text_defined(const char *lang, UiTextId id);
 // The catalog language for a Switch language code ("en-GB" -> "en", "zh-CN" -> "zh-Hans", ...).
 const char *ui_text_lang(const char *switch_code);
 
-// Menu text: ui_text_in(menu language, id). The menu language is DKB_MENU_LANG ("en", "ru" or "zh-Hans"); unset,
-// Chinese when the system UI language is Chinese, Russian when it is Russian, else English. Follows a live change of
+// Menu text: ui_text_in(menu language, id). The menu language is DKB_MENU_LANG ("en", "ru", "zh-Hans" or "pt-BR"); unset,
+// Chinese when the system UI language is Chinese, Russian when it is Russian, Brazilian Portuguese when it is
+// Portuguese, else English. Follows a live change of
 // the setting.
 const char *menu_text(UiTextId id);

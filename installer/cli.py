@@ -101,7 +101,9 @@ def forget_prepared(argv):
 
 def main(argv=None):
     ensure_utf8_stdio()
-    ap = Parser(prog='python -m installer', description=__doc__.splitlines()[0])
+    # No abbreviated options: forget_prepared and the --prepare check below read the command line by the full names,
+    # so `--des X` or `--prep` is refused instead of running as --dest or --prepare with the old marker left in place
+    ap = Parser(prog='python -m installer', description=__doc__.splitlines()[0], allow_abbrev=False)
     ap.prepare = '--prepare' in (sys.argv[1:] if argv is None else argv)
     if ap.prepare:
         forget_prepared(sys.argv[1:] if argv is None else list(argv))
@@ -155,6 +157,9 @@ def main(argv=None):
     ap.add_argument('--dlss', choices=('accept', 'off'),
                     help='Bananza: accept: fetch NVIDIA DLSS (nvngx_dlss.dll and nvngx_dlssg.dll, installer/dlss.py) next to dkb.exe, having '
                          f'read and accepted NVIDIA\'s license of that release, {dlss.PAGE}; off: stop fetching it')
+    ap.add_argument('--renhdrum', choices=('on', 'off'),
+                    help='Bananza: off: do not fetch RenHDrum (renhdrum.dll, installer/renhdrum.py) and leave files already next to '
+                         'dkb.exe alone; on (the default): fetch it. A later setup keeps the choice')
     ap.add_argument('--add-mod', type=Path, action='append',
                     help='copy a mod .zip into <dest>/mods/ and unpack it (repeatable); nothing is rebuilt')
     ap.add_argument('--jobs', type=int, default=6, help='Bananza worker limit (default 6)')

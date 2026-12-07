@@ -8,7 +8,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-from dkb_wide_layout import BACKGROUNDS, HUD_ANCHORS, TITLE_EFFECT_PATHS, members, patch_archive, patch_title_effect, zstd
+from dkb_wide_layout import (BACKGROUNDS, BACKGROUNDS_458752, CAPTURES, HUD_ANCHORS, TITLE_EFFECT_PATHS, members,
+                            patch_archive, patch_title_effect, zstd)
 
 
 def archive(entries):
@@ -86,6 +87,20 @@ class LayoutTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'missing panes'):
             patch_archive(missing, 'DialogConfirm', 3440 / 2560, version='dkb458752')
 
+    def test_one_point_oh_is_not_asked_for_the_320_only_entries(self):
+        # A 1.0.0 install has neither these layouts nor MapStage's window captures. Reading its RomFS must not ask for
+        # them, or setup builds no ultrawide overlay at all for that game version.
+        only_320 = set(BACKGROUNDS_458752) - set(BACKGROUNDS)
+        self.assertEqual({'EventDialog', 'EventResult', 'Reward', 'RewardDialog', 'TalkVoid'}, only_320)
+        for name in sorted(only_320):
+            path = f'Layout/{name}.Nin_Ounce_NVN2.blarc.zs'
+            self.assertNotIn(path, resource_files('dkb100'))
+            self.assertIn(path, resource_files('dkb458752'))
+        raw = resource_files('dkb100')['Layout/MapStage.Nin_Ounce_NVN2.blarc.zs']
+        self.assertNotEqual(unpack(raw), unpack(patch_archive(raw, 'MapStage', 3440 / 2560)))
+        with self.assertRaisesRegex(ValueError, 'missing panes'):
+            patch_archive(raw, 'MapStage', 3440 / 2560, version='dkb458752')
+
     def test_tall_extends_flat_panes_down_and_art_in_both_axes(self):
         def bg(layout, name):
             p = pane(name, 0)
@@ -99,6 +114,25 @@ class LayoutTests(unittest.TestCase):
             got = struct.unpack_from('<2f', out, 20 + 76)
             self.assertAlmostEqual(got[0], size[0], places=2)
             self.assertAlmostEqual(got[1], size[1], places=2)
+
+    def test_capture_widens_about_its_centre_and_fails_closed_on_another_size(self):
+        def capture(w, h):
+            p = pane('P_3d_00', -300)
+            struct.pack_into('<2f', p, 76, w, h)
+            bg = pane('P_BgCapture_00', 0)   # MenuSkill's full-frame backdrop, also patched
+            struct.pack_into('<2f', bg, 44, 0, 0)
+            struct.pack_into('<2f', bg, 76, 1920, 1080)
+            return archive([('blyt/MenuSkill.bflyt', layout_header(b'FLYT', [p, bg]))])
+        factor = (3840 / 1600) / (16 / 9)
+        out = unpack(patch_archive(capture(1150, 1150), 'MenuSkill', factor))['blyt/MenuSkill.bflyt']
+        self.assertEqual(struct.unpack_from('<f', out, 20 + 44)[0], -300)
+        w, h = struct.unpack_from('<2f', out, 20 + 76)
+        self.assertAlmostEqual(w, 1150 * factor, places=2)
+        self.assertEqual(h, 1150)
+        tall = unpack(patch_archive(capture(1150, 1150), 'MenuSkill', (16 / 9) / (1920 / 1200), tall=True))
+        self.assertEqual(struct.unpack_from('<2f', tall['blyt/MenuSkill.bflyt'], 20 + 76), (1150, 1150))
+        with self.assertRaisesRegex(ValueError, 'unexpected capture size'):
+            patch_archive(capture(1000, 1150), 'MenuSkill', factor)
 
     def test_edges_translate_without_scaling_or_changing_animation_tangents(self):
         original = unpack(fixture())
@@ -193,17 +227,24 @@ class TitleEffectTests(unittest.TestCase):
 
 
 def resource_files(version='dkb100'):
-    """Complete synthetic RomFS inputs for the installer/generator integration test."""
+    """Complete synthetic RomFS inputs for the installer/generator integration test, shaped like the version asked for:
+    1.0.0 does not ship the 3.2.0-only layouts, so it gets no such files."""
+    backgrounds = {name: dict(panes) for name, panes in BACKGROUNDS.items()}
+    if version == 'dkb458752':
+        for name, panes in BACKGROUNDS_458752.items():
+            backgrounds.setdefault(name, {}).update(panes)
     files = {}
-    for name in dict.fromkeys((*BACKGROUNDS, *HUD_ANCHORS)):
+    for name in dict.fromkeys((*backgrounds, *CAPTURES, *HUD_ANCHORS)):
         panes = []
-        for key in dict.fromkeys((*BACKGROUNDS.get(name, {}), *HUD_ANCHORS.get(name, {}))):
+        for key in dict.fromkeys((*backgrounds.get(name, {}), *CAPTURES.get(name, {}), *HUD_ANCHORS.get(name, {}))):
             if version == 'dkb458752' and name == 'DialogConfirm' and key == 'P_LightBgColor_01':
                 continue
             p = pane(key, HUD_ANCHORS.get(name, {}).get(key, (0, 0))[0])
-            if key in BACKGROUNDS.get(name, {}):
+            if key in backgrounds.get(name, {}):
                 struct.pack_into('<2f', p, 44, 0, 0)
                 struct.pack_into('<2f', p, 76, 1920, 1080)
+            if key in CAPTURES.get(name, {}):
+                struct.pack_into('<2f', p, 76, *CAPTURES[name][key])
             panes.append(p)
         files[f'Layout/{name}.Nin_Ounce_NVN2.blarc.zs'] = archive([
             (f'blyt/{name}.bflyt', layout_header(b'FLYT', panes))])

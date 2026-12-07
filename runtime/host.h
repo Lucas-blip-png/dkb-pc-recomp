@@ -30,6 +30,9 @@ extern unsigned rt_trace;                       // from DKB_TRACE=svc,host,ipc,f
 // PERF_TEX: texture uploads on the render thread (deswizzle, decode, staging), PERF_ASTC included
 enum { PERF_PACE, PERF_FENCE, PERF_DRAIN, PERF_PIPE, PERF_XLATE, PERF_TEX, PERF_ASTC, PERF_N };
 void prof_start(void);
+// DKB_FNPROF function-entry counts (main.c): a window ends and one named label starts; the last dump at exit.
+void fnprof_mark(const char *label);
+void fnprof_write(void);
 void prof_write(void);                          // idempotent; boot.c calls it before _exit
 uint64_t perf_begin(void);                      // start time of a wait; pair with perf_end
 void perf_end(int kind, uint64_t t0);           // counts render-thread time only
@@ -411,6 +414,8 @@ void rt_patch_switch(int set, int on);                     // at run time (live 
 void *rt_patch_page(void);                                 // the page the patched code reads (NULL without the table)
 void rt_guard_stats(uint64_t *checks, uint64_t *misses);   // pointer guards run and page-cache misses since the last call
 void dkb_camera_init(void);                                // camera patch callbacks, before hostfn_seal
+void dkb_map_init(void);                                   // map screen enter and exit callbacks, before hostfn_seal
+void dkb_map_file_opened(const char *path);                // a stage file open ends the map bindings (input.c)
 void frame_step_init(void);                                // after rt_patches_init: the real-time step's first value
 int frame_step_realtime(void);                             // the real-time step is on: presents ignore the interval
 uint64_t frame_step_cap_ns(void);                          // with the real-time step: the shortest frame in ns
@@ -423,7 +428,9 @@ uint64_t frame_step_ticks(void);                           // game time since th
 // without DKB_AB. rt_knob(name, def) reads the switch
 // DKB_<name> once per call (def when unset): 0 off, 2 for "ab" (on in the B blocks only), 1 for anything else;
 // callers keep it and test it with RT_KNOB_ON. The perf line counts the B frames of its window (tools/ab_summary.py
-// compares the windows that are wholly A or wholly B).
+// compares the windows that are wholly A or wholly B). With DKB_AB set, the fps lines (frame_rate.c speed_report, every
+// 120 presents) are printed without DKB_TRACE=perf too, with their window's B frames and world clock, so an A/B can
+// run without the perf trace's own costs (its CPU-time reads around each write-watch query, for one).
 int rt_ab(void);
 int rt_knob(const char *name, const char *def);
 #define RT_KNOB_ON(mode) ((mode) == 2 ? rt_ab() : (mode))
