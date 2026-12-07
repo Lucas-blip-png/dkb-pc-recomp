@@ -198,11 +198,14 @@ static int seam_point;
 static uint64_t seam_taker;
 static ProgEnt *seam_entry;
 static int seam_codes_only;   // the taker stops after prog_ent: it has the entry and its codes, and no PE_INFO yet
+// The entry looks older than any other (frame 0), so that a taker whose window holds it takes it rather than another
+// stale one: table_reader_random, where most entries have gone unused for far longer than PROG_STALE frames
+static int seam_oldest;
 static void objmv_seam(int point, void *e) {
     if (point != seam_point) return;
     seam_point = 0;
     seam_entry = e;
-    __atomic_store_n(&seam_entry->used, prog_frame() - PROG_STALE, __ATOMIC_RELAXED);
+    __atomic_store_n(&seam_entry->used, seam_oldest ? 0 : prog_frame() - PROG_STALE, __ATOMIC_RELAXED);
     if (seam_codes_only) CHECK(prog_ent(&tprog[seam_taker - 1]) == seam_entry);
     else note_prog(seam_taker);
 }
@@ -432,6 +435,69 @@ static void table_reader(void) {
     table_clear();
 }
 
+// The same over random draws, against a plain reference: 1,024 programs through a 256-entry table, the frame advanced
+// by 0 to PROG_STALE frames a round so that entries go stale and are taken all the time, a quarter of the draws by a
+// program not learnt just before (no vk_objmv_note_info), half of them by the last round's program (runs of draws share
+// one), and an eighth met by a takeover at seam 4 by another program. The reference never loses a program: it knows
+// each one's codes and uniforms (code_of, ubo_of) and whether its facts were ever published (complete: once
+// vk_objmv_note_info ran for it and its entry then had PE_INFO). Each record must have its program's codes and a kind
+// that is unknown or the one its program's uniforms give; unknown when the program was never complete or its entry was
+// taken at the seam. The run must reach the cases it is about: takeovers at the seam, classified draws, and draws that
+// reuse the copy (no lock).
+#define READER_ROUNDS 8192
+static void table_reader_random(void) {
+    static const uint32_t seeds[] = {1, 0x2545f491u, 0x9e3779b9u, 0x85ebca6bu};
+    static const p_draw mesh = {.count = 3};
+    static uint8_t complete[1025];
+    const prog_t *const prog0 = ex.prog;
+    uint64_t takeovers = 0, classified = 0, reused = 0;
+    // note's copy outlives the table (table_clear) and still holds table_reader's last program, whose facts the
+    // reference never saw published: a draw with no program clears it. complete is kept from seed to seed, as the copy.
+    ex.prog = NULL;
+    CHECK(vk_objmv_draw(&ex, OP_DRAW, &mesh) == VK_OBJMV_NONE);
+    for (unsigned k = 0; k < sizeof seeds / sizeof seeds[0]; k++) {
+        table_clear();
+        uint32_t x = seeds[k];
+        uint64_t p = 1;
+        for (int round = 0; round < READER_ROUNDS; round++) {
+#define NEXT() (x ^= x << 13, x ^= x >> 17, x ^= x << 5)
+            gfx_counters.frames += NEXT() % (PROG_STALE + 1);
+            if (NEXT() % 2) p = 1 + NEXT() % 1024;
+            if (NEXT() % 4) {
+                note_prog(p);
+                const ProgEnt *e = entry_of(p);
+                if (e && (e->state & PE_INFO)) complete[p] = 1;
+            }
+            uint64_t q = 0;
+            if (!(NEXT() % 8)) {
+                do q = 1 + NEXT() % 1024;
+                while (q == p);
+                seam_point = 4, seam_taker = q, seam_oldest = 1;
+            }
+#undef NEXT
+            ex.prog = &tprog[p - 1];
+            ex.ubo[NVN_SHADER_STAGE_VERTEX][1] = (p_bind_buf){.addr = (uintptr_t)palette[0], .size = OBJ_BLOCK};
+            const int n0 = lock_calls;
+            const uint32_t id = vk_objmv_draw(&ex, OP_DRAW, &mesh);
+            const int taken = q && !seam_point && seam_entry->serial != p;
+            seam_point = 0, seam_oldest = 0;
+            if (q) {
+                const ProgEnt *e = entry_of(q);
+                if (e && (e->state & PE_INFO)) complete[q] = 1;
+            }
+            if (id == VK_OBJMV_NONE) continue;
+            const Rec *r = rec_at(&fr[fi], id);
+            CHECK(r->vs == code_of(p) && r->fs == 0);
+            CHECK(r->kind == VK_OBJMV_UNKNOWN || (complete[p] && r->kind == kind_of(p)));
+            CHECK(!taken || r->kind == VK_OBJMV_UNKNOWN);
+            takeovers += (uint64_t)taken, classified += r->kind != VK_OBJMV_UNKNOWN, reused += lock_calls == n0;
+        }
+    }
+    CHECK(takeovers > 0 && classified > 0 && reused > 0);
+    ex.prog = prog0;
+    table_clear();
+}
+
 // Threads that note 1,024 programs into a table of 256 entries, with the frame advanced so that entries go stale and
 // are taken again all the time. Afterwards every entry holds its own program's facts, none is left PROG_BUSY, and no
 // thread holds prog_lock. A guard: the races it can meet are rarer than the hand-driven cases above.
@@ -615,6 +681,7 @@ int main(void) {
     // Last: these clear the program table and shrink it to 256 entries
     table_takeover();
     table_reader();
+    table_reader_random();
     table_threads();
 
     if (!failures) puts("Object motion pairing checks passed");
