@@ -443,7 +443,7 @@ typedef struct { const char *exefs, *romfs, *profile; int boot; double seconds; 
                                                            // frames: --frames N (0 = no limit); shot: --shot
                                                            // PATH; gpu: DKB_GPU
 const RtConfig *rt_config(void);
-// 8-bit RGBA PNG with stored deflate blocks (boot.c); stops with rt_fatal when the file cannot be written.
+// 8-bit RGBA PNG with stored deflate blocks (boot.c); logs and skips the picture when the file cannot be written.
 void rt_write_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h);
 void rt_shots_drain(void);   // waits (at most 2 s) for the DKB_SHOTS writer threads (boot.c series_shot)
 void rt_boot_event(const char *what, Cpu *c, const char *detail);   // checkpoint log; "nvn" ends --boot

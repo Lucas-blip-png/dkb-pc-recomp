@@ -6680,7 +6680,8 @@ static int mvk_upscale_blit(VkExec *ex, const GfxShader *cs, const VkPipeInfo *i
 // shader that does not read it: the particle and effect shaders run with the upscaler's images still bound), dispatched
 // over more than a few workgroups, from a single-sampled 2D B10G11R11 texture of at least 256 pixels a side into a
 // larger B10G11R11 image of the same aspect ratio (1280x720 or the dynamic 1397x786 into 1920x1080). The MoltenVK blit
-// (mvk_upscale_blit) keeps to the hashes: it replaces the dispatch without the further checks DLSS and FSR 3.1 make.
+// (mvk_upscale_blit) takes a dispatch these hashes match or, failing that, one game_upscaler matches by origin and
+// shape; it replaces the dispatch without the further checks DLSS and FSR 3.1 make.
 // The declared slots and then the images are looked at before the hash, which only adds the listed shaders to the ones
 // the images take: hashing a shader's SPIR-V (once per shader, gfx_shader_spirv_fnv) costs about a nanosecond a byte,
 // and every new compute shader of a layer's first frame paid it here on the replay thread: 26 hashes, 5.3 ms, the
