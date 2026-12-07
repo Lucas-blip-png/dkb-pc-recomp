@@ -87,9 +87,9 @@ Steam Remote Play and a paired pad lying idle. Player 2 uses the gamepad table o
 `bind_` lines, and rumbles its own gamepad (the game's vibration for npad No.2, including in single-player, where the
 game reads it too). Her motion comes from her own gamepad into its own fusion (`motion_global2` in
 `runtime/motion_fusion.c`), so her aim never follows player 1's controller; her gyro is not calibrated and no bias is
-saved for it. Under Steam Input her controller may reach the game as Steam's virtual pad, which reports no sensors, and
-Steam does not leave the real device for SDL to open: if her motion controls do nothing, turn Steam Input off for that
-controller. `coop = 0` (`DKB_COOP=0`) keeps one controller. Without a gamepad on player 1 (keyboard only) there is no
+saved for it. Under Steam Input her motion comes from the real controller behind Steam's virtual pad, as for player 1.
+If Steam keeps that controller from SDL entirely (the log has no `player 2 motion from` line) and her motion does
+nothing, turn Steam Input off for that controller. `coop = 0` (`DKB_COOP=0`) keeps one controller. Without a gamepad on player 1 (keyboard only) there is no
 player 2. GameShare is not supported.
 
 ## Xbox button prompts

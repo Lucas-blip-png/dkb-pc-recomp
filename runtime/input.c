@@ -1624,19 +1624,34 @@ static SDL_Gamepad *motion_source(void) {
         // Player 2's motion-only pad is off limits: she reads it, and a rescan after a Bluetooth hiccup would otherwise
         // take it and leave both players fed from her controller.
         SDL_JoystickID skip2 = motion_extra2 ? SDL_GetGamepadID(motion_extra2) : 0;
-        for (int i = 0; ids && i < n && !motion_extra; i++) {
-            int seen = 0;
-            for (int r = 0; r < 8; r++) seen |= rejected[r] == ids[i];
-            if (ids[i] == skip || ids[i] == skip2 || seen || !steam_hidden_id(ids[i])) continue;
-            SDL_Gamepad *g = SDL_OpenGamepad(ids[i]);
-            if (g && has_motion(g)) {
-                motion_extra = g;
-                rt_log("input: motion from \"%s\" (%04x:%04x), the controller behind Steam Input's virtual gamepad",
-                       SDL_GetGamepadName(g), SDL_GetGamepadVendor(g), SDL_GetGamepadProduct(g));
-            } else {
-                if (g) SDL_CloseGamepad(g);
-                memmove(rejected + 1, rejected, sizeof rejected - sizeof rejected[0]);
-                rejected[0] = ids[i];
+        // His virtual pad reports the vendor and product of the controller behind it: prefer the candidate with those ids,
+        // then any other hidden pad with both sensors. Hers is skipped when it is a different model (same model: no way
+        // to tell them apart, first come first served), or a rescan would take her controller and player 2 would lose
+        // motion; motion_source2 skips his in the same way.
+        uint16_t want_v = pad_on ? SDL_GetGamepadVendor(pad) : 0, want_p = pad_on ? SDL_GetGamepadProduct(pad) : 0;
+        int pad2_open = pad2 && SDL_GamepadConnected(pad2);
+        uint16_t pad2_v = pad2_open ? SDL_GetGamepadVendor(pad2) : 0;
+        uint16_t pad2_p = pad2_open ? SDL_GetGamepadProduct(pad2) : 0;
+        int pad2_differs = pad2_open && (pad2_v != want_v || pad2_p != want_p);
+        for (int pass = 0; pass < 2 && !motion_extra; pass++) {
+            for (int i = 0; ids && i < n && !motion_extra; i++) {
+                int seen = 0;
+                for (int r = 0; r < 8; r++) seen |= rejected[r] == ids[i];
+                if (ids[i] == skip || ids[i] == skip2 || seen || !steam_hidden_id(ids[i])) continue;
+                uint16_t v = 0, p = 0;
+                raw_ids(ids[i], &v, &p);
+                if (pad2_differs && v == pad2_v && p == pad2_p) continue;
+                if (pass == 0 && (v != want_v || p != want_p)) continue;
+                SDL_Gamepad *g = SDL_OpenGamepad(ids[i]);
+                if (g && has_motion(g)) {
+                    motion_extra = g;
+                    rt_log("input: motion from \"%s\" (%04x:%04x), the controller behind Steam Input's virtual gamepad",
+                           SDL_GetGamepadName(g), v, p);
+                } else {
+                    if (g) SDL_CloseGamepad(g);
+                    memmove(rejected + 1, rejected, sizeof rejected - sizeof rejected[0]);
+                    rejected[0] = ids[i];
+                }
             }
         }
         SDL_free(ids);
@@ -1656,12 +1671,12 @@ static SDL_Gamepad *motion_source2(void) {
         SDL_CloseGamepad(motion_extra2);
         motion_extra2 = NULL;
     }
-    // A co-op pad stays open after DisconnectNpad(1) (input_poll2 keeps reading it), but her fusion must not keep
-    // running at 250 Hz once co-op is turned off. A pad opened for her sensors is ours to close.
+    // A co-op pad stays open after DisconnectNpad(1) (nothing calls input_poll2 while allowed2 is 0, so pad2_release
+    // does not run), but her fusion must not keep running at 250 Hz once co-op is turned off. A pad opened for her sensors is ours to close.
     int pad2_on = pad2 && SDL_GamepadConnected(pad2) && cfg_bool("DKB_COOP");
     if (!pad2_on) {   // no second player: nothing reads her fusion, so no pad is opened for it
         if (motion_extra2) {
-            rt_log("input: \"%s\" (player 2 motion only) released with co-op",
+            rt_log("input: \"%s\" (player 2 motion only) released: no co-op gamepad",
                    SDL_GetGamepadName(motion_extra2));
             SDL_CloseGamepad(motion_extra2);
             motion_extra2 = NULL;
@@ -1690,6 +1705,7 @@ static SDL_Gamepad *motion_source2(void) {
         int pad_open = pad && SDL_GamepadConnected(pad);
         uint16_t pad_v = pad_open ? SDL_GetGamepadVendor(pad) : 0;
         uint16_t pad_p = pad_open ? SDL_GetGamepadProduct(pad) : 0;
+        // Same model: no way to tell them apart, first come first served.
         int pad_differs = pad_open && (pad_v != want_v || pad_p != want_p);
         for (int pass = 0; pass < 2 && !motion_extra2; pass++) {
             for (int i = 0; ids && i < n && !motion_extra2; i++) {
