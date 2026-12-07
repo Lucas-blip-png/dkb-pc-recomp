@@ -1462,6 +1462,11 @@ def fsr4_platform():
     return os.name == 'nt'
 
 
+def renhdrum_platform():
+    """Where setup fetches RenHDrum's library."""
+    return fsr4_platform()
+
+
 class Fsr4(Step):
     """AMD FSR 4's Vulkan libraries next to dkb.exe (installer/fsr4.py), only when the user asked for them and accepted
     AMD's license of the pinned release: --fsr4 accept (the window asks first), recorded as state['fsr4'] = that release
@@ -1556,7 +1561,7 @@ class Renhdrum(Step):
         return digest('renhdrum', renhdrum.TAG, ctx.state.get('renhdrum') or 'on')
 
     def current(self, ctx, record):
-        if not fsr4_platform() or ctx.state.get('renhdrum') == 'off':
+        if not renhdrum_platform() or ctx.state.get('renhdrum') == 'off':
             return True
         try:   # sizes only here; verify hashes them
             return record.get('files') is True and all(
@@ -1565,10 +1570,10 @@ class Renhdrum(Step):
             return False
 
     def verify(self, ctx, record):
-        return not fsr4_platform() or ctx.state.get('renhdrum') == 'off' or renhdrum.installed(ctx.dest)
+        return not renhdrum_platform() or ctx.state.get('renhdrum') == 'off' or renhdrum.installed(ctx.dest)
 
     def run(self, ctx):
-        if not fsr4_platform():
+        if not renhdrum_platform():
             ctx.reporter.log('renhdrum: renhdrum.dll is for Windows only; nothing fetched')
             return {'files': False}
         if ctx.state.get('renhdrum') == 'off':

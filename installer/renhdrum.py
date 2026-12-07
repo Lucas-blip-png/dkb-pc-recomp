@@ -16,9 +16,7 @@ TAG = 'v0.7.2'
 RELEASE = 'https://github.com/trzz1214/RenHDrum/releases/download/' + TAG + '/'
 RAW = 'https://raw.githubusercontent.com/trzz1214/RenHDrum/' + TAG + '/'
 # (url, name in the install folder, size, SHA-256)
-FILES = (
-    (RELEASE + 'renhdrum.dll', 'renhdrum.dll', 994304,
-     '07fc2ca91172016d467016a556bd40fe50c6a884dd3ac03801180534a037c63d'),
+LICENSES = (
     (RAW + 'LICENSE-MIT', 'RenHDrum-LICENSE-MIT', 1067,
      'c5da914f2cab69c1719b4729f9a8af6db1dda3a721589846d3f06ec0703e9baf'),
     (RAW + 'LICENSE-APACHE', 'RenHDrum-LICENSE-APACHE', 11340,
@@ -26,8 +24,13 @@ FILES = (
     (RAW + 'NOTICE', 'RenHDrum-NOTICE', 6179,
      '60aaaf441287912ef8633f63ebaa5a582ac41085ef14daea0057eba0c7bacc6e'),
 )
+WINDOWS_FILES = ((RELEASE + 'renhdrum.dll', 'renhdrum.dll', 994304,
+                  '07fc2ca91172016d467016a556bd40fe50c6a884dd3ac03801180534a037c63d'),) + LICENSES
+LINUX_FILES = ((RELEASE + 'librenhdrum.so', 'librenhdrum.so', 1012168,
+                'fd444f1ef824ecbecb783fbab7860fad629fdfc63249afd8bfca8edea70cc5d7'),) + LICENSES
+FILES = WINDOWS_FILES
 
-__all__ = ['FetchError', 'TAG', 'FILES', 'total_bytes', 'installed', 'fetch']
+__all__ = ['FetchError', 'TAG', 'FILES', 'WINDOWS_FILES', 'LINUX_FILES', 'total_bytes', 'installed', 'fetch']
 
 
 def total_bytes():
