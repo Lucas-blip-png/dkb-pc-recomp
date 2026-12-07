@@ -836,7 +836,8 @@ tier = 1
 area = "gfx"
 cmd = ["{python}", "tests/objmv_pairing_test.py", "--cc", "{cc}", "--deps", "{deps}", "--out", "{out}"]
 paths = ["runtime/vk_objmv.c", "runtime/vk_objmv.h", "runtime/vk_exec.h", "runtime/vk.h", "runtime/nvn_api.h",
-         "runtime/host.h", "runtime/cfg.h", "runtime/platform/platform.h", "tests/objmv_pairing.c"]
+         "runtime/host.h", "runtime/cfg.h", "runtime/platform/platform.h", "tests/objmv_pairing.c",
+         "tests/objmv_pairing_test.py"]
 
 [[test]]
 name = "usnap-list"
