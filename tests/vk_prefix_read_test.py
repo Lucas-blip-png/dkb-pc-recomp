@@ -37,7 +37,7 @@ def main():
     if 'static _Thread_local const op_hdr *walk_at;' in execute:   # the lookahead's view of the walk, cleared after it
         code += '\nstatic _Thread_local const op_hdr *walk_at __attribute__((unused));\nstatic const uint64_t *la_handles;\nstatic int la_n, la_i;'
     if '} FE;' in execute:   # DKB_FENCE_EARLY: record_impl resumes a split submission from this walk state
-        fe = execute.index('static struct {\n    int armed;')
+        fe = execute.rindex('static struct {', 0, execute.index('} FE;'))
         cd = execute.index('#define CALL_DEPTH')
         code += ('\n' + execute[cd:execute.index('\n', cd)] + '\nstatic _Thread_local const op_hdr *walk_ret[CALL_DEPTH];\n'
                  + execute[fe:execute.index('} FE;', fe) + len('} FE;')])

@@ -87,6 +87,11 @@ void vk_usnap_refence(uint64_t f) { (void)f; abort(); }   // DKB_FENCE_EARLY: no
 int vk_exec_draw_merge_on(void) { return 0; }
 void vk_exec_pass_end(VkExec *ex) { NEED(ex == &X); ex->in_pass = 0; }
 static void par_flush(VkExec *ex) { (void)ex; }
+// Pre-tonemap DLSS: never armed here, so record_impl takes the plain walk.
+static struct { int armed; } pre_pt_plan;
+void vk_exec_draw_fallback_dof2(VkExec *ex) { (void)ex; abort(); }
+static void pre_dlss_reset(void) {}
+static void pre_dlss_scan(const VkExec *ex, const uint64_t *handles, int n) { (void)ex; (void)handles; (void)n; }
 // No pass end is held back (DKB_PAR_DEFER off): nothing to settle, and no slice contexts wait for their merge.
 static void par_settle_all(VkExec *ex) { (void)ex; }
 static int par_no_defer __attribute__((unused)), par_unmerged, par_nworkers;

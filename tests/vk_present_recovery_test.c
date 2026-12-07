@@ -38,6 +38,7 @@ void wsys_client_size(int *w, int *h) { *w = *h = 16; }
 void vk_antilag_present(uint64_t frame) {
     if (frame) { markers++; marker = frame; }
 }
+void vk_sidecar_invalidate(void) {}   // pre-tonemap DLSS sidecars: none here
 VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice pd, VkSurfaceKHR surface,
                                                                         VkSurfaceCapabilitiesKHR *caps) {
     (void)pd; (void)surface;
