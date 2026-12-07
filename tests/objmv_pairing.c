@@ -1,5 +1,6 @@
 // Run the motion store on synthetic draws. No guest data, Vulkan loader or device is needed.
-// The program table's three test points (vk_objmv.c OBJMV_TEST_SEAM), where table_takeover puts a takeover
+// The program table's four test points (vk_objmv.c OBJMV_TEST_SEAM), where table_takeover and table_reader put a
+// takeover
 static void objmv_seam(int point, void *e);
 #define OBJMV_TEST_SEAM(point, e) objmv_seam(point, e)
 #include "vk_objmv.c"
@@ -23,15 +24,17 @@ static void check_failed(int line, const char *what) {
 
 // prog_lock (vk_objmv.c, the program table): one lock, which a thread that holds it never takes again (a PlatMutex is
 // not recursive, so that would hang: it is counted as a failure instead), and under which nothing logs or allocates
-// (rt_log and plat_aligned_alloc check it): assumption c of the table. lock_held counts the threads inside it.
+// (rt_log and plat_aligned_alloc check it): assumption c of the table. lock_held counts the threads inside it,
+// lock_calls the calls to plat_mutex_lock (table_reader: the draws that took it).
 static _Thread_local int lock_depth;
-static int lock_held;
+static int lock_held, lock_calls;
 #ifdef _WIN32
 static SRWLOCK test_lock = SRWLOCK_INIT;
 #else
 static pthread_mutex_t test_lock = PTHREAD_MUTEX_INITIALIZER;
 #endif
 void plat_mutex_lock(PlatMutex *m) {
+    __atomic_add_fetch(&lock_calls, 1, __ATOMIC_RELAXED);
     CHECK(m == &prog_lock && !lock_depth);
     if (lock_depth++) return;
 #ifdef _WIN32
@@ -288,6 +291,147 @@ static void table_takeover(void) {
     CHECK(e->used == prog_frame() && !entry_of(u));
 }
 
+// ---- note's copy of a program's facts (vk_objmv.c, prog_facts): the cases of a draw's program entry, one block each
+
+// The kind objmv_classify gives a draw of program serial with the uniforms ex binds now
+static int kind_of(uint64_t serial) {
+    uint8_t slot;
+    uint64_t addr;
+    uint32_t size;
+    return objmv_classify(&ex, ubo_of(serial), 0, 0, 0, &slot, &addr, &size);
+}
+
+// A draw of program serial with an object block in c4 (a rigid draw if the program reads c4, else another): its record,
+// NULL when the store did not note it (the fixture's draw counts that as a failure too). locks: the calls to
+// plat_mutex_lock the draw made.
+static const Rec *reader_draw(uint64_t serial, int *locks) {
+    ex.prog = &tprog[serial - 1];
+    const uint32_t id = ndraw;
+    const int n0 = lock_calls;
+    draw(0, OBJ_BLOCK, 0);
+    if (locks) *locks = lock_calls - n0;
+    const Frame *f = &fr[fi];
+    return f->frame == gfx_counters.frames + 1 && id < f->nrec ? rec_at(f, id) : NULL;
+}
+
+// A draw of ex.prog straight through vk_objmv_draw: its id, VK_OBJMV_NONE when the store did not note it
+static uint32_t reader_raw(void) {
+    static const p_draw mesh = {.count = 3};
+    ex.ubo[NVN_SHADER_STAGE_VERTEX][1] = (p_bind_buf){.addr = (uintptr_t)palette[ndraw], .size = OBJ_BLOCK};
+    return vk_objmv_draw(&ex, OP_DRAW, &mesh);
+}
+
+// Programs whose serial is 2 or 0 mod 3 read c3 and c4 (a rigid draw here), 1 mod 3 c3 only (another kind). Each case
+// starts from an empty table and a new frame, with programs no earlier case drew.
+static void table_reader(void) {
+    const prog_t *const prog0 = ex.prog;
+    const Rec *r, *r0, *r1;
+    int locks;
+
+    // Complete, the same program as the last draw: the copy taken at the first draw serves the second with no lock, and
+    // the program's entry is still noted as used (so that it is not taken while the program draws)
+    table_clear(), frame();
+    uint64_t s = 20;
+    note_prog(s);
+    ProgEnt *e = entry_of(s);
+    CHECK(reader_draw(s, NULL) && e && e->serial == s);
+    e->used = prog_frame() - 1;
+    r = reader_draw(s, &locks);
+    CHECK(r && r->vs == code_of(s) && r->fs == 0 && r->kind == kind_of(s) && r->kind == VK_OBJMV_RIGID);
+    CHECK(locks == 0);
+    CHECK(e->used == prog_frame());
+
+    // Complete, another program than the last draw: one lock, that program's facts
+    table_clear(), frame();
+    s = 21;
+    uint64_t t = 22;
+    note_prog(s), note_prog(t);
+    CHECK(reader_draw(s, NULL));
+    r = reader_draw(t, &locks);
+    CHECK(r && r->vs == code_of(t) && r->fs == 0 && r->kind == kind_of(t) && r->kind == VK_OBJMV_OTHER);
+    CHECK(locks == 1);
+
+    // Codes only: the draw's own lookup claims the entry and gives it the codes, PE_INFO comes later. Kind unknown with
+    // the entry's codes, and the next draw, once PE_INFO is there, takes the lock again and classifies
+    table_clear(), frame();
+    s = 23;
+    r = reader_draw(s, NULL);
+    CHECK(r && r->kind == VK_OBJMV_UNKNOWN && r->vs == code_of(s) && r->fs == 0);
+    note_prog(s);
+    r = reader_draw(s, &locks);
+    CHECK(r && r->kind == kind_of(s) && r->kind == VK_OBJMV_RIGID && r->vs == code_of(s));
+    CHECK(locks == 1);
+
+    // Taken by another program between the lookup and the copy (seam 4): t, reading c3 only, takes s's complete entry.
+    // The draw is noted with kind unknown and s's own codes, and nothing of t's
+    table_clear(), frame();
+    s = 26;
+    note_prog(s);
+    e = entry_of(s);
+    CHECK(e && e->state == (PE_CODES | PE_INFO));
+    t = taker_for((uint32_t)(e - progs), 1);
+    fill_window(t, UINT32_MAX);
+    uint64_t taken = progs_taken;
+    seam_point = 4, seam_taker = t;
+    r = reader_draw(s, NULL);
+    CHECK(!seam_point && seam_entry == e && progs_taken == taken + 1 && e->serial == t);
+    CHECK(r && r->vs == code_of(s) && r->fs == 0 && r->kind == VK_OBJMV_UNKNOWN);
+    CHECK(r && r->vs != code_of(t) && r->fs != code_of(t));
+
+    // Taken after the copy, and the same program draws on: its draws keep its own facts, and the entry, t's now, is not
+    // noted as used by them (it was last used a frame ago, as far as t's draws go)
+    table_clear(), frame();
+    s = 29;
+    note_prog(s);
+    e = entry_of(s);
+    r0 = reader_draw(s, NULL);
+    CHECK(e && r0 && r0->vs == code_of(s) && r0->kind == kind_of(s) && r0->kind == VK_OBJMV_RIGID);
+    t = taker_for((uint32_t)(e - progs), 1);
+    fill_window(t, UINT32_MAX);
+    e->used = prog_frame() - PROG_STALE;
+    note_prog(t);
+    CHECK(e->serial == t && e->state == (PE_CODES | PE_INFO) && e->vs == code_of(t));
+    e->used = prog_frame() - 1;
+    r = reader_draw(s, NULL);
+    CHECK(r0 && r && r->vs == r0->vs && r->fs == r0->fs && r->kind == r0->kind);
+    CHECK(e->used == prog_frame() - 1);
+
+    // No entry: no program, serial 0 or PROG_BUSY, twice each after a complete copy, and a program whose window is full
+    // of programs used this frame. None is noted (and none takes the copy of the program before it); once the window
+    // frees an entry (one goes PROG_STALE frames unused), the program's next draw is noted
+    table_clear(), frame();
+    s = 32;
+    note_prog(s);
+    CHECK(reader_draw(s, NULL));
+    static const prog_t none = {.serial = 0}, busy = {.serial = PROG_BUSY};
+    const prog_t *const odd[] = {NULL, &none, &busy};
+    for (int k = 0; k < 3; k++) {
+        ex.prog = odd[k];
+        CHECK(reader_raw() == VK_OBJMV_NONE);
+        CHECK(reader_raw() == VK_OBJMV_NONE);
+    }
+    table_clear(), frame();
+    s = 33;
+    fill_window(s, UINT32_MAX);
+    ex.prog = &tprog[s - 1];
+    CHECK(reader_raw() == VK_OBJMV_NONE);
+    progs[window_of(s)].used = prog_frame() - PROG_STALE;
+    r = reader_draw(s, NULL);
+    CHECK(r && r->vs == code_of(s) && r->kind == VK_OBJMV_UNKNOWN);
+
+    // A, B, A in turn: each draw its own program's facts
+    table_clear(), frame();
+    s = 35, t = 37;
+    note_prog(s), note_prog(t);
+    r0 = reader_draw(s, NULL), r1 = reader_draw(t, NULL), r = reader_draw(s, NULL);
+    CHECK(r0 && r0->vs == code_of(s) && r0->kind == kind_of(s) && r0->kind == VK_OBJMV_RIGID);
+    CHECK(r1 && r1->vs == code_of(t) && r1->kind == kind_of(t) && r1->kind == VK_OBJMV_OTHER);
+    CHECK(r && r->vs == code_of(s) && r->kind == kind_of(s));
+
+    ex.prog = prog0;
+    table_clear();
+}
+
 // Threads that note 1,024 programs into a table of 256 entries, with the frame advanced so that entries go stale and
 // are taken again all the time. Afterwards every entry holds its own program's facts, none is left PROG_BUSY, and no
 // thread holds prog_lock. A guard: the races it can meet are rarer than the hand-driven cases above.
@@ -470,6 +614,7 @@ int main(void) {
 
     // Last: these clear the program table and shrink it to 256 entries
     table_takeover();
+    table_reader();
     table_threads();
 
     if (!failures) puts("Object motion pairing checks passed");
