@@ -1463,8 +1463,8 @@ def fsr4_platform():
 
 
 def renhdrum_platform():
-    """Where setup fetches RenHDrum's library."""
-    return fsr4_platform()
+    """Where setup fetches RenHDrum's library: Windows and Linux."""
+    return os.name == 'nt' or sys.platform.startswith('linux')
 
 
 class Fsr4(Step):
@@ -1551,7 +1551,7 @@ class Dlss(Step):
 
 
 class Renhdrum(Step):
-    """RenHDrum's renhdrum.dll and its license files next to dkb.exe (installer/renhdrum.py), on Windows. The library
+    """RenHDrum's library and its license files next to the game (installer/renhdrum.py), on Windows and Linux. It
     is MIT OR Apache-2.0, so nothing is asked; the game loads it only while renhdrum = auto (F1 > Controls). A failed
     download warns and setup goes on without it; the next setup tries again. --renhdrum off, recorded as
     state['renhdrum'] = 'off' so a later setup keeps it, fetches nothing and leaves files already there untouched."""
@@ -1574,7 +1574,7 @@ class Renhdrum(Step):
 
     def run(self, ctx):
         if not renhdrum_platform():
-            ctx.reporter.log('renhdrum: renhdrum.dll is for Windows only; nothing fetched')
+            ctx.reporter.log('renhdrum: no RenHDrum library for this platform; nothing fetched')
             return {'files': False}
         if ctx.state.get('renhdrum') == 'off':
             ctx.reporter.log('renhdrum: turned off; nothing fetched, files already there stay')

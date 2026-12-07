@@ -97,6 +97,18 @@ class RenhdrumTest(unittest.TestCase):
             self.assertEqual(len(sha), 64)
         self.pins.start()
 
+    def test_library_for_this_host(self):
+        self.pins.stop()
+        try:
+            if sys.platform.startswith('linux'):
+                self.assertEqual(renhdrum.FILES[0][1], 'librenhdrum.so')
+            elif sys.platform == 'win32':
+                self.assertEqual(renhdrum.FILES[0][1], 'renhdrum.dll')
+            else:
+                self.skipTest('setup fetches RenHDrum on Windows and Linux only')
+        finally:
+            self.pins.start()
+
 
 if __name__ == '__main__':
     unittest.main()

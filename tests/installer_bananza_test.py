@@ -728,6 +728,11 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
             self.assertEqual(len(fetched), 1)
             self.assertNotIn('renhdrum', b.statefile.load(self.dest, b.STATE))
 
+    def test_renhdrum_platforms(self):
+        for os_name, platform, wanted in (('nt', 'win32', True), ('posix', 'linux', True), ('posix', 'darwin', False)):
+            with patch.object(b.os, 'name', os_name), patch.object(b.sys, 'platform', platform):
+                self.assertEqual(b.renhdrum_platform(), wanted, platform)
+
     def test_dlss_only_after_accept(self):
         # Without --dlss nothing is fetched; accept fetches into the install folder and records the release, which a
         # later setup keeps without asking again; a failed fetch warns and is tried again; off stops it.
