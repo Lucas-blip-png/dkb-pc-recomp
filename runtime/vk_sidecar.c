@@ -57,7 +57,10 @@ static struct {
 static void refresh_cfg_cache(void) {
     uint32_t v = cfg_version() + 1u;
     if (__atomic_load_n(&g_cfg_cache.ver, __ATOMIC_ACQUIRE) == v) return;
-    int pre = cfg_bool("DKB_DLSS_PRE_TONEMAP");
+    // Only with DLSS as the upscaler: after a live switch to FSR the option must go inactive, or dlss_upscale
+    // returns before FSR runs. vk_dlss_wanted() caches DKB_UPSCALER once, so read it here (version bump refreshes).
+    const char *up = cfg_value("DKB_UPSCALER");
+    int pre = cfg_bool("DKB_DLSS_PRE_TONEMAP") && up && strcmp(up, "dlss") == 0;
     const char *dof = cfg_value("DKB_DLSS_PRE_TONEMAP_DOF");
     int dp = dof && strcmp(dof, "post") == 0;
     __atomic_store_n(&g_cfg_cache.pre_tonemap, pre, __ATOMIC_RELAXED);

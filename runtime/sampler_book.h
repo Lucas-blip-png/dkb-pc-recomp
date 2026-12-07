@@ -180,8 +180,8 @@ static inline uint64_t sb_admit(SamplerBook *b, const SbKey *key, uint64_t done,
 }
 
 // Stage-scoped mip LOD bias for pre-tonemap upscaling:
-// In STAGE_PRE_UPSCALE, computes clamp(log2(W_in / W_out) - 1.0, -3.0, 0.0) (with ratio = W_out / W_in).
-// In STAGE_POST_UPSCALE and STAGE_UI, zeroes the upscale mip bias (0.0).
+// In VK_UPSCALE_STAGE_PRE, computes clamp(log2(W_in / W_out) - 1.0, -3.0, 0.0) (with ratio = W_out / W_in).
+// In VK_UPSCALE_STAGE_POST and VK_UPSCALE_STAGE_UI, zeroes the upscale mip bias (0.0).
 static inline float sb_pre_tonemap_mip_bias(int stage, float ratio) {
     if (stage != 0 || !(ratio > 0.0f)) return 0.0f;
     float bias = log2f(1.0f / ratio) - 1.0f;

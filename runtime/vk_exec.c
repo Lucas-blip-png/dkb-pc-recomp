@@ -4266,6 +4266,8 @@ static int record_impl(VkCommandBuffer cb, const uint64_t *handles, int n, uint6
         work(ex, context);
     } else {
         pre_dlss_scan(ex, handles, n);
+        // Helper parts' SET_RTs are not counted, so an armed frame replays on one thread.
+        if (pre_pt_plan.armed) par = 0;
         if (vk_spec_on() && par_mode > 0) {
             static int told;
             if (!told++) rt_log("vk: passes are recorded on several threads (DKB_REPLAY_THREADS): the helper threads of DKB_REPLAY_PAR take no run");

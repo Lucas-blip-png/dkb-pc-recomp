@@ -2019,6 +2019,15 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_DLSS_MODE_DLAA] = "DLAA (nativo)", [UI_MENU_DLSS_MODE_QUALITY] = "Qualidade",
     [UI_MENU_DLSS_MODE_BALANCED] = "Equilibrado", [UI_MENU_DLSS_MODE_PERFORMANCE] = "Desempenho",
     [UI_MENU_DLSS_MODE_ULTRA_PERF] = "Ultra Desempenho",
+    [UI_MENU_DLSS_PRE_TONEMAP] = "DLSS antes do mapeamento de tons",
+    [UI_MENU_DLSS_PRE_TONEMAP_DESC] = "Amplia a iluminação 3D bruta antes do bloom, do brilho e da correção de cor, e depois aplica esses efeitos "
+        "na resolução cheia da tela. Reduz o cintilar de reflexos, faíscas e halos escuros em SDR e HDR, com um pouco mais de uso de GPU e VRAM.",
+    [UI_MENU_DLSS_PRE_TONEMAP_DOF] = "Desfoque de fundo (DoF)",
+    [UI_MENU_DLSS_PRE_TONEMAP_DOF_DESC] = "Com o DLSS antes do mapeamento de tons ligado, escolhe quando o desfoque de fundo do jogo é aplicado. "
+        "Antes do DLSS mantém a ordem do jogo, com bordas mais suaves no primeiro plano; Depois do DLSS deixa o mundo 3D mais nítido primeiro "
+        "e desfoca o fundo na resolução cheia.",
+    [UI_MENU_DLSS_PRE_TONEMAP_DOF_PRE] = "Antes do DLSS",
+    [UI_MENU_DLSS_PRE_TONEMAP_DOF_POST] = "Depois do DLSS",
     [UI_MENU_FILTER] = "Filtro de escala da janela",
     [UI_MENU_FILTER_DESC] = "Como a imagem pronta é ajustada à janela, com qualquer Método de upscaling. AMD FSR 1, o padrão, "
                             "amplia com o upscaler adaptativo a bordas da AMD quando a janela é maior que a imagem, como antes. "

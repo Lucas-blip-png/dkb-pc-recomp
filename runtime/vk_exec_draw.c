@@ -6550,6 +6550,7 @@ void vk_exec_draw_replay_dof2(VkExec *ex) {
         if ((pre->depth_usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) &&
             (pre->depth_aspect & VK_IMAGE_ASPECT_DEPTH_BIT) &&
             (ex->depth.aspect & VK_IMAGE_ASPECT_DEPTH_BIT) &&
+            pre->depth_format == ex->depth.format &&  // a depth blit needs identical formats
             depth_blit_ok(pre->depth_format, ex->depth.format)) {
             VkImageBlit bl = {
                 .srcSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, pre->depth_level, pre->depth_layer, 1},
