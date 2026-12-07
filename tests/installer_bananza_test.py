@@ -288,6 +288,21 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
             b.fix_temp_env(self.dest / 'other')
             self.assertEqual(os.environ[names[0]], str(self.dest.parent))
 
+    def test_nuget_fallback_skips_folders_with_a_space(self):
+        # RecompLauncher on Linux: the install folder and the system temporary folder both have a space (#690)
+        base = Path(self.work.name)
+        spaced, plain = base / 'Recomp Library', base / 'cache'
+        with patch.dict(os.environ, {'XDG_CACHE_HOME': str(plain)}):
+            with patch.object(tempfile, 'gettempdir', return_value=str(plain / 'sys')):
+                self.assertEqual(b.nuget_fallback_root(posix=True), plain / 'sys')   # no space: the system one wins
+            with patch.object(tempfile, 'gettempdir', return_value=str(spaced)):
+                self.assertEqual(b.nuget_fallback_root(posix=True), plain / 'dkb-recomp-temp')
+                self.assertTrue((plain / 'dkb-recomp-temp').is_dir())
+            with patch.dict(os.environ, {'XDG_CACHE_HOME': str(spaced)}), \
+                    patch.object(tempfile, 'gettempdir', return_value=str(spaced)), \
+                    patch.object(b.tempfile, 'TemporaryFile', side_effect=OSError):
+                self.assertIsNone(b.nuget_fallback_root(posix=True))   # nothing writable: the setup refuses
+
     def test_appimage_work_folder_lives_in_the_install_folder(self):
         with self.appimage_install():
             code, events = self.run_install()

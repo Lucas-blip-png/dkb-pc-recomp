@@ -682,7 +682,7 @@ def preflight(layout, options, dest, temp, rep):
             ours = entries <= {DEST_OWNER, *resume_files} and matches_owner(dest / DEST_OWNER, dest_owner)
         if not ours:
             raise InstallError('dkb.dest_unrelated', path=str(dest))
-    if nuget_needs_fallback(temp) and any(c.isspace() for c in tempfile.gettempdir()):
+    if nuget_needs_fallback(temp) and nuget_fallback_root() is None:
         raise InstallError('dkb.temp_space', path=str(temp))
     owner = {'game': game, 'destination': str(dest), 'temporary': str(temp)}
     for p in (temp / OWNER, dest / STATE, dest / (STATE + '.tmp'), dest / DEST_OWNER):
@@ -832,6 +832,30 @@ def copy_file(src, dst):
 def nuget_needs_fallback(temp):
     """NativeAOT hands its native libraries to clang unquoted on POSIX, so NuGet must live where no path has a space."""
     return os.name != 'nt' and any(c.isspace() for c in str(temp / 'nuget'))
+
+
+def nuget_fallback_root(posix=os.name != 'nt'):
+    """The first folder without a space that we can write to, for NuGet's packages when the setup's own folder has a
+    space: the system temporary folder, then a per-user cache folder, then (POSIX) /var/tmp or (Windows) the drive root.
+    None when no candidate qualifies. NuGet's cache is never moved into the install folder, so the folder may sit on
+    any filesystem."""
+    if posix:
+        cache = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache')
+        candidates = [cache / 'dkb-recomp-temp', Path('/var/tmp/dkb-recomp-temp')]
+    else:
+        local = os.environ.get('LOCALAPPDATA')
+        candidates = [*([Path(local) / 'dkb-recomp-temp'] if local else []),
+                      Path(os.path.splitdrive(os.getcwd())[0] + '\\') / 'dkb-temp']
+    for folder in (Path(tempfile.gettempdir()), *candidates):
+        if any(c.isspace() for c in str(folder)):
+            continue
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            tempfile.TemporaryFile(dir=folder).close()   # writable?
+        except OSError:
+            continue
+        return folder
+    return None
 
 
 def lock_temp(temp):
@@ -1145,7 +1169,11 @@ class Translator(Step):
         source = ctx.info['translator']
         if source is None:
             out = ctx.temp / 'xlate'
-            nuget = Path(tempfile.mkdtemp(prefix='dkb-nuget-')) if nuget_needs_fallback(ctx.temp) else ctx.temp / 'nuget'
+            nuget = ctx.temp / 'nuget'
+            if nuget_needs_fallback(ctx.temp):
+                root = nuget_fallback_root()
+                ctx.reporter.log(f'translator: the setup folder has a space, so NuGet uses {root}')
+                nuget = Path(tempfile.mkdtemp(prefix='dkb-nuget-', dir=root))
             env = {'PATH': str(ctx.info['dotnet'].parent) + os.pathsep + os.environ.get('PATH', ''),
                    'DOTNET_ROOT': str(ctx.info['dotnet'].parent), 'DOTNET_CLI_HOME': str(ctx.temp / 'dotnet-home'),
                    'NUGET_PACKAGES': str(nuget),
