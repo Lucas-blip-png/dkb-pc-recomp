@@ -205,6 +205,8 @@ int mem_freeze(uint64_t a);                                // makes the 2 MiB re
                                                            // mem_thaw thaws it; 1 frozen (or already), 0 refused
 int mem_frozen(uint64_t a);                                // the 2 MiB region of a is frozen: no page in it changed
                                                            // since its freeze
+uint32_t mem_thaws(uint64_t a);                            // how many times the 2 MiB region of a was thawed (any
+                                                           // cause): a freeze-pass backoff reads it (vk_memory.c)
 // Thaws the regions over [a, a+n) for good: mem_freeze refuses them.
 void mem_freeze_exclude(uint64_t a, uint64_t n);
 // Called by mem_thaw, before its lock, for a range with such regions.

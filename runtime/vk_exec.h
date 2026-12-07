@@ -286,6 +286,9 @@ void vk_exec_op_xfer(VkExec *ex, uint32_t op, const void *payload);
 // when counting and none is active), and the open pass about to end (ends the active query).
 void vk_exec_oq_draw(VkExec *ex);
 void vk_exec_oq_pass_end(VkExec *ex);
+// vk_exec_draw.c gs_flush: the geometry fallback draws held for one end of the pass (DKB_GS_BATCH), and their end.
+int vk_exec_gs_pending(VkExec *ex);
+void vk_exec_gs_flush(VkExec *ex);
 int vk_exec_oq_idle(void);   // no draw is being counted: a helper part records no query
 
 // ---- the helper threads' draws (vk_spec.h)
