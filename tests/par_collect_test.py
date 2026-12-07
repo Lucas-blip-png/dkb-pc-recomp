@@ -145,6 +145,12 @@ static struct {
     uint8_t dlss_done, inline_binds;
 } PC;
 
+/* DKB_FENCE_EARLY (vk_exec.c fe_halted): never stopped before the upscaler here */
+static inline int fe_halted(const VkExec *ex) {
+    (void)ex;
+    return 0;
+}
+
 static int g_par_indirect_on = 1;
 static int g_par_slice_size = 2;
 static int g_sync_noting = 1;
