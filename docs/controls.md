@@ -286,8 +286,8 @@ Windows only when a Switch 2 controller or Nintendo GameCube adapter is already 
 controller in before starting the game, or set `pad_libusb = on` to keep libusb enabled for hot-plugging (`off` never
 loads `libusb-1.0.dll`; changes apply at the next start). With libusb on, such an XInput controller connected at the
 same time can still hang the start or the controller scan, so plug only one of them in when that happens. The Switch 1 HD packet setting (`rumble_hd`) does
-not apply to these controllers. On Windows, RenHDrum can take over rumble for a physical USB Switch 2 Pro Controller
-if the SDL driver accepts its experimental HD Rumble 2 report. Otherwise the game uses two-motor rumble.
+not apply to these controllers. RenHDrum can take over rumble for a physical USB Switch 2 Pro Controller
+if the SDL driver accepts its experimental HD Rumble 2 report (tested on Windows only). Otherwise the game uses two-motor rumble.
 
 ### Through a bridge program
 
@@ -295,15 +295,22 @@ Without the above, Windows does not present the Switch 2 Pro Controller as a gam
 
 Bridges that output a ViGEm DualShock 4 (ProCon2Windows, connectyourpro as tested) give buttons and rumble but no motion: their virtual DualShock 4 reports a gyro and an accelerometer that never change, so motion aiming and Ultrahand rotation do nothing. Run one bridge at a time; Steam Input can also claim the controller, so close Steam if the bridge does not find it.
 
-## Detailed haptics (RenHDrum, Windows)
+## Detailed haptics (RenHDrum, Windows and Linux)
 
-On Windows the setup downloads [RenHDrum](https://github.com/trzz1214/RenHDrum)'s `renhdrum.dll` (v0.7.2, pinned by
-SHA-256, MIT OR Apache-2.0, with its license files) next to `dkb.exe`. With it the game's HD vibration plays on a
-DualSense (USB or Bluetooth), a Switch Pro Controller and an Xbox pad instead of the two-motor rumble. It is off by
+The setup downloads [RenHDrum](https://github.com/trzz1214/RenHDrum)'s library (v0.7.2, pinned by SHA-256, MIT OR
+Apache-2.0, with its license files) next to the game: `renhdrum.dll` on Windows, `librenhdrum.so` on Linux. With it the
+game's HD vibration plays on a DualSense (USB or Bluetooth), a Switch Pro Controller and an Xbox pad instead of the
+two-motor rumble. It is off by
 default, since it also drives third-party Switch Pro pads, some of which drop with HD packets: `renhdrum = auto`
 (F1 > Controls > Detailed haptics, `DKB_RENHDRUM`) uses it, `off` (the default) never loads it; either change applies at
 the next start. A failed download is only a warning in the setup, and the game then keeps the normal rumble. Details and the
-log lines are in [dkb-testing.md](dkb-testing.md#detailed-haptics-with-renhdrum-optional-windows).
+log lines are in [dkb-testing.md](dkb-testing.md#detailed-haptics-with-renhdrum-optional).
+
+On Linux a DualSense or Switch Pro Controller must be readable as a `/dev/hidraw*` device: install your
+distribution's `steam-devices` package (Steam's udev rules) and reconnect the pad; without it the log says
+`renhdrum: pad ... not opened through hidraw`. Over USB a DualSense plays the haptics through its own sound card, so
+set that card's output (for example "DualSense wireless controller (PS5) Direct" in the sound settings, or
+`wpctl set-volume <id> 100%`) to 100%: PipeWire may start it lower, which makes the haptics faint.
 
 ## Gyro drift and calibration
 

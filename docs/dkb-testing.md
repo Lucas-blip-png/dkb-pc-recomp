@@ -524,18 +524,19 @@ which were done and on what:
 - sound plays without crackling, and a controller works;
 - `--play DIR` starts the game, and running the setup again on the same folder updates it without rebuilding it all.
 
-## Detailed haptics with RenHDrum (optional, Windows)
+## Detailed haptics with RenHDrum (optional)
 
 [RenHDrum](https://github.com/trzz1214/RenHDrum) plays the game's HD vibration on a DualSense (USB or Bluetooth HD
-haptics), a Switch Pro Controller (HD rumble) and an Xbox pad (four motors). The setup downloads `renhdrum.dll` from the
-[RenHDrum v0.7.2 release](https://github.com/trzz1214/RenHDrum/releases/tag/v0.7.2) next to `dkb.exe` with its license files.
+haptics), a Switch Pro Controller (HD rumble) and an Xbox pad (four motors). The setup downloads its library from the
+[RenHDrum v0.7.2 release](https://github.com/trzz1214/RenHDrum/releases/tag/v0.7.2) next to the game with its license
+files: `renhdrum.dll` on Windows, `librenhdrum.so` on Linux (which needs glibc 2.34 or later).
 The installer verifies each file against its pinned SHA-256 (`installer/renhdrum.py`). A
 failed download is a warning and the game runs without it. `--renhdrum off` (the window's "Download RenHDrum" box) stops fetching it and leaves files already there alone. For a portable copy, download it from that release yourself
-and put it next to `dkb.exe`. The setting is also in F1 > Controls (Detailed haptics). At start-up the log has
+and put it next to the game. The setting is also in F1 > Controls (Detailed haptics). At start-up the log has
 the line `input: RenHDrum loaded (...)`, `input: RenHDrum not used (<reason>)` or `input: RenHDrum off (...)`.
 
-- `renhdrum = auto` (`DKB_RENHDRUM`, or F1 > Controls) enables the 0.7.x bridge. Use the pinned 0.7.2 DLL.
-  Later 0.x versions can pass the version check, but their compatibility is unverified. A missing DLL or one that
+- `renhdrum = auto` (`DKB_RENHDRUM`, or F1 > Controls) enables the 0.7.x bridge. Use the pinned 0.7.2 library.
+  Later 0.x versions can pass the version check, but their compatibility is unverified. A missing library or one that
   fails the version check falls back to normal rumble. The default is `renhdrum = off` because some
   third-party pads drop their connection on receiving HD packets. Restart the game to apply a change.
 - With the library loaded, the game's raw vibration values of player 1 go to RenHDrum for the pads it claims, and those
@@ -549,8 +550,13 @@ the line `input: RenHDrum loaded (...)`, `input: RenHDrum not used (<reason>)` o
   the L2/R2 adaptive triggers.
 - RenHDrum sends HD packets to any 057E:2009 pad regardless of `rumble_hd`; a third-party Switch Pro pad that drops with
   `rumble_hd = auto` will do the same here, so set `renhdrum = off`.
-- The bridge is `runtime/third_party/renhdrum/` (MIT OR Apache-2.0, see THIRD_PARTY_NOTICES.md). It is Windows only;
-  other systems build without it and keep the existing rumble.
+- On Linux the bridge needs a DualSense or Switch Pro Controller as a `/dev/hidraw*` device (the `steam-devices`
+  package's udev rules; otherwise the log says `renhdrum: pad ... not opened through hidraw`), and a USB DualSense
+  plays through its own sound card, which must be at 100% volume (PipeWire may start it lower; see
+  [controls.md](controls.md#detailed-haptics-renhdrum-windows-and-linux)). The log names the reason when
+  `librenhdrum.so` does not load.
+- The bridge is `runtime/third_party/renhdrum/` (MIT OR Apache-2.0, see THIRD_PARTY_NOTICES.md), with
+  `renhdrum_posix.h` for the Win32 calls on Linux. Other systems build without it and keep the existing rumble.
 
 ## What to report
 
