@@ -250,6 +250,10 @@
 # output_res, where the game would write two thirds of it and stretch it 1.5x (#649); with another upscaler, or on
 # 1.0.0, auto leaves the game's resolution alone. Read at start: a change of upscaler applies at the next start.
 # dlss_mode = auto
+# Run DLSS on the linear HDR scene buffer before bloom and tonemapping (0 = legacy post-tonemap, 1 = pre-tonemap HDR).
+# dlss_pre_tonemap = 0
+# Depth of field timing when dlss_pre_tonemap = 1 (pre = run at render resolution before DLSS, post = defer after DLSS).
+# dlss_pre_tonemap_dof = pre
 # A set of defaults for a class of PC (output_res, scene_res, upscaler, astc_bc, fps_limit, frame_gen): custom (nothing
 # changes), recommended (from your GPU memory, RAM and processors) or 1 Minimum, 2 Low, 3 Medium, 4 High, 5 Ultra
 # (docs/dkb-testing.md), or lowspec: the integrated GPU profile of docs/dkb-lowend.md (astc = gpu, astc_bc = 1,
