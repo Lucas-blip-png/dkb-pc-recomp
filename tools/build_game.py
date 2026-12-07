@@ -313,8 +313,7 @@ RUNTIME = ROOT / 'runtime'   # --runtime: a copy of runtime/ lets a task build w
 def other_os(name):
     """A runtime file for another OS: Win32 ones (*_win.*, platform/win32.c, dkb.rc) off Windows, the SDL window's
     (*_sdl.*), platform/linux.c and platform/darwin.c on Windows, platform/darwin.c on Linux. On Darwin
-    platform/darwin.c replaces both win32.c and linux.c, and RenHDrum's bridge is left out. Objective-C (*.m, the
-    Metal back end) is Darwin's only."""
+    platform/darwin.c replaces both win32.c and linux.c. Objective-C (*.m, the Metal back end) is Darwin's only."""
     stem, _, ext = name.rpartition('.')
     if ext in ('m', 'mm') and not DARWIN:
         return True
