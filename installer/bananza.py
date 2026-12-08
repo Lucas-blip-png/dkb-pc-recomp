@@ -1188,7 +1188,9 @@ class Translator(Step):
                    'DOTNET_ADD_GLOBAL_TOOLS_TO_PATH': 'false', 'DOTNET_SKIP_FIRST_TIME_EXPERIENCE': '1',
                    'DOTNET_NOLOGO': '1', 'DOTNET_CLI_TELEMETRY_OPTOUT': '1'}
             command = [ctx.layout.python, ctx.layout.tools / 'build_xlate.py', '--out', out]
-            if os.name != 'nt':
+            # Linux links with the folder's clang and lld. macOS keeps NativeAOT's default, Apple's clang and ld64:
+            # --llvm asks for lld, which Homebrew's llvm no longer carries (#695).
+            if os.name != 'nt' and sys.platform != 'darwin':
                 command += ['--llvm', ctx.layout.llvm]
                 if ctx.layout.sysroot:
                     command += ['--sysroot', ctx.layout.sysroot]
