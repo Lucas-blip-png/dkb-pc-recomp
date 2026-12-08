@@ -18,15 +18,17 @@ seconds-conversion logic remains in place. The maximum step is 1/15 second;
 long stalls can still slow simulation. No rendering interpolation or frame
 generation is added. CPU and GPU performance determine the achievable rate.
 
-With the real-time step the pacer holds Bananza to 120 FPS at most, whatever the
-limit (`DKB_REALTIME_MAX_FPS`, default 120; `0` lifts the ceiling, any other
-value from 30 sets it). Issue #411 reports a 3.2.0 Emerald Rush crash in the
-draw-record merge job (`main+0xa68f80`) above 120 FPS and successful runs at
-120 FPS or with a fixed 1/60 s step. Its cause is still unknown.
-The default minimum dynamic step is 1/120 s. If a late present catches up and
+With the real-time step the pacer holds Bananza to a ceiling whatever the limit
+(`DKB_REALTIME_MAX_FPS`, default 120; 30 to 240 sets it, `0` or anything above
+240 means 240). The ceiling cannot be lifted: issue #411's reporter played the
+3.2.0 Emerald Rush challenge through at ceilings of 144, 180, 200, 220 and 240
+FPS, and crashed in the draw-record merge job (`main+0xa68f80`) only with no
+ceiling, although that run averaged fewer FPS than the 200 FPS ceiling. Without
+a minimum step very short frames (a level transition) hand the game steps of
+1 to 4 ms. The default minimum dynamic step is 1/120 s. If a late present catches up and
 its five-frame average falls below the minimum, the simulation advances by
-the minimum and deducts the extra time from later, longer steps. With the
-ceiling off the simulation uses the display average directly. The fixed-step
+the minimum and deducts the extra time from later, longer steps. The
+fixed-step
 diagnostic still uses 1/60 s.
 
 The controller's `+0x40` field is its chosen present interval: the native path
