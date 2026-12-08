@@ -176,18 +176,23 @@ int main(void) {
         for (int run = 0; run < 300; run++) {
             Fsr4fiCam cam = {0};
             double steps[40][16];
-            int has[40], good[40], rec[40];
+            int has[40], good[40], rec[40], offered[40];
             for (int k = 0; k < 40; k++) {
                 ld v0[16], v1[16];
                 camera(0.01 * k, 0.0, pos, 0.9, 16.0 / 9.0, v0);
                 camera(0.01 * k + rnd(0.004, 0.02), 0.0, pos, 0.9, 16.0 / 9.0, v1);
                 to_prev(v0, v1, steps[k]);
                 has[k] = rand() % 6 != 0, good[k] = rand() % 9 != 0, rec[k] = rand() % 7 != 0;
+                // a frame the passes are not handed at all (it had no inputs): neither function is called for it
+                offered[k] = rand() % 8 != 0;
+                if (!offered[k]) continue;
                 const double *given = !has[k] ? NULL : good[k] ? steps[k] : sing;
                 uint8_t got[FSR4FI_FWDMV_BYTES], want[FSR4FI_FWDMV_BYTES];
-                const int usable = fsr4fi_cam_block(&cam, given, 640, 360, got);
-                // the frame before gives the second matrix only if it was recorded and had a step that inverts
-                const double *second = k && rec[k - 1] && has[k - 1] && good[k - 1] ? steps[k - 1] : NULL;
+                const int follows = k && offered[k - 1] && rec[k - 1];   // what fsr4fi_follows says in vk_fsr4fi.c
+                const int usable = fsr4fi_cam_block(&cam, follows, given, 640, 360, got);
+                // the frame before gives the second matrix only if it was handed over, recorded, and had a step that
+                // inverts
+                const double *second = follows && has[k - 1] && good[k - 1] ? steps[k - 1] : NULL;
                 CHECK(usable == (!has[k] || good[k]));
                 if (usable) CHECK(fsr4fi_fwdmv_block(given, second, 640, 360, want) && !memcmp(got, want, sizeof got));
                 else CHECK(fsr4fi_fwdmv_block(NULL, NULL, 640, 360, want) && !memcmp(got, want, sizeof got));

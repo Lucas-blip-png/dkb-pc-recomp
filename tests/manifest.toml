@@ -688,6 +688,13 @@ area = "gfx"
 cmd = ["{python}", "tests/fg_pace_test.py", "--cc", "{cc}"]
 
 [[test]]
+name = "fi-sequence"
+tier = 1
+area = "gfx"
+cmd = ["{python}", "tests/fi_sequence_test.py", "--cc", "{cc}"]
+paths = ["runtime/fi_sequence.h", "tests/fi_sequence_test.c", "tests/fi_sequence_test.py"]
+
+[[test]]
 name = "fsr4fi-consts"
 tier = 1
 area = "gfx"

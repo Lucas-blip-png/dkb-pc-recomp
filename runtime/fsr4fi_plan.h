@@ -394,6 +394,12 @@ typedef struct {
     uint64_t count;   // the frame's number among the recorded ones (the frame block's count)
 } Fsr4fiStep;
 
+// Whether the frame with this sequence number comes right after the last recorded one: that one was the frame just
+// before, by the numbers the frames' inputs carry (fi_sequence.h).
+static inline int fsr4fi_follows(const Fsr4fiSeq *s, uint64_t sequence) {
+    return s->have_last && sequence == s->last_sequence + 1;
+}
+
 static inline Fsr4fiStep fsr4fi_step(Fsr4fiSeq *s, int ready, int size_ok, int upscaler_reset, int has_hudless,
                                      uint64_t sequence) {
     Fsr4fiStep r = {0, 0, 0, 0, 0};
@@ -404,8 +410,7 @@ static inline Fsr4fiStep fsr4fi_step(Fsr4fiSeq *s, int ready, int size_ok, int u
     r.record = 1;
     r.list = (int)(s->count & 1);
     r.count = s->count;
-    r.reset = !s->have_last || upscaler_reset || sequence != s->last_sequence + 1 ||
-              !has_hudless != !s->last_hudless;
+    r.reset = !fsr4fi_follows(s, sequence) || upscaler_reset || !has_hudless != !s->last_hudless;
     r.generated = !r.reset;
     s->count++, s->have_last = 1, s->last_hudless = !!has_hudless, s->last_sequence = sequence;
     return r;

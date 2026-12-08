@@ -149,16 +149,19 @@ static inline int fsr4fi_fwdmv_block(const double *to_prev_now, const double *to
 //   - a step that cannot be inverted has no forward form: the block is then the one of no camera motion at all, the
 //     caller records the frame as a restart (the return value says so), and the step is not kept;
 //   - the step kept for the next frame is this frame's when the frame was recorded and had a usable one. A frame that
-//     was not recorded keeps none: the frame before the next recorded one is then not a frame the passes saw.
+//     was not recorded keeps none: the frame before the next recorded one is then not a frame the passes saw;
+//   - a kept step is used only by the frame right after the one it belongs to (follows). The passes are not handed
+//     every frame (a frame without inputs never reaches them), and the step kept then is of an older frame.
 // AMD's library is handed the application's cameras on every frame, also across a restart. Here the frame after a
 // restart or a gap gets "no motion" as its second matrix where the library would have had a real one.
 typedef struct { int have; double last[16]; } Fsr4fiCam;
 
-// The block of a frame about to be offered to fsr4fi_step (fsr4fi_plan.h). to_prev: the frame's step, NULL for none.
-// 1, or 0 when the step could not be inverted.
-static inline int fsr4fi_cam_block(const Fsr4fiCam *c, const double *to_prev, uint32_t out_w, uint32_t out_h,
-                                   uint8_t out[FSR4FI_FWDMV_BYTES]) {
-    if (fsr4fi_fwdmv_block(to_prev, c->have ? c->last : NULL, out_w, out_h, out)) return 1;
+// The block of a frame about to be offered to fsr4fi_step (fsr4fi_plan.h). follows: the frame recorded before is the
+// one just before this (fsr4fi_follows). to_prev: the frame's step, NULL for none. 1, or 0 when the step could not be
+// inverted.
+static inline int fsr4fi_cam_block(const Fsr4fiCam *c, int follows, const double *to_prev, uint32_t out_w,
+                                   uint32_t out_h, uint8_t out[FSR4FI_FWDMV_BYTES]) {
+    if (fsr4fi_fwdmv_block(to_prev, c->have && follows ? c->last : NULL, out_w, out_h, out)) return 1;
     fsr4fi_fwdmv_block(NULL, NULL, out_w, out_h, out);
     return 0;
 }

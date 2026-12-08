@@ -313,6 +313,14 @@ int main(int argc, char **argv) {
                 CHECK(fsr4fi_caller_image((uint8_t)k, 0) == k && fsr4fi_caller_image((uint8_t)k, 1) == k);
     }
 
+    {   // fsr4fi_follows: only the number right after a recorded frame's
+        Fsr4fiSeq q = {0};
+        CHECK(!fsr4fi_follows(&q, 1) && !fsr4fi_follows(&q, 0));
+        fsr4fi_step(&q, 1, 1, 0, 0, 7);
+        CHECK(fsr4fi_follows(&q, 8) && !fsr4fi_follows(&q, 7) && !fsr4fi_follows(&q, 9) && !fsr4fi_follows(&q, 6));
+        fsr4fi_step(&q, 0, 1, 0, 0, 8);   // not recorded
+        CHECK(!fsr4fi_follows(&q, 9) && !fsr4fi_follows(&q, 8));
+    }
     // ---- the frame rule: the case table, one row each (previous frame -> this frame)
     {
         Fsr4fiSeq s = {0};

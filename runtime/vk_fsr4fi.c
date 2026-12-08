@@ -64,6 +64,11 @@ static struct {
     Fsr4fiCam cam;              // the camera step of the frame recorded before, for the passes' second matrix
     unsigned said;              // one log line per reason a frame was left to the built-in interpolation
     uint64_t made;
+    // how long the passes take on the GPU: two timestamps around a frame's list, read when the next frame is recorded
+    VkQueryPool timer;
+    int timer_tried, timer_pending;
+    double timer_ms, timer_longest;
+    uint32_t timer_frames;
 } G;
 
 enum { SAY_LOADING = 1, SAY_SIZE = 2, SAY_SHAPE = 4, SAY_FORMAT = 8, SAY_CAMERA = 16 };
@@ -488,6 +493,44 @@ static void upload(VkCommandBuffer cb) {
     }
 }
 
+// The passes' time on the GPU, one log line every TIMER_EVERY recorded frames. timer_read takes the two timestamps of
+// the frame before: its command buffer is done, since vk_framegen.c waits for it before it records again (a result
+// that is not there yet is skipped, not waited for).
+enum { TIMER_EVERY = 1800 };
+static void timer_read(void) {
+    VkCtx *c = vk_ctx();
+    uint64_t ts[2];
+    if (!G.timer || !G.timer_pending) return;
+    G.timer_pending = 0;
+    const VkResult r = vkGetQueryPoolResults(c->device, G.timer, 0, 2, sizeof ts, ts, sizeof ts[0],
+                                             VK_QUERY_RESULT_64_BIT);
+    if (r != VK_SUCCESS) return;
+    const double ms = (double)(ts[1] - ts[0]) * (double)c->props.limits.timestampPeriod / 1e6;
+    if (ts[1] < ts[0] || ms > 10000.0) return;   // a counter that wrapped
+    G.timer_ms += ms, G.timer_frames++;
+    if (ms > G.timer_longest) G.timer_longest = ms;
+    if (G.timer_frames >= TIMER_EVERY) {
+        rt_log("fsr4fi: the passes took %.1f ms a frame on the GPU (%u frames, the longest %.1f ms)",
+               G.timer_ms / G.timer_frames, G.timer_frames, G.timer_longest);
+        G.timer_ms = G.timer_longest = 0.0, G.timer_frames = 0;
+    }
+}
+static void timer_mark(VkCommandBuffer cb, uint32_t which) {
+    VkCtx *c = vk_ctx();
+    if (!G.timer_tried) {
+        G.timer_tried = 1;
+        VkQueryPoolCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+                                    .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 2};
+        if (!c->props.limits.timestampComputeAndGraphics ||
+            vkCreateQueryPool(c->device, &qi, NULL, &G.timer) != VK_SUCCESS)
+            G.timer = VK_NULL_HANDLE;
+    }
+    if (!G.timer) return;
+    if (!which) vkCmdResetQueryPool(cb, G.timer, 0, 2);
+    vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, G.timer, which);
+    if (which) G.timer_pending = 1;
+}
+
 int vk_fsr4fi_generate(VkCommandBuffer cb, const VkFiInputs *in, VkFormat picture_format, VkImage color_image,
                        VkImageView color, VkImage hudless_image, VkImageView hudless, VkImageView out, uint32_t width,
                        uint32_t height) {
@@ -529,7 +572,8 @@ int vk_fsr4fi_generate(VkCommandBuffer cb, const VkFiInputs *in, VkFormat pictur
     // (fsr4fi_consts.h, "the camera steps", has the rules). One that cannot be inverted makes the frame a restart.
     const double *to_prev = in->has_to_prev ? in->to_prev : NULL;
     uint8_t fwdmv[FSR4FI_FWDMV_BYTES];
-    const int camera_ok = fsr4fi_cam_block(&G.cam, to_prev, width, height, fwdmv);
+    const int follows = fsr4fi_follows(&G.seq, in->sequence);
+    const int camera_ok = fsr4fi_cam_block(&G.cam, follows, to_prev, width, height, fwdmv);
     if (!camera_ok && ready && size_ok) say(SAY_CAMERA, "a frame's camera step could not be inverted");
     const Fsr4fiStep step = fsr4fi_step(&G.seq, ready, size_ok, in->reset || !camera_ok, hudless != VK_NULL_HANDLE,
                                         in->sequence);
@@ -555,6 +599,9 @@ int vk_fsr4fi_generate(VkCommandBuffer cb, const VkFiInputs *in, VkFormat pictur
     const int has_hudless = hudless != VK_NULL_HANDLE;
     const VkImageLayout GEN = VK_IMAGE_LAYOUT_GENERAL;
     const Fsr4fiOp *ops = p->list[step.list];
+    timer_read();
+    full_barrier(cb);   // the first timestamp after what the caller recorded before
+    timer_mark(cb, 0);
     for (int k = 0; k < p->nops[step.list]; k++) {
         const Fsr4fiOp *o = &ops[k];
         // every operation reads what the one before it wrote; the first one, what the caller recorded before us
@@ -615,6 +662,7 @@ int vk_fsr4fi_generate(VkCommandBuffer cb, const VkFiInputs *in, VkFormat pictur
         }
     }
     full_barrier(cb);   // what the caller records next reads the made frame and writes the pictures again
+    timer_mark(cb, 1);
     // A restart frame has no frame before it to stand between: the passes ran, which gives the next frame its history,
     // and the caller's own interpolation makes this one.
     if (!step.generated) return 0;
@@ -630,5 +678,9 @@ void vk_fsr4fi_release(void) {   // device idle, before it goes away
         plat_thread_join(G.worker);
     }
     destroy_loaded();
+    if (G.timer_frames)
+        rt_log("fsr4fi: the passes took %.1f ms a frame on the GPU (%u frames, the longest %.1f ms)",
+               G.timer_ms / G.timer_frames, G.timer_frames, G.timer_longest);
+    if (G.timer && vk_ctx() && vk_ctx()->device) vkDestroyQueryPool(vk_ctx()->device, G.timer, NULL);
     memset(&G, 0, sizeof G);
 }
