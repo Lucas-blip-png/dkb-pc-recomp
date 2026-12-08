@@ -1,5 +1,5 @@
 // Run the motion store on synthetic draws. No guest data, Vulkan loader or device is needed.
-// The program table's two test points (vk_objmv.c OBJMV_TEST_SEAM), where table_takeover puts a takeover
+// The program table's three test points (vk_objmv.c OBJMV_TEST_SEAM), where table_takeover puts a takeover
 static void objmv_seam(int point, void *e);
 #define OBJMV_TEST_SEAM(point, e) objmv_seam(point, e)
 #include "vk_objmv.c"

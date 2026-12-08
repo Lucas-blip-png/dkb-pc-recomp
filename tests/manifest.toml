@@ -257,9 +257,9 @@ platform = "linux"
 name = "renhdrum-posix"
 tier = 1
 area = "input"
-cmd = ["{python}", "tests/renhdrum_posix_test.py", "--cc", "{cc}"]
+cmd = ["{python}", "tests/renhdrum_posix_test.py", "--cc", "{cc}", "--out", "{out}"]
 platform = "linux"
-paths = ["runtime/third_party/renhdrum/renhdrum_posix.h"]
+paths = ["runtime/third_party/renhdrum/renhdrum_posix.h", "tests/renhdrum_posix.c", "tests/renhdrum_posix_test.py"]
 
 [[test]]
 name = "nvn2-compute-c0"

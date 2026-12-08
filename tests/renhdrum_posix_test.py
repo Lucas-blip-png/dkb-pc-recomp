@@ -19,10 +19,11 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cc', default=os.environ.get('CC') or shutil.which('clang'))
+    parser.add_argument('--out', type=Path, default=ROOT / 'build' / 'tests' / 'renhdrum-posix')
     args = parser.parse_args()
     if not args.cc:
         parser.error('pass --cc with the project Clang executable')
-    out = ROOT / 'build' / 'tests' / 'renhdrum-posix'
+    out = args.out
     out.mkdir(parents=True, exist_ok=True)
     exe = out / 'renhdrum_posix'
     subprocess.run([args.cc, '-std=gnu11', '-O2', '-Wall', '-Werror', str(ROOT / 'tests' / 'renhdrum_posix.c'),
