@@ -694,6 +694,20 @@ area = "shaders"
 cmd = ["{python}", "tests/fsr3fi_bindings_test.py"]
 
 [[test]]
+name = "fsr4fi-pack"
+tier = 0
+area = "shaders"
+cmd = ["{python}", "tests/fsr4fi_pack_test.py"]
+paths = ["tools/fsr4fi/", "tests/fsr4fi_pack_test.py"]
+
+[[test]]
+name = "fsr4fi-rewrite"
+tier = 0
+area = "shaders"
+cmd = ["{python}", "tests/fsr4fi_rewrite_test.py"]
+paths = ["tools/fsr4fi/", "tests/fsr4fi_rewrite_test.py"]
+
+[[test]]
 name = "ngx-vtable"
 tier = 0
 area = "gfx"
