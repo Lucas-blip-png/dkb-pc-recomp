@@ -469,6 +469,10 @@
 # bind_B = pad:east, key:lshift
 # bind_X = pad:west, key:space
 # bind_Y = pad:north, key:mouse_l
+# On the 3D map screen: bind_map_<button> lines (same syntax) apply only while the map is open; a button without one keeps
+# its bind_ binding there. Built in on the map, added to the normal binding: A + mouse_l, X + mouse_m, ZL + wheel_down,
+# ZR + wheel_up. A bind_map_ line for that button replaces the built-in key (and the normal keys); add pad:default to keep
+# the pad buttons. Example: bind_map_A = key:mouse_l, pad:default
 
 [files]
 # Folder with RomFS mod files that replace or add game files (docs/dkb-testing.md, "Mods"). Default: the mods folder next
