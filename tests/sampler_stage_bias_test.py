@@ -1,6 +1,6 @@
 """Unit tests for runtime/vk_texture.c stage-scoped sampler LOD bias and live toggle invalidation.
 
-Extracts SampSlot, SampKey, ParRef, sampler_bias_sync, vk_sampler_gen, make_sampler, sampler_for_biased,
+Extracts SampSlot, SampKey, ParRef, vk_sampler_bias_sync, vk_sampler_gen, make_sampler, sampler_for_biased,
 sampler_for, vk_sampler_for, vk_sampler_by_id_stage_locked, vk_sampler_by_id_locked, and
 vk_sampler_point_by_id_locked verbatim from runtime/vk_texture.c and compiles with a mock Vulkan device
 at -O0 and -O2 with -Wall -Wextra -Werror (no Vulkan loader or game data).
@@ -148,7 +148,7 @@ static DescSlot *descriptor_slot(const dpool_ref *pool, int id, uint32_t max_n, 
     return &g_slots[id];
 }
 ''')
-    parts.append(extract_function(tex_src, 'static void sampler_bias_sync('))
+    parts.append(extract_function(tex_src, 'void vk_sampler_bias_sync('))
     parts.append(extract_function(tex_src, 'uint32_t vk_sampler_gen('))
     parts.append(extract_between(
         tex_src,
@@ -227,11 +227,11 @@ int main(void) {
 
     // 2. Switch DKB_LOD_BIAS = auto live: bumps samp_gen and bias_gen; pre-stage gets auto_bias,
     //    post-stage keeps -0.35, compare/non-mipmapped keep their own game bias.
-    uint32_t sg = vk_sampler_gen();
+    uint32_t sg = (vk_sampler_bias_sync(), vk_sampler_gen());
     uint32_t bg = bias_gen;
     g_lod_bias = "auto";
     g_cfg_ver++;
-    uint32_t sg2 = vk_sampler_gen();
+    uint32_t sg2 = (vk_sampler_bias_sync(), vk_sampler_gen());
     CHECK(sg2 != sg && bias_gen == bg + 1, "auto change bumped samp_gen (%u->%u) and bias_gen", sg, sg2);
 
     lock();
@@ -253,7 +253,7 @@ int main(void) {
     bg = bias_gen;
     g_lod_bias = "amd";
     g_cfg_ver++;
-    sg2 = vk_sampler_gen();
+    sg2 = (vk_sampler_bias_sync(), vk_sampler_gen());
     CHECK(sg2 != sg && bias_gen == bg + 1, "amd change bumped samp_gen and bias_gen");
     lock();
     pre0 = vk_sampler_by_id_stage_locked(&pool, 0, VK_UPSCALE_STAGE_PRE);
@@ -267,7 +267,7 @@ int main(void) {
     sg = sg2;
     g_pre_tonemap = 0;
     g_cfg_ver++;
-    sg2 = vk_sampler_gen();
+    sg2 = (vk_sampler_bias_sync(), vk_sampler_gen());
     CHECK(sg2 != sg, "pre_tonemap 1->0 bumped samp_gen (%u->%u)", sg, sg2);
     lock();
     VkSampler off_pre = vk_sampler_by_id_stage_locked(&pool, 0, VK_UPSCALE_STAGE_PRE);
@@ -280,7 +280,7 @@ int main(void) {
     sg = sg2;
     g_pre_tonemap = 1;
     g_cfg_ver++;
-    sg2 = vk_sampler_gen();
+    sg2 = (vk_sampler_bias_sync(), vk_sampler_gen());
     CHECK(sg2 != sg, "pre_tonemap 0->1 bumped samp_gen (%u->%u)", sg, sg2);
     lock();
     VkSampler on_pre = vk_sampler_by_id_stage_locked(&pool, 0, VK_UPSCALE_STAGE_PRE);
@@ -296,7 +296,7 @@ int main(void) {
     bg = bias_gen;
     g_temporal = 0;
     g_pre_tonemap = 0;
-    sg2 = vk_sampler_gen();
+    sg2 = (vk_sampler_bias_sync(), vk_sampler_gen());
     CHECK(sg2 != sg && bias_gen == bg + 1, "temporal=0 bumped samp_gen and bias_gen");
     lock();
     VkSampler fallback_s = vk_sampler_by_id_stage_locked(&pool, 0, VK_UPSCALE_STAGE_PRE);

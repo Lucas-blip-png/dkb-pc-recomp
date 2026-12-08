@@ -4423,6 +4423,7 @@ static int record_impl(VkCommandBuffer cb, const uint64_t *handles, int n, uint6
                        VkExecWorkFn work, void *context, int resume) {
     VkExec *ex = &X;
     if (!x_ready) state_reset(ex), vk_dump_init(), vk_objmv_init(), x_ready = 1;
+    vk_sampler_bias_sync();
     ex->cb = cb;
     ex->fence = fence;
     ex->submitted_ticks = submitted_ticks;
@@ -4459,7 +4460,6 @@ static int record_impl(VkCommandBuffer cb, const uint64_t *handles, int n, uint6
     }
     P.next = NULL;
     if (work) {
-        (void)pre_dlss_reset;
         work(ex, context);
     } else {
         if (n > 0) pre_dlss_scan(ex, handles, resume ? -n : n);

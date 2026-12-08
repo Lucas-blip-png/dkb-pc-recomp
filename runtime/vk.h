@@ -636,6 +636,7 @@ uint64_t vk_texture_slot_token(const dpool_ref *pool, int id);
 typedef struct { uint32_t serial, ridx, rgen, aidx, valid; } VkSlotStamp;
 uint64_t vk_texture_slot_token_stamped(const dpool_ref *pool, int id, VkSlotStamp *st);
 uint64_t vk_texture_slot_token_again(const VkSlotStamp *st);
+void vk_sampler_bias_sync(void);                    // once per submit: recomputes the upscale mip bias when settings change
 uint32_t vk_sampler_gen(void);                      // changes whenever a sampler slot is registered
 // Whether the registration with this serial (a token's high half) had its once-a-submission storage check in submission
 // epoch (vk_texture_epoch), so that vk_texture_by_id_locked has nothing left to do for it while its token holds.

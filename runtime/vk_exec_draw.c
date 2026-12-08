@@ -1556,7 +1556,7 @@ static void dummies_init(void) {
     samp_par sp;
     memset(&sp, 0, sizeof sp);
     sp.lod_max = 1000.0f;
-    standins.samp = vk_sampler_for(&sp);
+    standins.samp = vk_sampler_for(&sp);   // (the stand-in sampler keeps the bias of the moment it was made)
     sp.cmp_mode = 1, sp.cmp_func = NVN_DEPTH_FUNC_ALWAYS;
     standins.samp_shadow = vk_sampler_for(&sp);
 

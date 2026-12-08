@@ -1637,8 +1637,8 @@ uint64_t vk_texture_slot_token_again(const VkSlotStamp *st) {
     return (uint64_t)st->serial << 32 | __atomic_load_n(&agen[st->aidx], __ATOMIC_ACQUIRE);
 }
 // Recomputes cur_upscale_bias when live settings (cfg_version, pre-tonemap gate, or temporal upscaler availability)
-// change, bumping bias_gen when the upscale bias value changes and samp_gen whenever live state flips.
-static void sampler_bias_sync(void) {
+// change (called once per submit by vk_exec.c record_impl, and by make_sampler and vk_sampler_for), bumping bias_gen when the upscale bias value changes and samp_gen whenever live state flips.
+void vk_sampler_bias_sync(void) {
     uint32_t cv = cfg_version();
     int pre = vk_pre_tonemap_active();
     int temp = vk_temporal_wanted();
@@ -1655,11 +1655,14 @@ static void sampler_bias_sync(void) {
         const char *mode = cfg_value("DKB_LOD_BIAS");
         const int amd = !strcmp(mode, "amd");
         float new_bias = 0.0f;
-        float ratio = 1.5f;
-        if (!rt_game_version && (amd || !strcmp(mode, "auto")) && temp && strcmp(res, "full")) {
+        // (scene_res and dlss_mode are restart-only and the render ratio is fixed at boot, so it is read once)
+        static float ratio;
+        if (!ratio) {
             // (as dkb_wide.c dkb_scene_ratio: with scene_res = auto, dlss_mode names the ratio)
             ratio = strcmp(res, "auto") ? (float)atof(res) : dkb_dlss_mode_ratio(cfg_value("DKB_DLSS_MODE"));
             if (!(ratio >= 1.0f && ratio <= 3.0f)) ratio = 1.5f;
+        }
+        if (!rt_game_version && (amd || !strcmp(mode, "auto")) && temp && strcmp(res, "full")) {
             // (auto: 0 at a ratio of 1, dlss_mode = dlaa: no bias)
             new_bias = -log2f(ratio) - (amd ? 1.0f : 0.0f);
         }
@@ -1687,7 +1690,6 @@ static void sampler_bias_sync(void) {
 }
 
 uint32_t vk_sampler_gen(void) {
-    sampler_bias_sync();
     return __atomic_load_n(&samp_gen, __ATOMIC_ACQUIRE);
 }
 
@@ -2791,7 +2793,7 @@ static VkSampler sampler_admit(VkCtx *c, const SbKey *key) {
 
 static VkSampler make_sampler(VkCtx *c, const samp_par *d, int want_upscale_bias) {
     sampler_features(c);
-    sampler_bias_sync();
+    vk_sampler_bias_sync();
     VkSamplerCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     si.magFilter = d->magf == NVN_MAG_FILTER_LINEAR ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
     uint32_t mf = d->minf;
@@ -2929,7 +2931,7 @@ VkSampler vk_sampler_for(const samp_par *s) {
     VkCtx *c = vk_ctx();
     if (!c || !s) return VK_NULL_HANDLE;
     lock();
-    sampler_bias_sync();
+    vk_sampler_bias_sync();
     VkSampler v = sampler_for(c, s);
     if (!sampler_stood_in) sb_pin(&book, (uint64_t)(uintptr_t)v);   // the caller keeps the handle (the draw stand-ins)
     unlock();
@@ -2941,7 +2943,7 @@ VkSampler vk_sampler_for(const samp_par *s) {
 VkSampler vk_sampler_by_id_stage_locked(const dpool_ref *pool, int id, int stage) {
     VkCtx *c = vk_ctx();
     if (!c) return VK_NULL_HANDLE;
-    sampler_bias_sync();
+    vk_sampler_bias_sync();
     VkSampler v = VK_NULL_HANDLE;
     DescSlot *d = descriptor_slot(pool, id, 1u << 12, 0);
     if (d && d->kind == DESC_SAMPLER) {
@@ -2974,7 +2976,7 @@ VkSampler vk_sampler_point_by_id_locked(const dpool_ref *pool, int id) {
     VkCtx *c = vk_ctx();
     DescSlot *d = descriptor_slot(pool, id, 1u << 12, 0);
     if (!c || !d || d->kind != DESC_SAMPLER) return VK_NULL_HANDLE;
-    sampler_bias_sync();
+    vk_sampler_bias_sync();
     SampSlot *s = &d->u.sampler;
     if (s->book_gen != book.gen) {
         s->s = s->s_nobias = s->sp = VK_NULL_HANDLE;

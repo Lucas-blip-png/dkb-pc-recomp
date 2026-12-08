@@ -889,7 +889,7 @@ static void rows_render_options(const MenuTarget &target) {
     const bool no_sharpen = sized && !wf_sharpens(filter, native_hdr, target.image_w, target.image_h, fitted[2], fitted[3]);
     opt_slider("DKB_SHARPNESS", UI_MENU_SHARPNESS, 0, 100, UI_MENU_SHARPNESS_DESC, 5, "%.0f %%",
                no_sharpen ? menu_text(UI_MENU_SHARPNESS_NO_EFFECT) : nullptr);
-    if (!rt_game_version) {   // the mip bias of a temporal upscale (vk_texture.c make_sampler), read at start
+    if (!rt_game_version) {   // the mip bias of a temporal upscale (vk_texture.c make_sampler), live
         static const UiTextId bias[] = {UI_MENU_OFF, UI_MENU_AUTO, UI_MENU_LOD_BIAS_AMD};
         opt_choice("DKB_LOD_BIAS", UI_MENU_LOD_BIAS, bias, 3, UI_MENU_LOD_BIAS_DESC);
     }
