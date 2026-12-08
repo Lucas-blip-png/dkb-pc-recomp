@@ -287,11 +287,32 @@ static void table_takeover(void) {
     fill_window(t, UINT32_MAX), fill_window(u, UINT32_MAX);
     e->used = prog_frame() - PROG_STALE;
     taken = progs_taken;
+    progs_full = 0;
     seam_point = 3, seam_taker = t;
     note_prog(u);
     CHECK(!seam_point && seam_entry == e && progs_taken == taken + 1);
     CHECK(e->serial == t && e->ubo == ubo_of(t) && e->state == (PE_CODES | PE_INFO) && e->vs == code_of(t));
     CHECK(e->used == prog_frame() && !entry_of(u));
+    // u's window was not seen full of programs in use (its one stale entry went to t meanwhile): no "table is full"
+    // line. u's next lookup, which does find it full, logs it.
+    CHECK(!progs_full);
+    CHECK(!prog_ent(&tprog[u - 1]) && progs_full);
+
+    // Case D, two takers of one entry for the same program (two threads noting u): the second finds under the lock
+    // that the entry is u's already. It is u's entry, as a lookup would find it: returned, taken once, nothing logged.
+    table_clear();
+    note_prog(s);
+    e = entry_of(s);
+    CHECK(e && e->state == (PE_CODES | PE_INFO));
+    fill_window(u, UINT32_MAX);
+    e->used = prog_frame() - PROG_STALE;
+    taken = progs_taken;
+    progs_full = 0;
+    seam_point = 3, seam_taker = u, seam_codes_only = 1;
+    CHECK(prog_ent(&tprog[u - 1]) == e);
+    seam_codes_only = 0;
+    CHECK(!seam_point && seam_entry == e && progs_taken == taken + 1 && !progs_full);
+    CHECK(e->serial == u && e->state == PE_CODES && e->vs == code_of(u) && e->used == prog_frame());
 }
 
 // ---- note's copy of a program's facts (vk_objmv.c, prog_facts): the cases of a draw's program entry, one block each

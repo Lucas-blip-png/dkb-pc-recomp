@@ -203,8 +203,8 @@ static ProgEnt *prog_fill(ProgEnt *e, const prog_t *p) {
 
 // Any thread. Entries are claimed by their serial; when a program's probe window is full, the entry in it unused for
 // PROG_STALE frames or more, the longest so, is taken for it (see above). A window full of programs in use stops
-// learning that program (logged once). NULL too when the entry just claimed was taken for another program before its
-// fill (prog_fill).
+// learning that program (logged once). NULL too, with no log, when the entry just claimed was taken for another
+// program before its fill (prog_fill), or the stale entry was taken or used between the probe and the lock.
 static ProgEnt *prog_ent(const prog_t *p) {
     uint64_t s = p ? p->serial : 0;
     if (!s || s == PROG_BUSY) return NULL;
@@ -258,6 +258,12 @@ static ProgEnt *prog_ent(const prog_t *p) {
             __atomic_add_fetch(&progs_taken, 1, __ATOMIC_RELAXED);
             return stale;
         }
+        // The check under the lock lost: the entry was taken or used since the probe. Taken for this same program (by
+        // another thread that notes it), it is the program's entry, found as a lookup finds it. Otherwise the program
+        // is not learnt this time and its next lookup probes again; the window was not seen full of programs in use,
+        // so this is not the "table is full" case below.
+        if (q == s) return prog_touch(stale), stale;
+        return NULL;
     }
     if (!__atomic_exchange_n(&progs_full, 1, __ATOMIC_RELAXED))
         rt_log("objmv: the program table is full where a program looked: its draws are not classified (logged once)");
