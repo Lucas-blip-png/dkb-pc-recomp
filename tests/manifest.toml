@@ -722,6 +722,12 @@ area = "gfx"
 cmd = ["{python}", "tests/sampler_book_test.py", "--cc", "{cc}"]
 
 [[test]]
+name = "sampler-stage-bias"
+tier = 1
+area = "gfx"
+cmd = ["{python}", "tests/sampler_stage_bias_test.py", "--cc", "{cc}", "--deps", "{deps}", "--out", "{out}"]
+
+[[test]]
 name = "astc-opaque"
 tier = 1
 area = "gfx"
