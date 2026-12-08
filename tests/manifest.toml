@@ -688,6 +688,13 @@ area = "gfx"
 cmd = ["{python}", "tests/fg_pace_test.py", "--cc", "{cc}"]
 
 [[test]]
+name = "fsr4fi-consts"
+tier = 1
+area = "gfx"
+cmd = ["{python}", "tests/fsr4fi_consts_test.py", "--cc", "{cc}"]
+paths = ["runtime/fsr4fi_consts.h", "tests/fsr4fi_consts_test.c", "tests/fsr4fi_consts_test.py"]
+
+[[test]]
 name = "fsr3fi-bindings"
 tier = 0
 area = "shaders"
