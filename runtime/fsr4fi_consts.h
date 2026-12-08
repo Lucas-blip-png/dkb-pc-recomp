@@ -7,7 +7,10 @@
 //   - hands over motion vectors in render pixels with the jitter already taken off (motion vector scale 1, no jitter
 //     cancellation),
 //   - uses a depth that grows with distance (depthInverted 0),
-//   - generates for the whole picture (both rectangles 0 0 1 1), an SDR picture (transfer function 0, luminance 0 1).
+//   - generates for the whole picture (both rectangles 0 0 1 1);
+//   - takes an SDR picture (transfer function 0, luminance 0 to 1) or one of PQ code values (transfer function 1,
+//     luminance 0 to the display's peak in nits). AMD's library given an A2B10G10R10 PQ picture recorded the same
+//     shaders and operations as for the SDR one, and only these two words of this block differed.
 #ifndef FSR4FI_CONSTS_H
 #define FSR4FI_CONSTS_H
 
@@ -22,6 +25,7 @@ typedef struct {
     int reset;                     // the passes' history is not to be used
     int has_hudless;               // a picture without the HUD is bound this frame
     uint32_t count;                // frames recorded so far: picks the debug bar's colour, as the library's count does
+    float pq_peak_nits;            // 0: an SDR picture; above 0: the pictures hold PQ code values, and the peak in nits
 } Fsr4fiFrame;
 
 static inline void fsr4fi_put(uint8_t *out, size_t at, const void *v, size_t n) { memcpy(out + at, v, n); }
@@ -43,8 +47,10 @@ static inline void fsr4fi_frame_block(const Fsr4fiFrame *f, uint8_t out[FSR4FI_F
     fsr4fi_u32(out, 0, f->render_w), fsr4fi_u32(out, 4, f->render_h);
     fsr4fi_u32(out, 8, f->out_w), fsr4fi_u32(out, 12, f->out_h);
     fsr4fi_u32(out, 16, f->reset ? 1 : 0);
+    const int pq = f->pq_peak_nits > 0.0f;
+    fsr4fi_u32(out, 20, pq ? 1 : 0);                     // backBufferTransferFunction: sRGB, or PQ
     fsr4fi_u32(out, 24, f->has_hudless ? 1 : 0);
-    fsr4fi_f32(out, 36, 1.0f);                           // minMaxLuminance = 0, 1
+    fsr4fi_f32(out, 36, pq ? f->pq_peak_nits : 1.0f);    // minMaxLuminance = 0, 1 or 0, the peak
     fsr4fi_f32(out, 48, 1.0f), fsr4fi_f32(out, 52, 1.0f);   // generationRectMaxUV
     for (int i = 0; i < 3; i++) fsr4fi_f32(out, 64 + 4 * (size_t)i, bar[f->count % 7][i]);
 }

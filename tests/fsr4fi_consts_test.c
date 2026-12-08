@@ -107,6 +107,18 @@ int main(void) {
         fsr4fi_frame_block(&f, b);
         CHECK(u32_at(b, 16) == 1 && u32_at(b, 24) == 1);
         f.reset = 0, f.has_hudless = 0;
+        {   // a PQ picture: the two words AMD's library changed for one with a 900-nit peak, and nothing else
+            uint8_t sdr[80], pq[80];
+            f.count = 1, f.pq_peak_nits = 0.0f, fsr4fi_frame_block(&f, sdr);
+            f.pq_peak_nits = 900.0f, fsr4fi_frame_block(&f, pq);
+            CHECK(u32_at(pq, 20) == 1 && f32_at(pq, 32) == 0.0f && f32_at(pq, 36) == 900.0f);
+            CHECK(u32_at(sdr, 20) == 0 && f32_at(sdr, 36) == 1.0f);
+            for (size_t at = 0; at < 80; at += 4)
+                if (at != 20 && at != 36) CHECK(u32_at(pq, at) == u32_at(sdr, at));
+            f.pq_peak_nits = -5.0f, fsr4fi_frame_block(&f, pq);   // not above 0: an SDR picture
+            CHECK(!memcmp(pq, sdr, 80));
+            f.pq_peak_nits = 0.0f;
+        }
         for (uint32_t n = 0; n < 14; n++) {                   // seven colours in turn
             uint8_t c[80];
             f.count = n, fsr4fi_frame_block(&f, b);
