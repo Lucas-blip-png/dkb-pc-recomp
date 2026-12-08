@@ -395,6 +395,47 @@ static inline uint8_t fsr4fi_caller_image(uint8_t kind, int has_hudless) {
     return kind;
 }
 
+// ---- a frame's operations in parts
+//
+// The passes take about 11 ms of GPU time (a 2560x1440 picture on an RX 7900 XTX), and a queue runs its submissions
+// in order: as one submission they hold back everything the game submits for the next frame behind them, and the game
+// waits for some of that (vk_texture.c wb_land, the read-back of small textures at its nvnSyncWait). So the caller may
+// submit a frame's operations as several parts, each one once the part before is done, which lets the game's
+// submissions in between (vk_framegen.c finish_parts).
+//
+// fsr4fi_parts cuts list `list` into at most `want` runs of operations in order: start[k] is the first operation of
+// part k, start[n] the number of operations, n the result (1 when the list is empty or want < 2). The cuts are the
+// even ones, k * nops / want, moved up to `own`: the first operation after the last one that uses the scene's depth
+// or motion. Those two images are the upscaler's, which writes them again for the next game frame, and the first part
+// is submitted before the game may go on (vk_backend.c present_main lowers `busy` after it), so they are read as this
+// frame's. The assumption this rests on: every other resource an operation names is the passes' own or one of the
+// caller's pictures (FSR4FI_HPRESENT, FSR4FI_HSCENE, FSR4FI_HOUT), and the caller keeps those as they are until the
+// last part is done. tests/fsr4fi_plan_test.c compares it with a walk over the operations.
+enum { FSR4FI_MAX_PARTS = 16 };
+static inline int fsr4fi_res_is_scene(Fsr4fiRes r) { return r.kind == FSR4FI_HDEPTH || r.kind == FSR4FI_HMOTION; }
+static inline int fsr4fi_parts(const Fsr4fiPlan *p, int list, int want, int start[FSR4FI_MAX_PARTS + 1]) {
+    const int nops = p->nops[list];
+    const Fsr4fiOp *ops = p->list[list];
+    int own = 0, n = 0;
+    for (int i = 0; i < nops; i++) {
+        int scene = 0;
+        if (ops[i].op == FSR4FI_OP_DISPATCH)
+            for (int b = 0; b < ops[i].nbinds; b++) scene |= fsr4fi_res_is_scene(ops[i].bind[b].res);
+        else
+            scene = fsr4fi_res_is_scene(ops[i].a) || (ops[i].op == FSR4FI_OP_COPY && fsr4fi_res_is_scene(ops[i].b));
+        if (scene) own = i + 1;
+    }
+    if (want > FSR4FI_MAX_PARTS) want = FSR4FI_MAX_PARTS;
+    start[n] = 0;
+    for (int k = 1; k < want; k++) {
+        int cut = (int)((int64_t)k * nops / want);
+        if (cut < own) cut = own;
+        if (cut > start[n] && cut < nops) start[++n] = cut;
+    }
+    start[++n] = nops;
+    return nops > 0 ? n : 1;
+}
+
 // ---- which frames the passes run on
 //
 // The passes keep their own history (the last picture, depth and motion), so they must see every frame in a row, and

@@ -214,6 +214,7 @@ void vk_crt_release(void);
 // frames get none.
 int vk_fg_record(VkImage src, VkFormat fmt, int w, int h, const int crop[4], const VkFiInputs *fi, uint64_t frame_no, uint64_t antilag);
 void vk_fg_show(int (*pending)(void), uint64_t frame, uint64_t antilag);
+void vk_fg_owed_flip(void);   // the present thread, before it presents anything but the next job's made frame
 void vk_fg_release(void);   // before the device goes away
 // Made frames presented so far (any thread): the performance overlay's frames-on-screen rate.
 uint64_t vk_fg_made_total(void);
@@ -807,7 +808,14 @@ int vk_fsr4fi_wanted(void);
 int vk_fsr4fi_wants_cooperative_matrix(void);
 int vk_fsr4fi_generate(VkCommandBuffer cb, const VkFiInputs *in, VkFormat picture_format, VkImage color_image,
                        VkImageView color, VkImage hudless_image, VkImageView hudless, VkImageView out, uint32_t width,
-                       uint32_t height, float pq_peak_nits);
+                       uint32_t height, float pq_peak_nits, int parts);
+// parts: the most parts the caller submits the frame's operations in (fsr4fi_plan.h, "a frame's operations in parts").
+// cb gets the first. vk_fsr4fi_parts_left says how many more the frame recorded last has, vk_fsr4fi_part records one
+// of them (1 to that number), and the caller submits them in order, each when the one before it is done. Parts it
+// has to drop leave the passes' history half written: vk_fsr4fi_restart makes the next frame a restart.
+int vk_fsr4fi_parts_left(void);
+void vk_fsr4fi_part(VkCommandBuffer cb, int part);
+void vk_fsr4fi_restart(void);
 void vk_fsr4fi_release(void);   // device idle, before it goes away
 
 // FSR 3.1 in place of the game's upscaler (vk_fsr3.c, upscaler = fsr3), over the inputs above. vk_fsr3_wanted: the

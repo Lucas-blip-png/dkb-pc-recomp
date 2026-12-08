@@ -434,6 +434,72 @@ int main(int argc, char **argv) {
         }
         if (bad) { CHECK(!"the frame rule differs from the reference"); break; }
     }
+    {   // a frame's operations in parts (fsr4fi_parts), against a walk: every operation is in exactly one part, in
+        // order; the cuts are the even ones that fall after the last use of the scene's depth or motion; none of
+        // those two is used after the first part. The cases: no such use, one at the start (the recorded plans), in
+        // the middle, at the very end, an empty list, more parts wanted than operations, one part wanted.
+        static Fsr4fiOp ops[64];
+        static Fsr4fiPlan q;
+        int start[FSR4FI_MAX_PARTS + 1];
+        srand(11);
+        for (int run = 0; run < 20000; run++) {
+            const int nops = run < 8 ? run : rand() % 61, want = run % 97 == 0 ? 40 : 1 + rand() % 12;
+            const int where = rand() % 5;   // 0: no use; 1: the first operation; 2: anywhere; 3: the last; 4: several
+            int last = -1;
+            memset(ops, 0, sizeof ops);
+            for (int i = 0; i < nops; i++) {
+                const int scene = where == 1 ? i == 0 : where == 2 ? i == nops / 2 : where == 3 ? i == nops - 1
+                                : where == 4 ? rand() % 7 == 0 : 0;
+                const uint8_t kind = rand() % 2 ? FSR4FI_HDEPTH : FSR4FI_HMOTION;
+                ops[i].op = rand() % 5 == 0 ? FSR4FI_OP_COPY : rand() % 9 == 0 ? FSR4FI_OP_CLEAR : FSR4FI_OP_DISPATCH;
+                ops[i].a.kind = ops[i].b.kind = FSR4FI_IMAGE;
+                if (ops[i].op == FSR4FI_OP_DISPATCH) {
+                    ops[i].nbinds = 1 + rand() % 4;
+                    for (int b = 0; b < ops[i].nbinds; b++)
+                        ops[i].bind[b].res.kind = b % 2 ? FSR4FI_SCRATCH : FSR4FI_HSCENE;
+                    if (scene) ops[i].bind[rand() % ops[i].nbinds].res.kind = kind;
+                } else if (scene) {
+                    if (ops[i].op == FSR4FI_OP_COPY && rand() % 2) ops[i].b.kind = kind;
+                    else ops[i].a.kind = kind;
+                }
+                if (scene) last = i;
+            }
+            q.list[0] = NULL, q.nops[0] = 0, q.list[1] = ops, q.nops[1] = nops;
+            const int n = fsr4fi_parts(&q, 1, want, start);
+            int ok = n >= 1 && n <= FSR4FI_MAX_PARTS && (n <= want || n == 1) && start[0] == 0 && start[n] == nops;
+            for (int k = 0; ok && k < n; k++) ok = start[k] < start[k + 1] || nops == 0;
+            if (ok && n > 1) ok = start[1] > last;   // the scene's images are read in the first part only
+            // the walk: an even cut that leaves the scene's images to the first part is a cut, and nothing else is,
+            // but the one cut that takes their place when even cuts fall before it
+            const int parts = want > FSR4FI_MAX_PARTS ? FSR4FI_MAX_PARTS : want;
+            for (int at = 1; ok && at < nops; at++) {
+                int even = 0, moved = 0, is = 0;
+                for (int k = 1; k < parts; k++) {
+                    const int cut = (int)((long long)k * nops / parts);
+                    even |= cut == at && at > last;
+                    moved |= cut <= last && at == last + 1;
+                }
+                for (int k = 1; k < n; k++) is |= start[k] == at;
+                ok = is == (even || moved);
+            }
+            if (!ok) {
+                CHECK(!"the parts differ from the walk");
+                printf("  run %d: %d operations, %d wanted\n", run, nops, want);
+                break;
+            }
+        }
+        // the written plan of this test: the scene's images are bound by one dispatch, and no part after the first
+        // names them
+        size_t m = plan(-1, NULL);
+        CHECK(fsr4fi_plan_parse(text, m, &p, err));
+        for (int l = 0; l < 2; l++) {
+            const int n = fsr4fi_parts(&p, l, 4, start);
+            CHECK(n >= 1 && start[0] == 0 && start[n] == p.nops[l]);
+            for (int i = n > 1 ? start[1] : p.nops[l]; i < p.nops[l]; i++)
+                for (int b = 0; b < p.list[l][i].nbinds; b++) CHECK(!fsr4fi_res_is_scene(p.list[l][i].bind[b].res));
+        }
+        fsr4fi_plan_free(&p);
+    }
     printf("fsr4fi plan: %d checks, %d failures, %d written plans read\n", checks, fails, argc - 1);
     return fails != 0;
 }

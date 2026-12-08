@@ -77,6 +77,15 @@ static struct {
     uint32_t why[FSR4FI_WHY_COUNT], why_n;   // the frames offered since the last log line, by fsr4fi_step's reason
 } G;
 
+// The frame vk_fsr4fi_generate recorded last, for the parts of it that vk_fsr4fi_part records (fsr4fi_plan.h, "a
+// frame's operations in parts"): which list, where each part starts, and the caller's images by the plan's names.
+static struct {
+    int n, list, has_hudless, start[FSR4FI_MAX_PARTS + 1];
+    uint32_t picture_format;
+    VkImage color_image, hudless_image;
+    VkImageView color, hudless, out, depth, motion;
+} R;
+
 enum { SAY_LOADING = 1, SAY_SIZE = 2, SAY_SHAPE = 4, SAY_FORMAT = 8, SAY_CAMERA = 16, SAY_NOPQ = 32 };
 
 static void say(unsigned what, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -508,20 +517,26 @@ static void upload(VkCommandBuffer cb) {
     }
 }
 
-// The passes' time on the GPU, one log line every TIMER_EVERY recorded frames. timer_read takes the two timestamps of
-// the frame before: its command buffer is done, since vk_framegen.c waits for it before it records again (a result
-// that is not there yet is skipped, not waited for).
+// The passes' time on the GPU, one log line every TIMER_EVERY recorded frames: two timestamps around each part of a
+// frame, so what the game submits between two parts is not counted. timer_read takes those of the frame before: its
+// command buffers are done, since vk_framegen.c waits for them before it records again (results that are not all
+// there are skipped, not waited for).
 enum { TIMER_EVERY = 1800 };
 static void timer_read(void) {
     VkCtx *c = vk_ctx();
-    uint64_t ts[2];
+    uint64_t ts[2 * FSR4FI_MAX_PARTS];
     if (!G.timer || !G.timer_pending) return;
+    const uint32_t parts = (uint32_t)G.timer_pending;
     G.timer_pending = 0;
-    const VkResult r = vkGetQueryPoolResults(c->device, G.timer, 0, 2, sizeof ts, ts, sizeof ts[0],
+    const VkResult r = vkGetQueryPoolResults(c->device, G.timer, 0, 2 * parts, sizeof ts, ts, sizeof ts[0],
                                              VK_QUERY_RESULT_64_BIT);
     if (r != VK_SUCCESS) return;
-    const double ms = (double)(ts[1] - ts[0]) * (double)c->props.limits.timestampPeriod / 1e6;
-    if (ts[1] < ts[0] || ms > 10000.0) return;   // a counter that wrapped
+    double ms = 0.0;
+    for (uint32_t k = 0; k < parts; k++) {
+        if (ts[2 * k + 1] < ts[2 * k]) return;   // a counter that wrapped
+        ms += (double)(ts[2 * k + 1] - ts[2 * k]) * (double)c->props.limits.timestampPeriod / 1e6;
+    }
+    if (ms > 10000.0) return;
     G.timer_ms += ms, G.timer_frames++;
     if (ms > G.timer_longest) G.timer_longest = ms;
     if (G.timer_frames >= TIMER_EVERY) {
@@ -530,25 +545,106 @@ static void timer_read(void) {
         G.timer_ms = G.timer_longest = 0.0, G.timer_frames = 0;
     }
 }
-static void timer_mark(VkCommandBuffer cb, uint32_t which) {
+// which: 2 * part for the timestamp before a part, 2 * part + 1 for the one after it; the first one of a frame resets
+// the pool, and the frame's last one says how many parts there are to read.
+static void timer_mark(VkCommandBuffer cb, uint32_t which, int last) {
     VkCtx *c = vk_ctx();
     if (!G.timer_tried) {
         G.timer_tried = 1;
         VkQueryPoolCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
-                                    .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 2};
+                                    .queryType = VK_QUERY_TYPE_TIMESTAMP,
+                                    .queryCount = 2 * FSR4FI_MAX_PARTS};
         if (!c->props.limits.timestampComputeAndGraphics ||
             vkCreateQueryPool(c->device, &qi, NULL, &G.timer) != VK_SUCCESS)
             G.timer = VK_NULL_HANDLE;
     }
     if (!G.timer) return;
-    if (!which) vkCmdResetQueryPool(cb, G.timer, 0, 2);
+    if (!which) vkCmdResetQueryPool(cb, G.timer, 0, 2 * FSR4FI_MAX_PARTS);
     vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, G.timer, which);
-    if (which) G.timer_pending = 1;
+    if (last) G.timer_pending = (int)(which + 1) / 2;
+}
+
+// Part `part` of the frame in R into cb: its operations in the plan's order, each after a barrier.
+static void record_part(VkCommandBuffer cb, int part) {
+    const Fsr4fiPlan *p = &L.plan;
+    // The caller's images by the plan's names: fsr4fi_caller_image says which one a name is on this frame.
+    const int has_hudless = R.has_hudless;
+    const VkImageLayout GEN = VK_IMAGE_LAYOUT_GENERAL;
+    // this frame's copy of each of the plan's images: the HDR one for a picture image on an HDR frame
+    const Img *img[FSR4FI_MAX_IMAGES];
+    for (int i = 0; i < FSR4FI_MAX_IMAGES; i++)
+        img[i] = fsr4fi_image_format(p, i, R.picture_format) != p->image[i].format ? &L.image_pq[i]
+                                                                                           : &L.image[i];
+    const Fsr4fiOp *ops = p->list[R.list];
+    full_barrier(cb);   // the first timestamp after what was recorded and submitted before
+    timer_mark(cb, 2 * (uint32_t)part, 0);
+    for (int k = R.start[part]; k < R.start[part + 1]; k++) {
+        const Fsr4fiOp *o = &ops[k];
+        // every operation reads what the one before it wrote; the first one, what the caller recorded before us
+        full_barrier(cb);
+        if (o->op == FSR4FI_OP_CLEAR) {
+            const VkClearColorValue zero = {{0}};
+            const VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdClearColorImage(cb, img[o->a.image]->image, GEN, &zero, 1, &all);
+        } else if (o->op == FSR4FI_OP_COPY) {
+            // fsr4fi_plan_parse: the destination is one of the plan's images, the source one of them or a picture
+            const uint8_t from = fsr4fi_caller_image(o->a.kind, has_hudless);
+            const VkImage src = from == FSR4FI_IMAGE ? img[o->a.kind == FSR4FI_HUI ? p->ui_image : o->a.image]->image
+                              : from == FSR4FI_HSCENE ? R.hudless_image : R.color_image;
+            const VkImageCopy r = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0},
+                                   {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {o->w, o->h, 1}};
+            vkCmdCopyImage(cb, src, GEN, img[o->b.image]->image, GEN, 1, &r);
+        } else {
+            VkDescriptorImageInfo images[FSR4FI_MAX_BINDS];
+            VkDescriptorBufferInfo buffers[FSR4FI_MAX_BINDS];
+            VkWriteDescriptorSet writes[FSR4FI_MAX_BINDS];
+            for (int i = 0; i < o->nbinds; i++) {
+                const Fsr4fiRes res = o->bind[i].res;
+                writes[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                                                   .dstBinding = o->bind[i].binding, .descriptorCount = 1,
+                                                   .descriptorType = (VkDescriptorType)o->bind[i].type};
+                VkImageView view = VK_NULL_HANDLE;
+                VkBuffer buffer = VK_NULL_HANDLE;
+                VkDeviceSize at = 0, bytes = VK_WHOLE_SIZE;
+                switch (fsr4fi_caller_image(res.kind, has_hudless)) {
+                // one of the plan's own, or for HUI the one its standin line names (plan_parse: it is there)
+                case FSR4FI_IMAGE: view = img[res.kind == FSR4FI_HUI ? p->ui_image : res.image]->view; break;
+                case FSR4FI_HPRESENT: view = R.color; break;
+                case FSR4FI_HDEPTH: view = R.depth; break;
+                case FSR4FI_HMOTION: view = R.motion; break;
+                case FSR4FI_HOUT: view = R.out; break;
+                case FSR4FI_HSCENE: view = R.hudless; break;
+                case FSR4FI_SCRATCH: buffer = L.scratch.buffer; break;
+                case FSR4FI_WEIGHTS: buffer = L.weights.buffer; break;
+                case FSR4FI_TENSOR: buffer = L.ubo.buffer, at = L.at_tensor, bytes = FSR4FI_TENSOR_BYTES; break;
+                case FSR4FI_FRAME: buffer = L.ubo.buffer, at = L.at_frame, bytes = FSR4FI_FRAME_BYTES; break;
+                case FSR4FI_DILATE: buffer = L.ubo.buffer, at = L.at_dilate, bytes = FSR4FI_DILATE_BYTES; break;
+                case FSR4FI_SPLAT0: buffer = L.ubo.buffer, at = L.at_splat[0], bytes = FSR4FI_SPLAT_BYTES; break;
+                case FSR4FI_SPLAT1: buffer = L.ubo.buffer, at = L.at_splat[1], bytes = FSR4FI_SPLAT_BYTES; break;
+                case FSR4FI_SPLAT2: buffer = L.ubo.buffer, at = L.at_splat[2], bytes = FSR4FI_SPLAT_BYTES; break;
+                default: buffer = L.ubo.buffer, at = L.at_fwdmv, bytes = FSR4FI_FWDMV_BYTES; break;   // FSR4FI_FWDMV
+                }
+                if (buffer) {
+                    buffers[i] = (VkDescriptorBufferInfo){buffer, at, bytes};
+                    writes[i].pBufferInfo = &buffers[i];
+                } else {
+                    images[i] = (VkDescriptorImageInfo){VK_NULL_HANDLE, view, GEN};
+                    writes[i].pImageInfo = &images[i];
+                }
+            }
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, L.pipe[o->pipe].pipeline);
+            G.push(cb, VK_PIPELINE_BIND_POINT_COMPUTE, L.pipe[o->pipe].layout, 0, (uint32_t)o->nbinds, writes);
+            vkCmdDispatch(cb, o->grid[0], o->grid[1], o->grid[2]);
+        }
+    }
+    full_barrier(cb);   // what is recorded next reads what this part wrote; after the last part, the made frame
+    timer_mark(cb, 2 * (uint32_t)part + 1, part == R.n - 1);
 }
 
 int vk_fsr4fi_generate(VkCommandBuffer cb, const VkFiInputs *in, VkFormat picture_format, VkImage color_image,
                        VkImageView color, VkImage hudless_image, VkImageView hudless, VkImageView out, uint32_t width,
-                       uint32_t height, float pq_peak_nits) {
+                       uint32_t height, float pq_peak_nits, int parts) {
+    R.n = 1;
     if (!vk_fsr4fi_wanted()) return 0;
     if (!in || !in->valid || !in->depth || !in->motion || !color_image || !color || !out) return 0;
     if (!width || !height || !in->render_width || !in->render_height) return 0;
@@ -629,79 +725,16 @@ int vk_fsr4fi_generate(VkCommandBuffer cb, const VkFiInputs *in, VkFormat pictur
     memcpy(ubo + L.at_fwdmv, fwdmv, sizeof fwdmv);
     vmaFlushAllocation(vk_ctx()->vma, L.ubo.alloc, 0, VK_WHOLE_SIZE);
 
-    // The caller's images by the plan's names: fsr4fi_caller_image says which one a name is on this frame.
-    const int has_hudless = hudless != VK_NULL_HANDLE;
-    const VkImageLayout GEN = VK_IMAGE_LAYOUT_GENERAL;
-    // this frame's copy of each of the plan's images: the HDR one for a picture image on an HDR frame
-    const Img *img[FSR4FI_MAX_IMAGES];
-    for (int i = 0; i < FSR4FI_MAX_IMAGES; i++)
-        img[i] = fsr4fi_image_format(p, i, (uint32_t)picture_format) != p->image[i].format ? &L.image_pq[i]
-                                                                                           : &L.image[i];
-    const Fsr4fiOp *ops = p->list[step.list];
+    // The caller's images by the plan's names, kept for the parts recorded after this one
+    R.list = step.list, R.has_hudless = hudless != VK_NULL_HANDLE, R.picture_format = (uint32_t)picture_format;
+    R.color_image = color_image, R.color = color, R.hudless_image = hudless_image, R.hudless = hudless, R.out = out;
+    R.depth = in->depth, R.motion = in->motion;
+    // In parts only a frame the caller shows: on a restart its own interpolation writes `out` after these operations
+    // in the same command buffer, which a later part would then write over.
+    R.n = step.generated && parts > 1 ? fsr4fi_parts(p, step.list, parts, R.start) : 1;
+    if (R.n == 1) R.start[0] = 0, R.start[1] = p->nops[step.list];
     timer_read();
-    full_barrier(cb);   // the first timestamp after what the caller recorded before
-    timer_mark(cb, 0);
-    for (int k = 0; k < p->nops[step.list]; k++) {
-        const Fsr4fiOp *o = &ops[k];
-        // every operation reads what the one before it wrote; the first one, what the caller recorded before us
-        full_barrier(cb);
-        if (o->op == FSR4FI_OP_CLEAR) {
-            const VkClearColorValue zero = {{0}};
-            const VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            vkCmdClearColorImage(cb, img[o->a.image]->image, GEN, &zero, 1, &all);
-        } else if (o->op == FSR4FI_OP_COPY) {
-            // fsr4fi_plan_parse: the destination is one of the plan's images, the source one of them or a picture
-            const uint8_t from = fsr4fi_caller_image(o->a.kind, has_hudless);
-            const VkImage src = from == FSR4FI_IMAGE ? img[o->a.kind == FSR4FI_HUI ? p->ui_image : o->a.image]->image
-                              : from == FSR4FI_HSCENE ? hudless_image : color_image;
-            const VkImageCopy r = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0},
-                                   {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {o->w, o->h, 1}};
-            vkCmdCopyImage(cb, src, GEN, img[o->b.image]->image, GEN, 1, &r);
-        } else {
-            VkDescriptorImageInfo images[FSR4FI_MAX_BINDS];
-            VkDescriptorBufferInfo buffers[FSR4FI_MAX_BINDS];
-            VkWriteDescriptorSet writes[FSR4FI_MAX_BINDS];
-            for (int i = 0; i < o->nbinds; i++) {
-                const Fsr4fiRes res = o->bind[i].res;
-                writes[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                                                   .dstBinding = o->bind[i].binding, .descriptorCount = 1,
-                                                   .descriptorType = (VkDescriptorType)o->bind[i].type};
-                VkImageView view = VK_NULL_HANDLE;
-                VkBuffer buffer = VK_NULL_HANDLE;
-                VkDeviceSize at = 0, bytes = VK_WHOLE_SIZE;
-                switch (fsr4fi_caller_image(res.kind, has_hudless)) {
-                // one of the plan's own, or for HUI the one its standin line names (plan_parse: it is there)
-                case FSR4FI_IMAGE: view = img[res.kind == FSR4FI_HUI ? p->ui_image : res.image]->view; break;
-                case FSR4FI_HPRESENT: view = color; break;
-                case FSR4FI_HDEPTH: view = in->depth; break;
-                case FSR4FI_HMOTION: view = in->motion; break;
-                case FSR4FI_HOUT: view = out; break;
-                case FSR4FI_HSCENE: view = hudless; break;
-                case FSR4FI_SCRATCH: buffer = L.scratch.buffer; break;
-                case FSR4FI_WEIGHTS: buffer = L.weights.buffer; break;
-                case FSR4FI_TENSOR: buffer = L.ubo.buffer, at = L.at_tensor, bytes = FSR4FI_TENSOR_BYTES; break;
-                case FSR4FI_FRAME: buffer = L.ubo.buffer, at = L.at_frame, bytes = FSR4FI_FRAME_BYTES; break;
-                case FSR4FI_DILATE: buffer = L.ubo.buffer, at = L.at_dilate, bytes = FSR4FI_DILATE_BYTES; break;
-                case FSR4FI_SPLAT0: buffer = L.ubo.buffer, at = L.at_splat[0], bytes = FSR4FI_SPLAT_BYTES; break;
-                case FSR4FI_SPLAT1: buffer = L.ubo.buffer, at = L.at_splat[1], bytes = FSR4FI_SPLAT_BYTES; break;
-                case FSR4FI_SPLAT2: buffer = L.ubo.buffer, at = L.at_splat[2], bytes = FSR4FI_SPLAT_BYTES; break;
-                default: buffer = L.ubo.buffer, at = L.at_fwdmv, bytes = FSR4FI_FWDMV_BYTES; break;   // FSR4FI_FWDMV
-                }
-                if (buffer) {
-                    buffers[i] = (VkDescriptorBufferInfo){buffer, at, bytes};
-                    writes[i].pBufferInfo = &buffers[i];
-                } else {
-                    images[i] = (VkDescriptorImageInfo){VK_NULL_HANDLE, view, GEN};
-                    writes[i].pImageInfo = &images[i];
-                }
-            }
-            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, L.pipe[o->pipe].pipeline);
-            G.push(cb, VK_PIPELINE_BIND_POINT_COMPUTE, L.pipe[o->pipe].layout, 0, (uint32_t)o->nbinds, writes);
-            vkCmdDispatch(cb, o->grid[0], o->grid[1], o->grid[2]);
-        }
-    }
-    full_barrier(cb);   // what the caller records next reads the made frame and writes the pictures again
-    timer_mark(cb, 1);
+    record_part(cb, 0);
     // A restart frame has no frame before it to stand between: the passes ran, which gives the next frame its history,
     // and the caller's own interpolation makes this one.
     if (!step.generated) return 0;
@@ -709,6 +742,14 @@ int vk_fsr4fi_generate(VkCommandBuffer cb, const VkFiInputs *in, VkFormat pictur
         rt_log("fsr4fi: making the 2x frames at %ux%u from %ux%u depth and motion%s", width, height, in->render_width,
                in->render_height, hudless ? ", on the picture before the HUD" : "");
     return 1;
+}
+
+int vk_fsr4fi_parts_left(void) { return R.n - 1; }
+
+void vk_fsr4fi_restart(void) { G.seq.have_last = 0, R.n = 1; }
+
+void vk_fsr4fi_part(VkCommandBuffer cb, int part) {
+    if (part > 0 && part < R.n) record_part(cb, part);
 }
 
 void vk_fsr4fi_release(void) {   // device idle, before it goes away
@@ -722,4 +763,5 @@ void vk_fsr4fi_release(void) {   // device idle, before it goes away
                G.timer_ms / G.timer_frames, G.timer_frames, G.timer_longest);
     if (G.timer && vk_ctx() && vk_ctx()->device) vkDestroyQueryPool(vk_ctx()->device, G.timer, NULL);
     memset(&G, 0, sizeof G);
+    memset(&R, 0, sizeof R);
 }
