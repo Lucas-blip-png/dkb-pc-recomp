@@ -1,0 +1,361 @@
+// The pack of frame_gen_by = fsr4 (vk_fsr4fi.c) as text, and the rule for which frames its passes run on. No Vulkan
+// here, so tests/fsr4fi_plan_test.c runs both on the CPU.
+//
+// A pack is made by tools/fsr4fi/mkpack.py from a recording of the user's own copy of AMD's frame generation library.
+// plan.txt lists the library's images, buffers and pipelines, and the two operation lists its frames alternate between
+// (clears, copies, dispatches with what each binds). fsr4fi_plan_parse reads it and refuses anything vk_fsr4fi.c could
+// not replay safely: a file from another version, a resource or a pipeline a line names that the plan does not have, a
+// dispatch that leaves one of its pipeline's descriptors unbound or binds one as another kind. The file comes from a
+// folder the user points at, so every count and name in it is checked before it is used.
+#ifndef FSR4FI_PLAN_H
+#define FSR4FI_PLAN_H
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum {
+    FSR4FI_PACK_VERSION = 1,
+    FSR4FI_MAX_IMAGES = 32,
+    FSR4FI_MAX_PIPES = 256,
+    FSR4FI_MAX_BINDS = 12,     // descriptors of one pipeline
+    FSR4FI_MAX_OPS = 1024,     // operations of one frame
+    FSR4FI_NAME = 48,
+    FSR4FI_TENSOR_BYTES = 1472,
+};
+
+// What a binding or a copy names. The H ones are the caller's: the shown picture, the scene's depth and motion, the
+// image the frame is made into, and two that depend on whether the frame has a picture without the HUD: HSCENE is that
+// picture, else the shown one; HUI is the shown picture when there is one without the HUD, else the plan's stand-in.
+typedef enum {
+    FSR4FI_IMAGE, FSR4FI_SCRATCH, FSR4FI_WEIGHTS, FSR4FI_TENSOR, FSR4FI_FRAME, FSR4FI_DILATE, FSR4FI_SPLAT0,
+    FSR4FI_SPLAT1, FSR4FI_SPLAT2, FSR4FI_FWDMV, FSR4FI_HPRESENT, FSR4FI_HDEPTH, FSR4FI_HMOTION, FSR4FI_HOUT,
+    FSR4FI_HSCENE, FSR4FI_HUI, FSR4FI_KINDS
+} Fsr4fiKind;
+
+// The descriptor types a pipeline's slot can have, by their Vulkan numbers (VkDescriptorType).
+enum { FSR4FI_T_SAMPLER = 0, FSR4FI_T_SAMPLED = 2, FSR4FI_T_STORAGE = 3, FSR4FI_T_UNIFORM = 6, FSR4FI_T_BUFFER = 7 };
+
+typedef struct { uint8_t kind, image; } Fsr4fiRes;        // image: the index for FSR4FI_IMAGE
+typedef struct { uint32_t binding; uint8_t type; } Fsr4fiSlot;
+typedef struct {
+    int present;
+    char file[FSR4FI_NAME], entry[FSR4FI_NAME];
+    uint32_t subgroup;                                    // the required subgroup size, 0 for none
+    int nslots;
+    Fsr4fiSlot slot[FSR4FI_MAX_BINDS];
+} Fsr4fiPipe;
+typedef enum { FSR4FI_OP_CLEAR, FSR4FI_OP_COPY, FSR4FI_OP_DISPATCH } Fsr4fiOpKind;
+typedef struct {
+    uint8_t op;
+    Fsr4fiRes a, b;                                       // clear: a. copy: a to b, w x h
+    uint32_t w, h;
+    uint16_t pipe;                                        // dispatch
+    uint32_t grid[3];
+    int nbinds;
+    struct { uint32_t binding; Fsr4fiRes res; uint8_t type; } bind[FSR4FI_MAX_BINDS];
+} Fsr4fiOp;
+typedef struct {
+    uint32_t out_w, out_h;
+    uint32_t sampler_mag, sampler_min, sampler_address;   // VkFilter, VkFilter, VkSamplerAddressMode
+    struct { int present; uint32_t format, w, h; } image[FSR4FI_MAX_IMAGES];
+    uint64_t scratch_bytes, weights_bytes;
+    char weights_file[FSR4FI_NAME], tensor_file[FSR4FI_NAME], data_file[FSR4FI_NAME];
+    int data_image;                                       // the image data_file fills, -1 for none
+    Fsr4fiPipe pipe[FSR4FI_MAX_PIPES];
+    Fsr4fiOp *list[2];
+    int nops[2];
+} Fsr4fiPlan;
+
+static inline void fsr4fi_plan_free(Fsr4fiPlan *p) {
+    free(p->list[0]), free(p->list[1]);
+    p->list[0] = p->list[1] = NULL, p->nops[0] = p->nops[1] = 0;
+}
+
+// A decimal number that is the whole token and fits; 0 for anything else (a sign, a letter, an empty token, too long).
+static inline int fsr4fi_num(const char *s, uint64_t max, uint64_t *out) {
+    uint64_t v = 0;
+    if (!*s) return 0;
+    for (; *s; s++) {
+        if (*s < '0' || *s > '9') return 0;
+        v = v * 10 + (uint64_t)(*s - '0');
+        if (v > max) return 0;
+    }
+    *out = v;
+    return 1;
+}
+
+// A file name inside the pack folder: letters, digits, dot, dash, underscore, not starting with a dot, and short.
+static inline int fsr4fi_file_name(const char *s, char out[FSR4FI_NAME]) {
+    size_t n = strlen(s);
+    if (!n || n >= FSR4FI_NAME || s[0] == '.') return 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        int plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+        if (!plain && c != '.' && c != '-' && c != '_') return 0;
+    }
+    memcpy(out, s, n + 1);
+    return 1;
+}
+
+static inline int fsr4fi_res(const Fsr4fiPlan *p, const char *s, Fsr4fiRes *out) {
+    static const char *const names[FSR4FI_KINDS] = {NULL,     "scratch", "weights",  "tensor", "frame",   "dilate",
+                                                    "splat0", "splat1",  "splat2",   "fwdmv",  "Hpresent", "Hdepth",
+                                                    "Hmotion", "Hout",   "Hscene",   "Hui"};
+    uint64_t n;
+    if (s[0] == 'I' && fsr4fi_num(s + 1, FSR4FI_MAX_IMAGES - 1, &n)) {
+        if (!p->image[n].present) return 0;
+        out->kind = FSR4FI_IMAGE, out->image = (uint8_t)n;
+        return 1;
+    }
+    for (int k = 1; k < FSR4FI_KINDS; k++)
+        if (!strcmp(s, names[k])) {
+            out->kind = (uint8_t)k, out->image = 0;
+            return 1;
+        }
+    return 0;
+}
+
+// The descriptor types a resource can be bound as.
+static inline int fsr4fi_fits(uint8_t kind, uint8_t type) {
+    switch (kind) {
+    case FSR4FI_IMAGE: return type == FSR4FI_T_SAMPLED || type == FSR4FI_T_STORAGE;
+    case FSR4FI_SCRATCH: case FSR4FI_WEIGHTS: return type == FSR4FI_T_BUFFER;
+    case FSR4FI_HOUT: return type == FSR4FI_T_STORAGE;
+    case FSR4FI_HPRESENT: case FSR4FI_HDEPTH: case FSR4FI_HMOTION: case FSR4FI_HSCENE: case FSR4FI_HUI:
+        return type == FSR4FI_T_SAMPLED;
+    default: return type == FSR4FI_T_UNIFORM;
+    }
+}
+
+#define FSR4FI_FAIL(...) do { snprintf(err, 160, __VA_ARGS__); goto fail; } while (0)
+
+// Reads plan.txt (text, len bytes) into *out. 1 on success; 0 with a message in err, and *out holds nothing to free.
+static inline int fsr4fi_plan_parse(const char *text, size_t len, Fsr4fiPlan *out, char err[160]) {
+    Fsr4fiPlan *p = out;
+    int line_no = 0, cur = -1, have_size = 0, have_sampler = 0, have_tensor = 0, have_scratch = 0, have_weights = 0;
+    int seen_list[2] = {0, 0};
+    char *buf = malloc(len + 1);
+    memset(p, 0, sizeof *p);
+    p->data_image = -1;
+    err[0] = 0;
+    if (!buf) FSR4FI_FAIL("out of memory");
+    memcpy(buf, text, len), buf[len] = 0;
+    if (strlen(buf) != len) FSR4FI_FAIL("a zero byte in the plan");
+    for (int i = 0; i < 2; i++)
+        if (!(p->list[i] = calloc(FSR4FI_MAX_OPS, sizeof(Fsr4fiOp)))) FSR4FI_FAIL("out of memory");
+    for (char *line = buf, *next; line && *line; line = next) {
+        char *tok[4 + 2 * FSR4FI_MAX_BINDS + 4];
+        int nt = 0;
+        const int max_tok = (int)(sizeof tok / sizeof tok[0]);
+        uint64_t v[4];
+        next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        line_no++;
+        for (char *s = line; *s;) {
+            while (*s == ' ' || *s == '\r') *s++ = 0;
+            if (!*s) break;
+            if (nt == max_tok) FSR4FI_FAIL("line %d: too many words", line_no);
+            tok[nt++] = s;
+            while (*s && *s != ' ' && *s != '\r') s++;
+        }
+        if (!nt) continue;
+        if (line_no == 1) {
+            if (nt != 2 || strcmp(tok[0], "fsr4fi-pack") || !fsr4fi_num(tok[1], 1u << 30, &v[0]))
+                FSR4FI_FAIL("line 1: not a pack's plan");
+            if (v[0] != FSR4FI_PACK_VERSION)
+                FSR4FI_FAIL("the pack is version %u, this build reads version %d: make the pack again", (unsigned)v[0],
+                            FSR4FI_PACK_VERSION);
+            continue;
+        }
+        if (!strcmp(tok[0], "size")) {
+            if (have_size || nt != 3 || !fsr4fi_num(tok[1], 16384, &v[0]) || !fsr4fi_num(tok[2], 16384, &v[1]) ||
+                v[0] < 3 || v[1] < 3)
+                FSR4FI_FAIL("line %d: a second or malformed size", line_no);
+            have_size = 1, p->out_w = (uint32_t)v[0], p->out_h = (uint32_t)v[1];
+        } else if (!strcmp(tok[0], "sampler")) {
+            if (have_sampler || nt != 5 || strcmp(tok[1], "S0") || !fsr4fi_num(tok[2], 1, &v[0]) ||
+                !fsr4fi_num(tok[3], 1, &v[1]) || !fsr4fi_num(tok[4], 4, &v[2]))
+                FSR4FI_FAIL("line %d: a second or malformed sampler", line_no);
+            have_sampler = 1, p->sampler_mag = (uint32_t)v[0], p->sampler_min = (uint32_t)v[1];
+            p->sampler_address = (uint32_t)v[2];
+        } else if (!strcmp(tok[0], "image")) {
+            if (nt != 5 || tok[1][0] != 'I' || !fsr4fi_num(tok[1] + 1, FSR4FI_MAX_IMAGES - 1, &v[0]) ||
+                !fsr4fi_num(tok[2], 1u << 30, &v[1]) || !fsr4fi_num(tok[3], 16384, &v[2]) ||
+                !fsr4fi_num(tok[4], 16384, &v[3]) || !v[2] || !v[3] || p->image[v[0]].present)
+                FSR4FI_FAIL("line %d: a malformed or repeated image", line_no);
+            p->image[v[0]].present = 1, p->image[v[0]].format = (uint32_t)v[1];
+            p->image[v[0]].w = (uint32_t)v[2], p->image[v[0]].h = (uint32_t)v[3];
+        } else if (!strcmp(tok[0], "buffer")) {
+            int sized = nt >= 3 && fsr4fi_num(tok[2], 1ull << 32, &v[0]) && v[0];
+            if (sized && nt == 3 && !strcmp(tok[1], "scratch") && !have_scratch)
+                have_scratch = 1, p->scratch_bytes = v[0];
+            else if (sized && nt == 4 && !strcmp(tok[1], "weights") && !have_weights &&
+                     fsr4fi_file_name(tok[3], p->weights_file))
+                have_weights = 1, p->weights_bytes = v[0];
+            else
+                FSR4FI_FAIL("line %d: a malformed or repeated buffer", line_no);
+        } else if (!strcmp(tok[0], "imagedata")) {
+            Fsr4fiRes r;
+            if (nt != 3 || p->data_image >= 0 || !fsr4fi_res(p, tok[1], &r) || r.kind != FSR4FI_IMAGE ||
+                !fsr4fi_file_name(tok[2], p->data_file))
+                FSR4FI_FAIL("line %d: a malformed or repeated imagedata, or an image the plan does not have", line_no);
+            p->data_image = r.image;
+        } else if (!strcmp(tok[0], "const")) {
+            if (nt != 3 || have_tensor || strcmp(tok[1], "tensor") || !fsr4fi_file_name(tok[2], p->tensor_file))
+                FSR4FI_FAIL("line %d: a malformed or repeated const", line_no);
+            have_tensor = 1;
+        } else if (!strcmp(tok[0], "pipeline")) {
+            Fsr4fiPipe *q;
+            if (nt < 6 || nt > 5 + FSR4FI_MAX_BINDS || !fsr4fi_num(tok[1], FSR4FI_MAX_PIPES - 1, &v[0]) ||
+                p->pipe[v[0]].present || !fsr4fi_num(tok[4], 128, &v[1]) || strlen(tok[3]) >= FSR4FI_NAME)
+                FSR4FI_FAIL("line %d: a malformed or repeated pipeline", line_no);
+            q = &p->pipe[v[0]];
+            if (!fsr4fi_file_name(tok[2], q->file))
+                FSR4FI_FAIL("line %d: a shader file name that is not plain", line_no);
+            strcpy(q->entry, tok[3]);
+            q->subgroup = (uint32_t)v[1];
+            for (int i = 5; i < nt; i++) {
+                char *colon = strchr(tok[i], ':'), *rest = colon ? strchr(colon + 1, ':') : NULL;
+                if (!colon) FSR4FI_FAIL("line %d: a malformed descriptor %s", line_no, tok[i]);
+                *colon = 0;
+                if (rest) *rest = 0;
+                if (!fsr4fi_num(tok[i], 1u << 20, &v[2]) || !fsr4fi_num(colon + 1, 7, &v[3]) ||
+                    (v[3] != FSR4FI_T_SAMPLER && v[3] != FSR4FI_T_SAMPLED && v[3] != FSR4FI_T_STORAGE &&
+                     v[3] != FSR4FI_T_UNIFORM && v[3] != FSR4FI_T_BUFFER) ||
+                    (v[3] == FSR4FI_T_SAMPLER) != (rest && !strcmp(rest + 1, "S0")))
+                    FSR4FI_FAIL("line %d: a descriptor of a kind this build does not make", line_no);
+                for (int k = 0; k < q->nslots; k++)
+                    if (q->slot[k].binding == v[2]) FSR4FI_FAIL("line %d: binding %u twice", line_no, (unsigned)v[2]);
+                q->slot[q->nslots].binding = (uint32_t)v[2], q->slot[q->nslots++].type = (uint8_t)v[3];
+            }
+            q->present = 1;
+        } else if (!strcmp(tok[0], "list")) {
+            if (nt != 2 || !fsr4fi_num(tok[1], 1, &v[0]) || seen_list[v[0]])
+                FSR4FI_FAIL("line %d: a malformed or repeated list", line_no);
+            cur = (int)v[0], seen_list[cur] = 1;
+        } else if (!strcmp(tok[0], "clear") || !strcmp(tok[0], "copy") || !strcmp(tok[0], "dispatch")) {
+            Fsr4fiOp *o;
+            if (cur < 0) FSR4FI_FAIL("line %d: an operation before the first list", line_no);
+            if (p->nops[cur] == FSR4FI_MAX_OPS) FSR4FI_FAIL("line %d: too many operations in a list", line_no);
+            o = &p->list[cur][p->nops[cur]];
+            if (tok[0][1] == 'l') {
+                if (nt != 2 || !fsr4fi_res(p, tok[1], &o->a) || o->a.kind != FSR4FI_IMAGE)
+                    FSR4FI_FAIL("line %d: a clear of something that is not one of the plan's images", line_no);
+                o->op = FSR4FI_OP_CLEAR;
+            } else if (tok[0][1] == 'o') {
+                if (nt != 5 || !fsr4fi_res(p, tok[1], &o->a) || !fsr4fi_res(p, tok[2], &o->b) ||
+                    !fsr4fi_num(tok[3], 16384, &v[0]) || !fsr4fi_num(tok[4], 16384, &v[1]) || !v[0] || !v[1])
+                    FSR4FI_FAIL("line %d: a malformed copy, or a resource the plan does not have", line_no);
+                // from one of the plan's images or the caller's picture, into one of the plan's images, inside both
+                if (o->b.kind != FSR4FI_IMAGE || v[0] > p->image[o->b.image].w || v[1] > p->image[o->b.image].h)
+                    FSR4FI_FAIL("line %d: a copy that does not fit its destination image", line_no);
+                int picture = (o->a.kind == FSR4FI_HPRESENT || o->a.kind == FSR4FI_HSCENE) && have_size;
+                uint32_t sw = o->a.kind == FSR4FI_IMAGE ? p->image[o->a.image].w : picture ? p->out_w : 0;
+                uint32_t sh = o->a.kind == FSR4FI_IMAGE ? p->image[o->a.image].h : picture ? p->out_h : 0;
+                if (v[0] > sw || v[1] > sh) FSR4FI_FAIL("line %d: a copy that does not fit its source", line_no);
+                o->op = FSR4FI_OP_COPY, o->w = (uint32_t)v[0], o->h = (uint32_t)v[1];
+            } else {
+                const Fsr4fiPipe *q;
+                int need = 0;
+                if (nt < 5 || nt > 5 + FSR4FI_MAX_BINDS || !fsr4fi_num(tok[1], FSR4FI_MAX_PIPES - 1, &v[0]) ||
+                    !p->pipe[v[0]].present)
+                    FSR4FI_FAIL("line %d: a dispatch of a pipeline the plan does not have", line_no);
+                q = &p->pipe[v[0]];
+                o->op = FSR4FI_OP_DISPATCH, o->pipe = (uint16_t)v[0];
+                for (int i = 0; i < 3; i++) {
+                    if (!fsr4fi_num(tok[2 + i], 65535, &v[1]) || !v[1])
+                        FSR4FI_FAIL("line %d: a malformed dispatch size", line_no);
+                    o->grid[i] = (uint32_t)v[1];
+                }
+                for (int i = 5; i < nt; i++) {
+                    char *eq = strchr(tok[i], '=');
+                    int slot = -1;
+                    Fsr4fiRes r;
+                    if (!eq) FSR4FI_FAIL("line %d: a malformed binding %s", line_no, tok[i]);
+                    *eq = 0;
+                    if (!fsr4fi_num(tok[i], 1u << 20, &v[1]) || !fsr4fi_res(p, eq + 1, &r))
+                        FSR4FI_FAIL("line %d: a binding of a resource the plan does not have: %s", line_no, eq + 1);
+                    for (int k = 0; k < q->nslots; k++)
+                        if (q->slot[k].binding == v[1]) slot = k;
+                    if (slot < 0)
+                        FSR4FI_FAIL("line %d: binding %u, which pipeline %u does not declare", line_no, (unsigned)v[1],
+                                    o->pipe);
+                    if (!fsr4fi_fits(r.kind, q->slot[slot].type))
+                        FSR4FI_FAIL("line %d: binding %u holds %s, which is not what pipeline %u declares there",
+                                    line_no, (unsigned)v[1], eq + 1, o->pipe);
+                    for (int k = 0; k < o->nbinds; k++)
+                        if (o->bind[k].binding == v[1])
+                            FSR4FI_FAIL("line %d: binding %u twice", line_no, (unsigned)v[1]);
+                    o->bind[o->nbinds].binding = (uint32_t)v[1], o->bind[o->nbinds].res = r;
+                    o->bind[o->nbinds++].type = q->slot[slot].type;
+                }
+                // Push descriptors: a descriptor the pipeline declares and the dispatch leaves out would be read unset.
+                for (int k = 0; k < q->nslots; k++) need += q->slot[k].type != FSR4FI_T_SAMPLER;
+                if (need != o->nbinds)
+                    FSR4FI_FAIL("line %d: the dispatch binds %d of pipeline %u's %d descriptors", line_no, o->nbinds,
+                                o->pipe, need);
+            }
+            p->nops[cur]++;
+        } else {
+            FSR4FI_FAIL("line %d: unknown line kind %.24s", line_no, tok[0]);
+        }
+    }
+    if (!line_no) FSR4FI_FAIL("an empty plan");
+    if (!have_size || !have_sampler || !have_tensor || !have_scratch || !have_weights)
+        FSR4FI_FAIL("the plan lacks its size, sampler, tensor block, scratch buffer or weights");
+    if (!p->nops[0] || !p->nops[1]) FSR4FI_FAIL("the plan lacks one of its two lists (cut short?)");
+    free(buf);
+    return 1;
+fail:
+    free(buf);
+    fsr4fi_plan_free(p);
+    memset(p, 0, sizeof *p);
+    return 0;
+}
+
+// ---- which frames the passes run on
+//
+// The passes keep their own history (the last picture, depth and motion), so they must see every frame in a row, and
+// a frame after a gap can only restart them. The rule, one row of the case table each (tests/fsr4fi_plan_test.c):
+//   - not ready (the pipelines are still being built) or the sizes are not the pack's: nothing is recorded, and the
+//     history is then one frame short, so the next recorded frame restarts.
+//   - otherwise the frame's passes are recorded. It restarts (`reset` in the frame block, and the caller shows its own
+//     frame instead of ours) when nothing was recorded for the frame just before (the first frame, a gap, a jump in
+//     the sequence of noted frames), when the upscaler's own history restarted, or when a picture without the HUD is
+//     there now and was not before, or the reverse: the history picture would differ from this one by the HUD.
+//   - the two lists alternate over the recorded frames, whatever happened between them: each list writes its own
+//     pair of work images and reads nothing of the other's.
+typedef struct {
+    uint64_t count;           // frames recorded so far
+    int have_last;            // the frame just before was recorded
+    int last_hudless;
+    uint64_t last_sequence;
+} Fsr4fiSeq;
+typedef struct {
+    int record;       // run the passes this frame
+    int reset;        // with reset set in the frame block
+    int list;         // which of the plan's two lists
+    int generated;    // the passes' output is a frame to show
+    uint64_t count;   // the frame's number among the recorded ones (the frame block's count)
+} Fsr4fiStep;
+
+static inline Fsr4fiStep fsr4fi_step(Fsr4fiSeq *s, int ready, int size_ok, int upscaler_reset, int has_hudless,
+                                     uint64_t sequence) {
+    Fsr4fiStep r = {0, 0, 0, 0, 0};
+    if (!ready || !size_ok) {
+        s->have_last = 0;
+        return r;
+    }
+    r.record = 1;
+    r.list = (int)(s->count & 1);
+    r.count = s->count;
+    r.reset = !s->have_last || upscaler_reset || sequence != s->last_sequence + 1 ||
+              !has_hudless != !s->last_hudless;
+    r.generated = !r.reset;
+    s->count++, s->have_last = 1, s->last_hudless = !!has_hudless, s->last_sequence = sequence;
+    return r;
+}
+
+#endif
