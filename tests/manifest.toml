@@ -254,6 +254,14 @@ cmd = ["{python}", "tests/plat_cond_test.py", "--cc", "{cc}"]
 platform = "linux"
 
 [[test]]
+name = "renhdrum-posix"
+tier = 1
+area = "input"
+cmd = ["{python}", "tests/renhdrum_posix_test.py", "--cc", "{cc}"]
+platform = "linux"
+paths = ["runtime/third_party/renhdrum/renhdrum_posix.h"]
+
+[[test]]
 name = "nvn2-compute-c0"
 tier = 1
 area = "nvn"

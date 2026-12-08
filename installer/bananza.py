@@ -1464,6 +1464,11 @@ def fsr4_platform():
     return os.name == 'nt'
 
 
+def renhdrum_platform():
+    """Where setup fetches RenHDrum's library: Windows and Linux."""
+    return os.name == 'nt' or sys.platform.startswith('linux')
+
+
 class Fsr4(Step):
     """AMD FSR 4's Vulkan libraries next to dkb.exe (installer/fsr4.py), only when the user asked for them and accepted
     AMD's license of the pinned release: --fsr4 accept (the window asks first), recorded as state['fsr4'] = that release
@@ -1548,7 +1553,7 @@ class Dlss(Step):
 
 
 class Renhdrum(Step):
-    """RenHDrum's renhdrum.dll and its license files next to dkb.exe (installer/renhdrum.py), on Windows. The library
+    """RenHDrum's library and its license files next to the game (installer/renhdrum.py), on Windows and Linux. It
     is MIT OR Apache-2.0, so nothing is asked; the game loads it only while renhdrum = auto (F1 > Controls). A failed
     download warns and setup goes on without it; the next setup tries again. --renhdrum off, recorded as
     state['renhdrum'] = 'off' so a later setup keeps it, fetches nothing and leaves files already there untouched."""
@@ -1558,7 +1563,7 @@ class Renhdrum(Step):
         return digest('renhdrum', renhdrum.TAG, ctx.state.get('renhdrum') or 'on')
 
     def current(self, ctx, record):
-        if not fsr4_platform() or ctx.state.get('renhdrum') == 'off':
+        if not renhdrum_platform() or ctx.state.get('renhdrum') == 'off':
             return True
         try:   # sizes only here; verify hashes them
             return record.get('files') is True and all(
@@ -1567,11 +1572,11 @@ class Renhdrum(Step):
             return False
 
     def verify(self, ctx, record):
-        return not fsr4_platform() or ctx.state.get('renhdrum') == 'off' or renhdrum.installed(ctx.dest)
+        return not renhdrum_platform() or ctx.state.get('renhdrum') == 'off' or renhdrum.installed(ctx.dest)
 
     def run(self, ctx):
-        if not fsr4_platform():
-            ctx.reporter.log('renhdrum: renhdrum.dll is for Windows only; nothing fetched')
+        if not renhdrum_platform():
+            ctx.reporter.log('renhdrum: no RenHDrum library for this platform; nothing fetched')
             return {'files': False}
         if ctx.state.get('renhdrum') == 'off':
             ctx.reporter.log('renhdrum: turned off; nothing fetched, files already there stay')
