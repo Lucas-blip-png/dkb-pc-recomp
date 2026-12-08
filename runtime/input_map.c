@@ -250,10 +250,18 @@ void input_map_configure(void) {
         }
     }
     char applied[128] = "";
+    uint8_t lined[ACTION_COUNT];
+    memcpy(lined, over, sizeof lined);
     for (int a = 0; a < ACTION_COUNT; a++) {   // the built-in defaults, for actions the user left without a line
         int key = input_map_map_default(a);
         if (key == KEY_NONE || over[a] || map_line_set(a)) continue;
         uint8_t list[INPUT_BINDING_MAX];
+        int taken = 0;   // a key a bind_map_ line gives to another button stays there
+        for (int b = 0; b < ACTION_COUNT && !taken; b++) {
+            int m = lined[b] ? input_map_keys_of(&map_map, b, list, INPUT_BINDING_MAX) : 0;
+            for (int i = 0; i < m; i++) taken |= list[i] == key;
+        }
+        if (taken) continue;
         int n = input_map_keys_of(&map_map, a, list, INPUT_BINDING_MAX), has = 0;
         for (int i = 0; i < n; i++) has |= list[i] == key;
         if (!has && n < INPUT_BINDING_MAX) list[n++] = (uint8_t)key;
