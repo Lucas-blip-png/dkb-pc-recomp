@@ -2775,7 +2775,8 @@ static SubRange sampled_sub(const VkExec *ex, uint64_t h) {   // texture lock he
         const VkPreTonemapInfo *pre = vk_exec_pre_tonemap(ex);
         if (pre->active) {
             if (img->image == pre->scene_image && img->addr == pre->scene_addr &&
-                img->format == pre->scene_format && img->width == pre->in_w && img->height == pre->in_h) {
+                img->format == pre->scene_format && vk_tex_guest_gen(img) == pre->scene_gen &&
+                img->width == pre->in_w && img->height == pre->in_h) {
                 sc_tex = pre->hdr_out;
                 img = &sc_tex;
             } else if (vk_sidecar_find_post(img, pre->post_epoch, pre->in_w, pre->in_h, pre->out_w, pre->out_h,
@@ -3175,7 +3176,7 @@ static void tex_info_full(VkExec *ex, const GfxShaderRes *r, uint64_t h, int sto
             const VkPreTonemapInfo *pre = vk_exec_pre_tonemap(ex);
             if (pre->active) {
                 if (img->image == pre->scene_image && img->addr == pre->scene_addr && img->format == pre->scene_format &&
-                    img->width == pre->in_w && img->height == pre->in_h) {
+                    vk_tex_guest_gen(img) == pre->scene_gen && img->width == pre->in_w && img->height == pre->in_h) {
                     sc_tex = pre->hdr_out;
                     sc_tex.alpha_one = img->alpha_one;
                     memcpy(sc_tex.chan, img->chan, sizeof sc_tex.chan);
@@ -6853,6 +6854,7 @@ static int dlss_upscale(VkExec *ex, const GfxShader *cs, const VkPipeInfo *info,
         int has_sc = vk_sidecar_find_post(s, pre->post_epoch, pre->in_w, pre->in_h, pre->out_w, pre->out_h, &sc_s);
         if (has_sc) s = &sc_s;
         ex->upscale_stage = VK_UPSCALE_STAGE_UI;
+        vk_exec_pre_tonemap_note_ui();
         if (s->width == t->width && s->height == t->height && s->format == t->format) {
             if (s->image != t->image) copy_image_general(ex->cb, s->image, t->image, t->width, t->height);
             vk_fsr3fi_note_picture(ex->cb, t);
