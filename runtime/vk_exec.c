@@ -3653,7 +3653,11 @@ void vk_exec_lookahead(VkExec *ex) {
 // A run of geometry fallback draws held for one end of the pass (vk_exec_draw.c gs_flush) ends before any op that does
 // work, a fallback draw excepted: an indexed draw that is not one ends it in prepare_draw, before it records anything.
 // Only the replay thread holds one.
-static void gs_run_end(VkExec *ex, uint32_t op) {
+// The end of a called command buffer (OP_END at depth > 0) leaves the run open: the caller goes on in the same pass,
+// and its next op that needs the held work ends the run in turn. Donkey Kong Bananza's terrain comes as called
+// command buffers of a few fallback draws each, so ending the run there ended the pass 30-40 times a frame.
+static void gs_run_end(VkExec *ex, uint32_t op, int depth) {
+    if (op == OP_END && depth > 0) return;
     switch (op) {
     case OP_DRAW: case OP_DRAW_IDX_IND: case OP_DISPATCH: case OP_DISPATCH_IND: case OP_SET_RT:
     case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_BARRIER: case OP_COPY_B2B: case OP_COPY_B2T: case OP_COPY_T2B:
@@ -4147,7 +4151,7 @@ static void walk(VkExec *ex, const op_hdr *h, int depth) {
                 }
             }
         }
-        gs_run_end(ex, h->op);
+        gs_run_end(ex, h->op, depth);
         if (ex == &X && !ex->in_pass)   // DKB_PASS_GPU: the GPU work of ops outside passes, by op
             switch (h->op) {
             case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_DISPATCH: case OP_DISPATCH_IND: case OP_COPY_B2B: case OP_COPY_B2T:
