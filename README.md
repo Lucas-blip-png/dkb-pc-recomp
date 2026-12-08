@@ -116,6 +116,9 @@ stalls in heavy scenes, on first runs and on CPUs with few threads.
 - AMD image problems: the stray particles (#524, #571).
 - CPU-bound scenes on 4 to 6 thread CPUs (#141) and the handheld numbers testers send (#671).
 - macOS: the next steps of the native Metal back end (#151) beside MoltenVK.
+Already on `bananza` for it: the real-time step ceiling stops at 240 fps (#411), built-in mouse and wheel keys on the map
+screen (#637), the macOS setup fix for the shader translator (#695), RenHDrum haptics on Linux (#699), fewer render
+passes for the MoltenVK terrain (#697) and the pre-tonemap DLSS follow-ups (#693, #694).
 
 Progress: [roadmap #10](https://github.com/Lucas-blip-png/dkb-pc-recomp/issues/10). If you own a handheld, the
 [tester guide](docs/tester-guide.md) says what to measure.
