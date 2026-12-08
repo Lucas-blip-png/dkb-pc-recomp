@@ -266,6 +266,8 @@ def make_pack(cap, out, hudless_cap=None):
     plan.append("buffer weights %d weights.bin" % buffers[2])
     plan.append("imagedata I12 i12.bin")
     plan.append("const tensor tensor.bin")
+    if any(" Hui" in l or "=Hui" in l for lst in lists for l in lst):
+        plan.append(f"standin Hui {UI_STAND_IN}")
     verified = 0
     for n in sorted(pipelines):
         entry, subgroup, specs = pipelines[n]

@@ -129,7 +129,7 @@ static struct {
     uint64_t last_at;     // when the previous job reached vk_fg_record; 0 = none
     int64_t interval;     // the game's frame interval, fg_pace_interval
     // the 5 s log
-    uint64_t t0, real, made_n, by_fsr, by_dlss, hudless_used, no_hist, hitch, over, crop, cut, late, set_waits;
+    uint64_t t0, real, made_n, by_fsr, by_fsr4, by_dlss, hudless_used, no_hist, hitch, over, crop, cut, late, set_waits;
 } S;
 // S and the images are touched by vk_fg_record (the present thread) and vk_fg_release (the exit, under vk_present.c's g_pl
 // first: that order everywhere), so each holds this lock for its whole run; vk_fg_show copies what it needs and presents
@@ -492,13 +492,13 @@ static void log_stats(uint64_t now) {
                (double)S.made_n / s, (unsigned)S.no_hist, (unsigned)S.hitch, (unsigned)S.over, (unsigned)S.crop,
                (unsigned)S.set_waits);
     else
-        rt_log("fg: %.1f s: real %.1f fps, shown %.1f fps, made %u (by AMD FSR 3.1 %u, by DLSS Frame Generation %u; "
+        rt_log("fg: %.1f s: real %.1f fps, shown %.1f fps, made %u (by AMD FSR 3.1 %u, by AMD FSR 4 %u, by DLSS Frame Generation %u; "
                "%u of them with the frames without their HUD); skipped: no history %u, hitch %u, over refresh %u, "
                "crop %u; real cut short %u; late >2 ms %u",
                s, (double)S.real / s, (double)(S.real + S.made_n) / s, (unsigned)S.made_n, (unsigned)S.by_fsr,
-               (unsigned)S.by_dlss, (unsigned)S.hudless_used, (unsigned)S.no_hist, (unsigned)S.hitch, (unsigned)S.over, (unsigned)S.crop,
+               (unsigned)S.by_fsr4, (unsigned)S.by_dlss, (unsigned)S.hudless_used, (unsigned)S.no_hist, (unsigned)S.hitch, (unsigned)S.over, (unsigned)S.crop,
                (unsigned)S.cut, (unsigned)S.late);
-    S.t0 = now, S.real = S.made_n = S.by_fsr = S.by_dlss = S.hudless_used = S.no_hist = S.hitch = S.over = S.crop = S.cut = S.late = S.set_waits = 0;
+    S.t0 = now, S.real = S.made_n = S.by_fsr = S.by_fsr4 = S.by_dlss = S.hudless_used = S.no_hist = S.hitch = S.over = S.crop = S.cut = S.late = S.set_waits = 0;
 }
 
 // The display thread (Hookshot vk_framegen.cpp display_main): takes the sets in the order they were made and shows
@@ -586,6 +586,69 @@ static void display_main(void *arg) {
         st->busy = 0;
         plat_cond_broadcast(&D.cv);
     }
+}
+
+// DKB_FG_DUMP=<n> (debug): the n-th made 2x frame of the run is written to fg-dump/ under the working directory with
+// the two frames it stands between, as 0-before.png, 1-made-<who made it>.png and 2-after.png, so what a generator
+// made can be looked at and compared with another's at the same point of a scripted run. The three are copied into one
+// mapped buffer in the frame's own command buffer (fg_dump_record) and written out when the next frame has waited for
+// that command buffer's fence (fg_dump_write). SDR frames only: the files are 8-bit.
+static struct {
+    int asked;             // the setting has been read
+    uint64_t at, count;    // which made frame is wanted (0: none), and how many were made so far
+    VkBuffer buf;
+    VmaAllocation alloc;
+    uint8_t *map;
+    uint32_t w, h;
+    int pending;           // copied by a command buffer that may not be done yet
+    const char *who;
+} DU;
+
+static void fg_dump_record(VkCtx *c, VkCommandBuffer cb, int prev, int cur, uint32_t w, uint32_t h, const char *who) {
+    if (!DU.asked) {
+        const char *e = cfg_get("DKB_FG_DUMP");
+        DU.asked = 1, DU.at = e ? strtoull(e, NULL, 10) : 0;
+    }
+    if (!DU.at || ++DU.count != DU.at) return;
+    const VkDeviceSize one = (VkDeviceSize)w * h * 4;
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = 3 * one,
+                             .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO};
+    ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    VmaAllocationInfo info;
+    if (vmaCreateBuffer(c->vma, &bi, &ai, &DU.buf, &DU.alloc, &info) != VK_SUCCESS) {
+        DU.buf = VK_NULL_HANDLE;
+        rt_log("fg: DKB_FG_DUMP: the buffer for three %ux%u frames was not made", w, h);
+        return;
+    }
+    DU.map = info.pMappedData, DU.w = w, DU.h = h, DU.who = who, DU.pending = 1;
+    const VkImage img[3] = {S.hist[prev].img, S.made.img, S.hist[cur].img};
+    full_barrier(cb);   // the made frame's passes
+    for (int k = 0; k < 3; k++) {
+        const VkBufferImageCopy r = {.bufferOffset = (VkDeviceSize)k * one,
+                                     .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                     .imageExtent = {w, h, 1}};
+        vkCmdCopyImageToBuffer(cb, img[k], VK_IMAGE_LAYOUT_GENERAL, DU.buf, 1, &r);
+    }
+}
+
+static void fg_dump_write(VkCtx *c) {   // the command buffer that copied the frames is done
+    static const char *const part[3] = {"0-before", "1-made", "2-after"};
+    const size_t one = (size_t)DU.w * DU.h * 4;
+    vmaInvalidateAllocation(c->vma, DU.alloc, 0, VK_WHOLE_SIZE);
+    plat_file_mkdir_p("fg-dump");
+    for (int k = 0; k < 3; k++) {
+        uint8_t *px = DU.map + (size_t)k * one;
+        char path[96];
+        for (size_t i = 3; i < one; i += 4) px[i] = 255;   // the alpha is whatever the passes left
+        snprintf(path, sizeof path, "fg-dump/%llu-%s%s%s.png", (unsigned long long)DU.at, part[k], k == 1 ? "-" : "",
+                 k == 1 ? DU.who : "");
+        rt_write_png(path, px, DU.w, DU.h);
+    }
+    rt_log("fg: DKB_FG_DUMP: made frame %llu (%s) and the two around it are in fg-dump/", (unsigned long long)DU.at,
+           DU.who);
+    vmaDestroyBuffer(c->vma, DU.buf, DU.alloc);
+    DU.buf = VK_NULL_HANDLE, DU.pending = 0;
 }
 
 static int record(VkImage src, VkFormat fmt, int w, int h, const int crop[4], const VkFiInputs *fi, uint64_t frame_no,
@@ -739,6 +802,7 @@ static int record(VkImage src, VkFormat fmt, int w, int h, const int crop[4], co
     }
     if (fwaited > 1000000000ull)
         rt_log("fg: S.fence wait took %.0f ms", (double)fwaited / 1e6);
+    if (DU.pending) fg_dump_write(c);
     VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
                                    .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     vkResetCommandBuffer(S.cb, 0);
@@ -769,14 +833,17 @@ static int record(VkImage src, VkFormat fmt, int w, int h, const int crop[4], co
     // 2x with frame_gen_by = fsr3: AMD's interpolation makes the frame where the upscaler gave this frame's depth and
     // motion (vk_fsr3fi.c; a size that is not the 3D's shape, a first frame after a gap and a camera cut it refuses).
     // With frame_gen_by = dlss, NVIDIA's DLSS Frame Generation makes it from the same inputs (vk_dlssg.cpp). The flow
-    // and synthesis passes below then run only for a frame neither made (the luma above always runs: the built-in
+    // With frame_gen_by = fsr4, the passes of AMD's machine-learning frame generation make it, from a pack the user
+    // made (vk_fsr4fi.c; it keeps the frame before itself, so it is handed every frame, also one it then refuses). The
+    // flow and synthesis passes below then run only for a frame none of them made (the luma above always runs: the built-in
     // flow of a later frame reads it).
-    int by_amd = 0, by_nv = 0, nv_hudless = 0;
+    int by_amd = 0, by_amd4 = 0, by_nv = 0, nv_hudless = 0;
     const int dlss = vk_dlssg_wanted();
+    const int fsr4 = !dlss && vk_fsr4fi_wanted();
     // AMD's and NVIDIA's passes take an SDR picture, so a PQ history (the game's own HDR picture) goes to the built-in
     // interpolation.
     S.hudless_ok[cur] = 0;   // set below when this frame's picture without its HUD is made
-    if (!frames && any_made && !pq && (dlss || vk_fsr3fi_wanted())) {
+    if (!frames && any_made && !pq && (dlss || fsr4 || vk_fsr3fi_wanted())) {
         if (fi && fi->valid) {
             // The frame without its HUD (shaders/fg_hudless.comp), from the upscaled picture copied before the game
             // drew its HUD into it (vk_fsr3fi_note_picture). The game's last draw scales that picture to the whole
@@ -806,17 +873,26 @@ static int record(VkImage src, VkFormat fmt, int w, int h, const int crop[4], co
                 memcpy(set.view, fi->view, sizeof set.view);
                 by_nv = vk_dlssg_record(cb, &set);
                 nv_hudless = set.hudless != VK_NULL_HANDLE;   // counted once the made frame is sent, below
+            } else if (fsr4) {
+                // this frame's picture before the HUD alone: the passes hold the one before, and restart when a frame
+                // has one and the frame before had none (fsr4fi_plan.h fsr4fi_step)
+                const int own = S.hudless_ok[cur];
+                by_amd4 = vk_fsr4fi_generate(cb, fi, HIST_FMT, S.hist[cur].img, S.hist[cur].view,
+                                             own ? S.hudless_img[cur].img : VK_NULL_HANDLE,
+                                             own ? S.hudless_img[cur].view : VK_NULL_HANDLE, S.made.view, uw, uh);
+                if (by_amd4 && own) S.hudless_used++;
             } else {
                 by_amd = vk_fsr3fi_generate(cb, fi, S.hist[cur].view, S.hist[prev].view, hl, hl_prev, S.made.view, uw, uh);
                 if (by_amd && hl) S.hudless_used++;
             }
         } else
-            say(SAY_NOFI, "fg: frame_gen_by = fsr3 or dlss needs the depth and motion of a temporal upscaler (upscaler "
+            say(SAY_NOFI, "fg: frame_gen_by = fsr3, fsr4 or dlss needs the depth and motion of a temporal upscaler (upscaler "
                           "= dlss, fsr3 or fsr4, with the 3D drawn below the output size): the built-in interpolation "
                           "makes this frame", 0);
     }
     if (by_amd) S.made_n++, S.by_fsr++;
-    if (any_made && !by_amd && !by_nv) {
+    if (by_amd4) S.made_n++, S.by_fsr4++;
+    if (any_made && !by_amd && !by_amd4 && !by_nv) {
         in[0] = (VkDescriptorImageInfo){S.nearest, S.luma_img[prev].view, G};
         in[1] = (VkDescriptorImageInfo){S.nearest, S.luma_img[cur].view, G};
         pass(cb, &S.flow, in, S.flow_img[0].view, fw, fh, NULL, 0);
@@ -845,6 +921,8 @@ static int record(VkImage src, VkFormat fmt, int w, int h, const int crop[4], co
                                     {0, 0, 0}, {uw, uh, 1}};
             vkCmdCopyImage(cb, S.hist[cur].img, G, st->frame[k].img, G, 1, &cp);
         }
+    if (!frames && !pq && any_made && !by_nv)   // DKB_FG_DUMP; NVIDIA's frame is copied in after this command buffer
+        fg_dump_record(c, cb, prev, cur, uw, uh, by_amd4 ? "fsr4" : by_amd ? "fsr3" : "builtin");
     // the last barrier orders later writes to the game's texture (the next submissions) after our blit's read of it, and
     // the display thread's blits of the set after its writes
     if (frames) full_barrier(cb);
@@ -951,5 +1029,7 @@ void vk_fg_release(void) {   // under the present lock, device idle
         free_all(c);
         memset(&S, 0, sizeof S);
     }
+    if (c && DU.buf) vmaDestroyBuffer(c->vma, DU.buf, DU.alloc);   // a dump the device went away under
+    DU.buf = VK_NULL_HANDLE, DU.pending = 0;
     plat_mutex_unlock(&fgl);
 }

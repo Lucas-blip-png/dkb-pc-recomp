@@ -3,10 +3,11 @@
 //
 // A pack is made by tools/fsr4fi/mkpack.py from a recording of the user's own copy of AMD's frame generation library.
 // plan.txt lists the library's images, buffers and pipelines, and the two operation lists its frames alternate between
-// (clears, copies, dispatches with what each binds). fsr4fi_plan_parse reads it and refuses anything vk_fsr4fi.c could
-// not replay safely: a file from another version, a resource or a pipeline a line names that the plan does not have, a
-// dispatch that leaves one of its pipeline's descriptors unbound or binds one as another kind. The file comes from a
-// folder the user points at, so every count and name in it is checked before it is used.
+// (clears, copies, dispatches with what each binds; tools/fsr4fi/README.md lists the lines). fsr4fi_plan_parse reads it
+// and refuses anything vk_fsr4fi.c could not replay safely: a file from another version, a resource or a pipeline a
+// line names that the plan does not have, a dispatch that leaves one of its pipeline's descriptors unbound or binds one
+// as another kind. The file comes from a folder the user points at, so every count and name in it is checked before it
+// is used.
 #ifndef FSR4FI_PLAN_H
 #define FSR4FI_PLAN_H
 
@@ -33,6 +34,13 @@ typedef enum {
     FSR4FI_SPLAT1, FSR4FI_SPLAT2, FSR4FI_FWDMV, FSR4FI_HPRESENT, FSR4FI_HDEPTH, FSR4FI_HMOTION, FSR4FI_HOUT,
     FSR4FI_HSCENE, FSR4FI_HUI, FSR4FI_KINDS
 } Fsr4fiKind;
+
+// The bytes of a pixel in the image formats a pack may name, by their Vulkan numbers (VkFormat): R8G8_UNORM,
+// R8G8B8A8_UNORM, R16G16_SFLOAT, R32_SFLOAT and R32G32_UINT, which are the ones AMD's passes use. 0: not one of them.
+enum { FSR4FI_PICTURE_FORMAT = 37 };   // R8G8B8A8_UNORM: the caller's pictures, and so the image they are copied into
+static inline uint32_t fsr4fi_format_bytes(uint32_t format) {
+    return format == 16 ? 2 : format == 37 || format == 83 || format == 100 ? 4 : format == 101 ? 8 : 0;
+}
 
 // The descriptor types a pipeline's slot can have, by their Vulkan numbers (VkDescriptorType).
 enum { FSR4FI_T_SAMPLER = 0, FSR4FI_T_SAMPLED = 2, FSR4FI_T_STORAGE = 3, FSR4FI_T_UNIFORM = 6, FSR4FI_T_BUFFER = 7 };
@@ -63,6 +71,9 @@ typedef struct {
     uint64_t scratch_bytes, weights_bytes;
     char weights_file[FSR4FI_NAME], tensor_file[FSR4FI_NAME], data_file[FSR4FI_NAME];
     int data_image;                                       // the image data_file fills, -1 for none
+    int max_image;                                        // the highest image index present, -1 for none
+    int ui_image;                                         // the image bound as HUI on a frame without a picture
+                                                          // before the HUD (the "standin" line), -1 for none
     Fsr4fiPipe pipe[FSR4FI_MAX_PIPES];
     Fsr4fiOp *list[2];
     int nops[2];
@@ -138,7 +149,7 @@ static inline int fsr4fi_plan_parse(const char *text, size_t len, Fsr4fiPlan *ou
     int seen_list[2] = {0, 0};
     char *buf = malloc(len + 1);
     memset(p, 0, sizeof *p);
-    p->data_image = -1;
+    p->data_image = p->ui_image = -1;
     err[0] = 0;
     if (!buf) FSR4FI_FAIL("out of memory");
     memcpy(buf, text, len), buf[len] = 0;
@@ -176,7 +187,7 @@ static inline int fsr4fi_plan_parse(const char *text, size_t len, Fsr4fiPlan *ou
             have_size = 1, p->out_w = (uint32_t)v[0], p->out_h = (uint32_t)v[1];
         } else if (!strcmp(tok[0], "sampler")) {
             if (have_sampler || nt != 5 || strcmp(tok[1], "S0") || !fsr4fi_num(tok[2], 1, &v[0]) ||
-                !fsr4fi_num(tok[3], 1, &v[1]) || !fsr4fi_num(tok[4], 4, &v[2]))
+                !fsr4fi_num(tok[3], 1, &v[1]) || !fsr4fi_num(tok[4], 2, &v[2]))
                 FSR4FI_FAIL("line %d: a second or malformed sampler", line_no);
             have_sampler = 1, p->sampler_mag = (uint32_t)v[0], p->sampler_min = (uint32_t)v[1];
             p->sampler_address = (uint32_t)v[2];
@@ -185,6 +196,8 @@ static inline int fsr4fi_plan_parse(const char *text, size_t len, Fsr4fiPlan *ou
                 !fsr4fi_num(tok[2], 1u << 30, &v[1]) || !fsr4fi_num(tok[3], 16384, &v[2]) ||
                 !fsr4fi_num(tok[4], 16384, &v[3]) || !v[2] || !v[3] || p->image[v[0]].present)
                 FSR4FI_FAIL("line %d: a malformed or repeated image", line_no);
+            if (!fsr4fi_format_bytes((uint32_t)v[1]))
+                FSR4FI_FAIL("line %d: image format %u is not one this build makes", line_no, (unsigned)v[1]);
             p->image[v[0]].present = 1, p->image[v[0]].format = (uint32_t)v[1];
             p->image[v[0]].w = (uint32_t)v[2], p->image[v[0]].h = (uint32_t)v[3];
         } else if (!strcmp(tok[0], "buffer")) {
@@ -206,6 +219,12 @@ static inline int fsr4fi_plan_parse(const char *text, size_t len, Fsr4fiPlan *ou
             if (nt != 3 || have_tensor || strcmp(tok[1], "tensor") || !fsr4fi_file_name(tok[2], p->tensor_file))
                 FSR4FI_FAIL("line %d: a malformed or repeated const", line_no);
             have_tensor = 1;
+        } else if (!strcmp(tok[0], "standin")) {
+            Fsr4fiRes r;
+            if (nt != 3 || p->ui_image >= 0 || strcmp(tok[1], "Hui") || !fsr4fi_res(p, tok[2], &r) ||
+                r.kind != FSR4FI_IMAGE)
+                FSR4FI_FAIL("line %d: a malformed or repeated standin, or an image the plan does not have", line_no);
+            p->ui_image = r.image;
         } else if (!strcmp(tok[0], "pipeline")) {
             Fsr4fiPipe *q;
             if (nt < 6 || nt > 5 + FSR4FI_MAX_BINDS || !fsr4fi_num(tok[1], FSR4FI_MAX_PIPES - 1, &v[0]) ||
@@ -255,6 +274,10 @@ static inline int fsr4fi_plan_parse(const char *text, size_t len, Fsr4fiPlan *ou
                 uint32_t sw = o->a.kind == FSR4FI_IMAGE ? p->image[o->a.image].w : picture ? p->out_w : 0;
                 uint32_t sh = o->a.kind == FSR4FI_IMAGE ? p->image[o->a.image].h : picture ? p->out_h : 0;
                 if (v[0] > sw || v[1] > sh) FSR4FI_FAIL("line %d: a copy that does not fit its source", line_no);
+                // a copy moves bytes: both ends hold the same format (the caller's pictures are R8G8B8A8_UNORM)
+                if (p->image[o->b.image].format !=
+                    (o->a.kind == FSR4FI_IMAGE ? p->image[o->a.image].format : (uint32_t)FSR4FI_PICTURE_FORMAT))
+                    FSR4FI_FAIL("line %d: a copy between images of two formats", line_no);
                 o->op = FSR4FI_OP_COPY, o->w = (uint32_t)v[0], o->h = (uint32_t)v[1];
             } else {
                 const Fsr4fiPipe *q;
@@ -277,6 +300,8 @@ static inline int fsr4fi_plan_parse(const char *text, size_t len, Fsr4fiPlan *ou
                     *eq = 0;
                     if (!fsr4fi_num(tok[i], 1u << 20, &v[1]) || !fsr4fi_res(p, eq + 1, &r))
                         FSR4FI_FAIL("line %d: a binding of a resource the plan does not have: %s", line_no, eq + 1);
+                    if (r.kind == FSR4FI_HUI && p->ui_image < 0)
+                        FSR4FI_FAIL("line %d: Hui is bound and no standin line names its image", line_no);
                     for (int k = 0; k < q->nslots; k++)
                         if (q->slot[k].binding == v[1]) slot = k;
                     if (slot < 0)
@@ -306,6 +331,9 @@ static inline int fsr4fi_plan_parse(const char *text, size_t len, Fsr4fiPlan *ou
     if (!have_size || !have_sampler || !have_tensor || !have_scratch || !have_weights)
         FSR4FI_FAIL("the plan lacks its size, sampler, tensor block, scratch buffer or weights");
     if (!p->nops[0] || !p->nops[1]) FSR4FI_FAIL("the plan lacks one of its two lists (cut short?)");
+    p->max_image = -1;
+    for (int i = 0; i < FSR4FI_MAX_IMAGES; i++)
+        if (p->image[i].present) p->max_image = i;
     free(buf);
     return 1;
 fail:
@@ -313,6 +341,31 @@ fail:
     fsr4fi_plan_free(p);
     memset(p, 0, sizeof *p);
     return 0;
+}
+
+// Whether a frame is one the pack's passes can be given. The pack is for one output size (w x h here against the
+// plan's). The passes scale the depth and the motion between the render size and the picture's, each axis by its own
+// ratio, so the 3D (rw x rh) must have the picture's shape: the two cross products, both in pixels squared, may differ
+// by a fiftieth (a render size is rounded to whole pixels). And the plan copies the picture into an image of its own
+// byte for byte, so the picture has that image's format.
+enum { FSR4FI_FITS = 0, FSR4FI_OTHER_SIZE, FSR4FI_OTHER_SHAPE, FSR4FI_OTHER_FORMAT };
+static inline int fsr4fi_frame_fits(const Fsr4fiPlan *p, uint32_t w, uint32_t h, uint32_t rw, uint32_t rh,
+                                    uint32_t format) {
+    const uint64_t a = (uint64_t)rw * h, b = (uint64_t)rh * w;
+    if (!w || !h || w != p->out_w || h != p->out_h) return FSR4FI_OTHER_SIZE;
+    if (!rw || !rh || (a > b ? a - b : b - a) > a / 50) return FSR4FI_OTHER_SHAPE;
+    return format == (uint32_t)FSR4FI_PICTURE_FORMAT ? FSR4FI_FITS : FSR4FI_OTHER_FORMAT;
+}
+
+// Which of the caller's images a resource is on a frame with (has_hudless) or without a picture before the HUD:
+// FSR4FI_HPRESENT for the shown picture, FSR4FI_HSCENE for the picture before the HUD, FSR4FI_IMAGE for one of the
+// plan's own (for HUI, the one the standin line names); any other kind as it is.
+//   HSCENE, the picture the passes work on:     before the HUD when there is one, else the shown one
+//   HUI, the picture the HUD is taken from:     the shown one when the passes work on the other, else the stand-in
+static inline uint8_t fsr4fi_caller_image(uint8_t kind, int has_hudless) {
+    if (kind == FSR4FI_HSCENE) return has_hudless ? FSR4FI_HSCENE : FSR4FI_HPRESENT;
+    if (kind == FSR4FI_HUI) return has_hudless ? FSR4FI_HPRESENT : FSR4FI_IMAGE;
+    return kind;
 }
 
 // ---- which frames the passes run on

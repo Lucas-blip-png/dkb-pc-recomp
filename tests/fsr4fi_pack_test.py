@@ -103,8 +103,9 @@ def expected(marked):
     dims = [(8, 4)] * 10 + [(24, 12), (8, 4), (1, 1), (1, 1)]
     p = ['fsr4fi-pack 1', 'size 24 12', 'sampler S0 0 0 2']
     p += ['image I%d %d %d %d' % (i, f, w, h) for i, (f, (w, h)) in enumerate(zip(fmts, dims))]
-    p += ['buffer scratch 640', 'buffer weights 16 weights.bin', 'imagedata I12 i12.bin', 'const tensor tensor.bin',
-          'pipeline 0 p000.spv pass0 32 320:0:S0 1:2 2:2 7:2 128:7 129:3 256:6 257:6',
+    p += ['buffer scratch 640', 'buffer weights 16 weights.bin', 'imagedata I12 i12.bin', 'const tensor tensor.bin']
+    p += ['standin Hui I13'] if marked else []
+    p += ['pipeline 0 p000.spv pass0 32 320:0:S0 1:2 2:2 7:2 128:7 129:3 256:6 257:6',
           'pipeline 191 p191.spv main 0 320:0:S0 0:2 1:2 128:3 256:6',
           'pipeline 192 p192.spv main 0 320:0:S0 0:2 128:3 256:6',
           'pipeline 193 p193.spv main 0 320:0:S0 0:2 128:3 256:6']

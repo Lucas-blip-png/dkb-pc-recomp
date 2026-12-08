@@ -166,6 +166,36 @@ int main(void) {
         CHECK(!fsr4fi_fwdmv_block(sing, NULL, 8, 8, b) && !fsr4fi_fwdmv_block(nan16, NULL, 8, 8, b));
         for (size_t i = 0; i < sizeof b; i++) CHECK(b[i] == 0xAB);
     }
+    // ---- the camera step kept from one frame to the next (Fsr4fiCam), against a reference that looks back
+    {
+        // steps of a turning camera, one per frame; for each frame at random: has it a step, can it be inverted, was
+        // the frame recorded. The reference finds the second matrix by looking at the frame before alone.
+        double sing[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0};
+        const double pos[3] = {5, 2, -40};
+        srand(9);
+        for (int run = 0; run < 300; run++) {
+            Fsr4fiCam cam = {0};
+            double steps[40][16];
+            int has[40], good[40], rec[40];
+            for (int k = 0; k < 40; k++) {
+                ld v0[16], v1[16];
+                camera(0.01 * k, 0.0, pos, 0.9, 16.0 / 9.0, v0);
+                camera(0.01 * k + rnd(0.004, 0.02), 0.0, pos, 0.9, 16.0 / 9.0, v1);
+                to_prev(v0, v1, steps[k]);
+                has[k] = rand() % 6 != 0, good[k] = rand() % 9 != 0, rec[k] = rand() % 7 != 0;
+                const double *given = !has[k] ? NULL : good[k] ? steps[k] : sing;
+                uint8_t got[FSR4FI_FWDMV_BYTES], want[FSR4FI_FWDMV_BYTES];
+                const int usable = fsr4fi_cam_block(&cam, given, 640, 360, got);
+                // the frame before gives the second matrix only if it was recorded and had a step that inverts
+                const double *second = k && rec[k - 1] && has[k - 1] && good[k - 1] ? steps[k - 1] : NULL;
+                CHECK(usable == (!has[k] || good[k]));
+                if (usable) CHECK(fsr4fi_fwdmv_block(given, second, 640, 360, want) && !memcmp(got, want, sizeof got));
+                else CHECK(fsr4fi_fwdmv_block(NULL, NULL, 640, 360, want) && !memcmp(got, want, sizeof got));
+                fsr4fi_cam_next(&cam, rec[k], given, usable);
+                CHECK(cam.have == (rec[k] && has[k] && good[k]));
+            }
+        }
+    }
     // the inverse against the slow one, over random well-conditioned matrices
     srand(4);
     for (int n = 0; n < 10000; n++) {

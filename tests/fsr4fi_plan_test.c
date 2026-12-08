@@ -4,6 +4,7 @@
 // the reader must refuse (the plan comes from a folder the user points at, and what it says is replayed on the GPU).
 // The frame rule: every row of its case table, then random runs of frames against a reference that keeps the whole
 // history and decides each frame by looking back at it.
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,12 +28,13 @@ static const char *const GOOD[] = {
     "buffer weights 16 weights.bin",
     "imagedata I12 i12.bin",
     "const tensor tensor.bin",
+    "standin Hui I13",
     "pipeline 0 p000.spv pass0 32 320:0:S0 0:7 1:2 2:2 7:2 128:7 129:3 256:6 257:6",
     "pipeline 191 p191.spv main 0 320:0:S0 0:2 1:2 128:3 256:6",
     "list 0",
     "dispatch 191 1 1 1 0=Hmotion 1=Hdepth 128=I2 256=dilate",
     "clear I5",
-    "copy I2 I5 8 4",
+    "copy I5 I6 8 4",
     "dispatch 0 3 2 1 0=weights 1=I10 2=Hscene 7=Hui 128=scratch 129=Hout 256=frame 257=tensor",
     "copy Hscene I10 24 12",
     "list 1",
@@ -89,9 +91,21 @@ static int same(Fsr4fiStep a, Fsr4fiStep b) {
            a.count == b.count;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
     static Fsr4fiPlan p;
     char err[160];
+    // ---- the plans the pack tool writes (tests/fsr4fi_plan_test.py passes them): each is read
+    for (int i = 1; i < argc; i++) {
+        static char written[1 << 16];
+        FILE *f = fopen(argv[i], "rb");
+        const size_t n = f ? fread(written, 1, sizeof written, f) : 0;
+        if (f) fclose(f);
+        err[0] = 0;
+        CHECK(n && fsr4fi_plan_parse(written, n, &p, err) && p.nops[0] == 9 && p.nops[1] == 9);
+        if (err[0]) printf("  %s: %s\n", argv[i], err);
+        CHECK((p.ui_image == 13) == (i == 2));   // the second one has the bindings for a picture before the HUD
+        fsr4fi_plan_free(&p);
+    }
     // ---- the good plan, read back
     size_t n = plan(-1, NULL);
     CHECK(fsr4fi_plan_parse(text, n, &p, err));
@@ -100,7 +114,8 @@ int main(void) {
           p.image[2].format == 83 && p.image[2].w == 8 && p.image[2].h == 4 && !p.image[3].present);
     CHECK(p.image[10].format == 37 && p.image[10].w == 24 && p.image[10].h == 12);
     CHECK(p.scratch_bytes == 640 && p.weights_bytes == 16 && !strcmp(p.weights_file, "weights.bin"));
-    CHECK(p.data_image == 12 && !strcmp(p.data_file, "i12.bin") && !strcmp(p.tensor_file, "tensor.bin"));
+    CHECK(p.ui_image == 13 && p.max_image == 13 && p.data_image == 12 && !strcmp(p.data_file, "i12.bin"));
+    CHECK(!strcmp(p.tensor_file, "tensor.bin"));
     CHECK(p.pipe[0].present &&
           p.pipe[191].present && !p.pipe[1].present && p.pipe[0].subgroup == 32 && !p.pipe[191].subgroup);
     CHECK(!strcmp(p.pipe[0].file, "p000.spv") && !strcmp(p.pipe[0].entry, "pass0") && p.pipe[0].nslots == 9);
@@ -115,7 +130,7 @@ int main(void) {
         CHECK(o[0].bind[2].binding == 128 && o[0].bind[2].res.kind == FSR4FI_IMAGE && o[0].bind[2].res.image == 2);
         CHECK(o[0].bind[2].type == FSR4FI_T_STORAGE && o[0].bind[3].res.kind == FSR4FI_DILATE);
         CHECK(o[1].op == FSR4FI_OP_CLEAR && o[1].a.kind == FSR4FI_IMAGE && o[1].a.image == 5);
-        CHECK(o[2].op == FSR4FI_OP_COPY && o[2].a.image == 2 && o[2].b.image == 5 && o[2].w == 8 && o[2].h == 4);
+        CHECK(o[2].op == FSR4FI_OP_COPY && o[2].a.image == 5 && o[2].b.image == 6 && o[2].w == 8 && o[2].h == 4);
         CHECK(o[3].grid[0] == 3 && o[3].grid[1] == 2 && o[3].grid[2] == 1 && o[3].nbinds == 8);
         CHECK(o[3].bind[0].res.kind == FSR4FI_WEIGHTS && o[3].bind[2].res.kind == FSR4FI_HSCENE);
         CHECK(o[3].bind[3].res.kind == FSR4FI_HUI && o[3].bind[4].res.kind == FSR4FI_SCRATCH);
@@ -149,7 +164,10 @@ int main(void) {
     CHECK(refused(3, "image I2 83 8", "malformed or repeated image") && refused(3, "image I99 83 8 4",
                   "repeated image"));
     CHECK(refused(3, "image I2 83 0 4", "repeated image") && refused(4, "image I2 83 8 4", "repeated image"));
-    CHECK(refused(3, "image I2 83 8 4x", "repeated image"));
+    CHECK(refused(3, "image I2 83 8 4x", "repeated image") && refused(3, "image I2 84 8 4", "format 84 is not one"));
+    CHECK(refused(2, "sampler S0 0 0 3", "malformed sampler"));   // a border has a colour the plan does not give
+    CHECK(fsr4fi_format_bytes(16) == 2 && fsr4fi_format_bytes(37) == 4 && fsr4fi_format_bytes(83) == 4);
+    CHECK(fsr4fi_format_bytes(100) == 4 && fsr4fi_format_bytes(101) == 8 && !fsr4fi_format_bytes(0));
     CHECK(refused(3, NULL, "a resource the plan does not have: I2"));
     CHECK(refused(9, NULL, "lacks its size") && refused(9, "buffer scratch 0", "repeated buffer"));
     CHECK(refused(10, NULL, "lacks its size") && refused(10, "buffer weights 16", "repeated buffer"));
@@ -161,52 +179,57 @@ int main(void) {
     CHECK(refused(11, "imagedata Hout i12.bin", "an image the plan does not have"));
     CHECK(refused(11, "imagedata I12 a/b.bin", "an image the plan does not have"));
     CHECK(refused(12, NULL, "lacks its size") && refused(12, "const other tensor.bin", "repeated const"));
-    CHECK(refused(13, "pipeline 0 p000.spv pass0 32 320:0:S0 0:7 1:2 2:2 7:2 128:7 129:3 256:6",
+    CHECK(refused(14, "pipeline 0 p000.spv pass0 32 320:0:S0 0:7 1:2 2:2 7:2 128:7 129:3 256:6",
                   "which pipeline 0 does not declare"));
-    CHECK(refused(13, "pipeline 0 p000.spv pass0 32 320:0:S0 0:7 1:2 2:2 7:2 128:7 129:3 256:6 257:6 300:2",
+    CHECK(refused(14, "pipeline 0 p000.spv pass0 32 320:0:S0 0:7 1:2 2:2 7:2 128:7 129:3 256:6 257:6 300:2",
                   "binds 8 of pipeline 0's 9"));
-    CHECK(refused(13, "pipeline 0 ../p000.spv pass0 32 320:0:S0 0:7 1:2 2:2 7:2 128:7 129:3 256:6 257:6", "not plain"));
-    CHECK(refused(13, "pipeline 0 p000.spv pass0 32 320:0:S0 0:7 1:2 2:2 7:2 128:7 129:1 256:6 257:6",
+    CHECK(refused(14, "pipeline 0 ../p000.spv pass0 32 320:0:S0 0:7 1:2 2:2 7:2 128:7 129:3 256:6 257:6", "not plain"));
+    CHECK(refused(14, "pipeline 0 p000.spv pass0 32 320:0:S0 0:7 1:2 2:2 7:2 128:7 129:1 256:6 257:6",
                   "does not make"));
-    CHECK(refused(13, "pipeline 0 p000.spv pass0 32 320:0 0:7 1:2 2:2 7:2 128:7 129:3 256:6 257:6", "does not make"));
-    CHECK(refused(13, "pipeline 0 p000.spv pass0 32 320:0:S0 0:7 1:2 2:2 7:2 128:7 129:3 256:6 256:6",
+    CHECK(refused(14, "pipeline 0 p000.spv pass0 32 320:0 0:7 1:2 2:2 7:2 128:7 129:3 256:6 257:6", "does not make"));
+    CHECK(refused(14, "pipeline 0 p000.spv pass0 32 320:0:S0 0:7 1:2 2:2 7:2 128:7 129:3 256:6 256:6",
                   "binding 256 twice"));
-    CHECK(refused(13, "pipeline 0 p000.spv pass0 32 320:0:S0 0:7 1:2 2:2 7:2 128:7 129:2 256:6 257:6",
+    CHECK(refused(14, "pipeline 0 p000.spv pass0 32 320:0:S0 0:7 1:2 2:2 7:2 128:7 129:2 256:6 257:6",
                   "holds Hout, which is not"));
-    CHECK(refused(13, "pipeline 0 p000.spv pass0 32 320:0:S0 0:6 1:2 2:2 7:2 128:7 129:3 256:6 257:6",
+    CHECK(refused(14, "pipeline 0 p000.spv pass0 32 320:0:S0 0:6 1:2 2:2 7:2 128:7 129:3 256:6 257:6",
                   "holds weights, which is not"));
-    CHECK(refused(13, "pipeline 0 p000.spv pass0 32 320:0:S0 0:7 1:2 2:2 7:2 128:7 129:3 256:7 257:6",
+    CHECK(refused(14, "pipeline 0 p000.spv pass0 32 320:0:S0 0:7 1:2 2:2 7:2 128:7 129:3 256:7 257:6",
                   "holds frame, which is not"));
-    CHECK(refused(13, "pipeline 0 p000.spv pass0 32 320:0:S0 0:7 1:2 2:3 7:2 128:7 129:3 256:6 257:6",
+    CHECK(refused(14, "pipeline 0 p000.spv pass0 32 320:0:S0 0:7 1:2 2:3 7:2 128:7 129:3 256:6 257:6",
                   "holds Hscene, which is not"));
-    CHECK(refused(13, "pipeline 999 p000.spv pass0 32 320:0:S0 0:7", "malformed or repeated pipeline"));
-    CHECK(refused(13, NULL, "a pipeline the plan does not have"));
-    CHECK(refused(14, "pipeline 0 p191.spv main 0 320:0:S0 0:2", "malformed or repeated pipeline"));
-    CHECK(refused(15, NULL, "before the first list") && refused(15, "list 2", "malformed or repeated list"));
-    CHECK(refused(21, "list 0", "malformed or repeated list") && refused(21, NULL, "lacks one of its two lists"));
-    CHECK(refused(16, "dispatch 191 1 1 1 0=Hmotion 1=Hdepth 128=I2", "binds 3 of pipeline 191's 4"));
-    CHECK(refused(16, "dispatch 191 1 1 1 0=Hmotion 1=Hdepth 128=I2 256=dilate 257=tensor",
+    CHECK(refused(14, "pipeline 999 p000.spv pass0 32 320:0:S0 0:7", "malformed or repeated pipeline"));
+    CHECK(refused(14, NULL, "a pipeline the plan does not have"));
+    CHECK(refused(13, NULL, "no standin line names its image") &&
+          refused(13, "standin Hui I3", "malformed or repeated"));
+    CHECK(refused(13, "standin Hui I13\nstandin Hui I13", "malformed or repeated standin"));
+    CHECK(refused(13, "standin Hscene I13", "malformed or repeated standin"));
+    CHECK(refused(15, "pipeline 0 p191.spv main 0 320:0:S0 0:2", "malformed or repeated pipeline"));
+    CHECK(refused(16, NULL, "before the first list") && refused(16, "list 2", "malformed or repeated list"));
+    CHECK(refused(22, "list 0", "malformed or repeated list") && refused(22, NULL, "lacks one of its two lists"));
+    CHECK(refused(17, "dispatch 191 1 1 1 0=Hmotion 1=Hdepth 128=I2", "binds 3 of pipeline 191's 4"));
+    CHECK(refused(17, "dispatch 191 1 1 1 0=Hmotion 1=Hdepth 128=I2 256=dilate 257=tensor",
                   "which pipeline 191 does not declare"));
-    CHECK(refused(16, "dispatch 191 1 1 1 0=Hmotion 0=Hdepth 128=I2 256=dilate", "binding 0 twice"));
-    CHECK(refused(16, "dispatch 191 0 1 1 0=Hmotion 1=Hdepth 128=I2 256=dilate", "malformed dispatch size"));
-    CHECK(refused(16, "dispatch 191 1 1 0=Hmotion 1=Hdepth 128=I2 256=dilate", "malformed dispatch size"));
-    CHECK(refused(16, "dispatch 191 1 1 1 0=Hmotion 1=Hdepth 128=I3 256=dilate", "does not have: I3"));
-    CHECK(refused(16, "dispatch 191 1 1 1 0=Hmotion 1=Hdepth 128=I2 256=nothing", "does not have: nothing"));
-    CHECK(refused(16, "dispatch 191 1 1 1 0=Hmotion 1=Hdepth 128 256=dilate", "malformed binding"));
-    CHECK(refused(16, "dispatch 191 1 1 1 0=Hmotion 1=scratch 128=I2 256=dilate", "holds scratch, which is not"));
-    CHECK(refused(16, "dispatch 190 1 1 1 0=Hmotion", "a pipeline the plan does not have"));
-    CHECK(refused(17, "clear I3", "not one of the plan's images") && refused(17, "clear Hout",
+    CHECK(refused(17, "dispatch 191 1 1 1 0=Hmotion 0=Hdepth 128=I2 256=dilate", "binding 0 twice"));
+    CHECK(refused(17, "dispatch 191 0 1 1 0=Hmotion 1=Hdepth 128=I2 256=dilate", "malformed dispatch size"));
+    CHECK(refused(17, "dispatch 191 1 1 0=Hmotion 1=Hdepth 128=I2 256=dilate", "malformed dispatch size"));
+    CHECK(refused(17, "dispatch 191 1 1 1 0=Hmotion 1=Hdepth 128=I3 256=dilate", "does not have: I3"));
+    CHECK(refused(17, "dispatch 191 1 1 1 0=Hmotion 1=Hdepth 128=I2 256=nothing", "does not have: nothing"));
+    CHECK(refused(17, "dispatch 191 1 1 1 0=Hmotion 1=Hdepth 128 256=dilate", "malformed binding"));
+    CHECK(refused(17, "dispatch 191 1 1 1 0=Hmotion 1=scratch 128=I2 256=dilate", "holds scratch, which is not"));
+    CHECK(refused(17, "dispatch 190 1 1 1 0=Hmotion", "a pipeline the plan does not have"));
+    CHECK(refused(18, "clear I3", "not one of the plan's images") && refused(18, "clear Hout",
                   "not one of the plan's images"));
-    CHECK(refused(17, "clear I5 I6", "not one of the plan's images"));
-    CHECK(refused(18, "copy I2 I5 9 4", "does not fit its destination") && refused(18, "copy I10 I5 8 4 1",
+    CHECK(refused(18, "clear I5 I6", "not one of the plan's images"));
+    CHECK(refused(19, "copy I5 I6 9 4", "does not fit its destination") && refused(19, "copy I10 I5 8 4 1",
                   "malformed copy"));
-    CHECK(refused(18, "copy I10 I2 8 5", "does not fit its destination") && refused(18, "copy I12 I5 2 1",
+    CHECK(refused(19, "copy I10 I2 8 5", "does not fit its destination") && refused(19, "copy I12 I5 2 1",
                   "does not fit its source"));
-    CHECK(refused(18, "copy I2 Hout 8 4", "does not fit its destination"));
-    CHECK(refused(18, "copy Hdepth I5 8 4", "does not fit its source") && refused(18, "copy I2 I5 0 4",
+    CHECK(refused(19, "copy I2 Hout 8 4", "does not fit its destination"));
+    CHECK(refused(19, "copy I2 I5 8 4", "two formats") && refused(19, "copy Hscene I5 8 4", "two formats"));
+    CHECK(refused(19, "copy Hdepth I5 8 4", "does not fit its source") && refused(19, "copy I5 I6 0 4",
                   "malformed copy"));
-    CHECK(refused(20, "copy Hscene I10 25 12", "does not fit its destination"));
-    CHECK(refused(20, "teleport I3", "unknown line kind"));
+    CHECK(refused(21, "copy Hscene I10 25 12", "does not fit its destination"));
+    CHECK(refused(21, "teleport I3", "unknown line kind"));
     {   // cut short, empty, a zero byte, a very long line
         size_t full = plan(-1, NULL), cut = (size_t)(strstr(text, "list 1") - text);
         CHECK(!fsr4fi_plan_parse(text, cut, &p, err) && strstr(err, "lacks one of its two lists"));
@@ -235,6 +258,59 @@ int main(void) {
             else CHECK(p.list[0] == NULL && err[0]);
         }
         CHECK(ok > 0 && ok < 40);   // only cuts inside the last line or two still make a whole plan
+    }
+
+    // ---- which frames fit the pack, and which image a name is
+    {
+        Fsr4fiPlan q = {.out_w = 2560, .out_h = 1440};
+        CHECK(fsr4fi_frame_fits(&q, 2560, 1440, 2560, 1440, 37) == FSR4FI_FITS);
+        CHECK(fsr4fi_frame_fits(&q, 2560, 1440, 1706, 960, 37) == FSR4FI_FITS);     // 16:9 rounded to whole pixels
+        CHECK(fsr4fi_frame_fits(&q, 2560, 1440, 1280, 720, 37) == FSR4FI_FITS);
+        CHECK(fsr4fi_frame_fits(&q, 1920, 1080, 1920, 1080, 37) == FSR4FI_OTHER_SIZE);
+        CHECK(fsr4fi_frame_fits(&q, 2560, 1441, 2560, 1440, 37) == FSR4FI_OTHER_SIZE);
+        CHECK(fsr4fi_frame_fits(&q, 0, 0, 2560, 1440, 37) == FSR4FI_OTHER_SIZE);
+        CHECK(fsr4fi_frame_fits(&q, 2560, 1440, 1920, 1440, 37) == FSR4FI_OTHER_SHAPE);   // 4:3 in a 16:9 picture
+        CHECK(fsr4fi_frame_fits(&q, 2560, 1440, 1440, 2560, 37) == FSR4FI_OTHER_SHAPE);   // the sides swapped
+        CHECK(fsr4fi_frame_fits(&q, 2560, 1440, 0, 960, 37) == FSR4FI_OTHER_SHAPE);
+        CHECK(fsr4fi_frame_fits(&q, 2560, 1440, 1706, 0, 37) == FSR4FI_OTHER_SHAPE);
+        CHECK(fsr4fi_frame_fits(&q, 2560, 1440, 2560, 1440, 44) == FSR4FI_OTHER_FORMAT);  // BGRA: the copy would swap
+        CHECK(fsr4fi_frame_fits(&q, 2560, 1440, 2560, 1440, 64) == FSR4FI_OTHER_FORMAT);  // the 10-bit HDR picture
+        // the fiftieth: 2560x1440 against a render height one step either side of the edge (1440 * 51 / 50 = 1468.8)
+        CHECK(fsr4fi_frame_fits(&q, 2560, 1440, 2560, 1468, 37) == FSR4FI_FITS);
+        CHECK(fsr4fi_frame_fits(&q, 2560, 1440, 2560, 1469, 37) == FSR4FI_OTHER_SHAPE);
+        CHECK(fsr4fi_frame_fits(&q, 2560, 1440, 2560, 1412, 37) == FSR4FI_FITS);
+        CHECK(fsr4fi_frame_fits(&q, 2560, 1440, 2560, 1411, 37) == FSR4FI_OTHER_SHAPE);
+        // sizes whose products pass 32 bits
+        q.out_w = 16384, q.out_h = 16384;
+        CHECK(fsr4fi_frame_fits(&q, 16384, 16384, 4000000000u, 4000000000u, 37) == FSR4FI_FITS);
+        CHECK(fsr4fi_frame_fits(&q, 16384, 16384, 4000000000u, 2000000000u, 37) == FSR4FI_OTHER_SHAPE);
+        q.out_w = 65536, q.out_h = 65536;   // 65536 * 65536 is 0 in 32 bits: a product kept short would refuse this
+        CHECK(fsr4fi_frame_fits(&q, 65536, 65536, 65536, 65537, 37) == FSR4FI_FITS);
+        // against the plain rule in floating point, over random sizes
+        srand(5);
+        for (int i = 0; i < 20000; i++) {
+            const uint32_t w = 1 + (uint32_t)rand() % 4000, h = 1 + (uint32_t)rand() % 4000;
+            const uint32_t rw = 1 + (uint32_t)rand() % 4000;
+            // two in three near the picture's shape, where the fiftieth decides; the rest anything
+            double near = (double)rw * h / w + rand() % 9 - 4;
+            if (near < 0) near = 0;   // a height of 0 is one of the cases
+            const uint32_t rh = rand() % 3 ? (uint32_t)near : 1 + (uint32_t)rand() % 4000;
+            const double a = (double)rw * h, b = (double)rh * w;
+            q.out_w = w, q.out_h = h;
+            const int want = !rh || fabs(a - b) > floor(a / 50) ? FSR4FI_OTHER_SHAPE : FSR4FI_FITS;
+            if (fsr4fi_frame_fits(&q, w, h, rw, rh, 37) != want) {
+                CHECK(!"frame_fits differs from the plain rule");
+                break;
+            }
+        }
+        // the caller's images: each name, with and without a picture before the HUD
+        CHECK(fsr4fi_caller_image(FSR4FI_HSCENE, 1) == FSR4FI_HSCENE);
+        CHECK(fsr4fi_caller_image(FSR4FI_HSCENE, 0) == FSR4FI_HPRESENT);
+        CHECK(fsr4fi_caller_image(FSR4FI_HUI, 1) == FSR4FI_HPRESENT);
+        CHECK(fsr4fi_caller_image(FSR4FI_HUI, 0) == FSR4FI_IMAGE);
+        for (int k = 0; k < FSR4FI_KINDS; k++)
+            if (k != FSR4FI_HSCENE && k != FSR4FI_HUI)
+                CHECK(fsr4fi_caller_image((uint8_t)k, 0) == k && fsr4fi_caller_image((uint8_t)k, 1) == k);
     }
 
     // ---- the frame rule: the case table, one row each (previous frame -> this frame)
@@ -306,6 +382,6 @@ int main(void) {
         }
         if (bad) { CHECK(!"the frame rule differs from the reference"); break; }
     }
-    printf("fsr4fi plan: %d checks, %d failures\n", checks, fails);
+    printf("fsr4fi plan: %d checks, %d failures, %d written plans read\n", checks, fails, argc - 1);
     return fails != 0;
 }

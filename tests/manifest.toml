@@ -699,7 +699,8 @@ name = "fsr4fi-plan"
 tier = 1
 area = "gfx"
 cmd = ["{python}", "tests/fsr4fi_plan_test.py", "--cc", "{cc}"]
-paths = ["runtime/fsr4fi_plan.h", "tests/fsr4fi_plan_test.c", "tests/fsr4fi_plan_test.py"]
+paths = ["runtime/fsr4fi_plan.h", "tests/fsr4fi_plan_test.c", "tests/fsr4fi_plan_test.py", "tests/fsr4fi_pack_test.py",
+         "tools/fsr4fi/mkpack.py"]
 
 [[test]]
 name = "fsr3fi-bindings"

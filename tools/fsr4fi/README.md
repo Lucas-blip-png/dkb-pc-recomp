@@ -21,7 +21,41 @@ its clears, copies and dispatches with what each binds), the shaders it handed t
 `buf-4.raw`). The host that makes one is not part of this repository yet: it loads AMD's Windows library, so it runs
 under Wine.
 
+## The pack
+
+A pack is a folder for one output size: `plan.txt`, the pass shaders (`pNNN.spv`), `weights.bin`, `tensor.bin` (the
+constant block that depends on the size alone) and `i12.bin` (the content of the library's one image that has any).
+`runtime/fsr4fi_plan.h` reads `plan.txt` and refuses a file that is not of this form:
+
+```
+fsr4fi-pack 1
+size <output width> <output height>
+sampler S0 <mag filter> <min filter> <address mode>
+image I<n> <VkFormat> <width> <height>
+buffer scratch <bytes>
+buffer weights <bytes> weights.bin
+imagedata I<n> i12.bin
+const tensor tensor.bin
+standin Hui I<n>
+pipeline <n> pNNN.spv <entry point> <subgroup size, 0 for none> <binding>:<descriptor type>[:S0] ...
+list 0
+clear I<n>
+copy <source> <destination> <width> <height>
+dispatch <pipeline> <x> <y> <z> <binding>=<resource> ...
+list 1
+...
+```
+
+The two lists are the operations of the even and the odd frames. A resource is one of the plan's images (`I<n>`),
+`scratch`, `weights`, `tensor`, one of the blocks the runtime builds per frame (`frame`, `dilate`, `splat0`, `splat1`,
+`splat2`, `fwdmv`: `runtime/fsr4fi_consts.h`), or one of the game's images: `Hpresent` (the shown picture), `Hdepth`,
+`Hmotion`, `Hout` (the frame being made), `Hscene` (the picture before the HUD when the frame has one, else the shown
+one) and `Hui` (the shown picture when the frame has one before the HUD, else the image the `standin` line names).
+
+A pack is code for the GPU. Use only a pack you made yourself.
+
 ## Tests
 
 `tests/fsr4fi_pack_test.py` and `tests/fsr4fi_rewrite_test.py` (`fsr4fi-pack`, `fsr4fi-rewrite` in
-`tests/manifest.toml`) run on recordings and shaders they write themselves.
+`tests/manifest.toml`) run on recordings and shaders they write themselves. `tests/fsr4fi_plan_test.py`
+(`fsr4fi-plan`) reads the plans the pack test expects with the runtime's reader.

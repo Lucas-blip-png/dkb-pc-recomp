@@ -45,7 +45,8 @@ typedef struct VkCtx {
         has_hdr_metadata,                   // VK_EXT_hdr_metadata (vk_hdr.c vk_hdr_metadata)
         has_swapchain_colorspace,           // VK_EXT_swapchain_colorspace enabled on the instance (HDR10 formats)
         has_anti_lag,                       // VK_AMD_anti_lag enabled and its antiLag feature there (vk_antilag.c)
-        has_low_latency2;                   // VK_NV_low_latency2 and VK_KHR_present_id enabled, presentId there (vk_reflex.c)
+        has_low_latency2,                    // VK_NV_low_latency2 and VK_KHR_present_id enabled, presentId there (vk_reflex.c)
+        has_cooperative_matrix;             // VK_KHR_cooperative_matrix enabled with its feature (vk_fsr4fi.c)
     // Feedback loops (maxwell.md 1.9, vk_exec_draw.c feedback_prepare): a draw samples a target of its open pass that
     // an earlier draw of the pass wrote. DKB_FEEDBACK=0: VK_FEEDBACK_OFF (sampled in GENERAL without a barrier, the
     // old behaviour); VK_FEEDBACK_LAYOUT with VK_EXT_attachment_feedback_loop_layout and dynamicRenderingLocalRead
@@ -792,6 +793,19 @@ int vk_fsr3fi_generate(VkCommandBuffer cb, const VkFiInputs *in, VkImageView col
 void vk_fsr3fi_note_picture(VkCommandBuffer cb, const VkTexImage *out);
 void vk_fsr3fi_release(void);   // device idle, before it goes away
 int vk_fsr3_camera_factors(const float p[16], float f[4]);
+// AMD's machine-learning frame generation from a pack the user made (vk_fsr4fi.c, frame_gen_by = fsr4), over the same
+// inputs. vk_fsr4fi_wanted: the setting asks for it, the device can run it and its pack has not failed to load (it may
+// still be loading). vk_fsr4fi_wants_cooperative_matrix: the setting says fsr4 now, asked by vk_device.c as it makes
+// the device. vk_fsr4fi_generate: records the passes for the frame shown as `color` (a sampled view of color_image,
+// width x height, format picture_format, GENERAL) into `out` (as for vk_fsr3fi_generate); hudless, hudless_image: the
+// same frame before the game's HUD, or NULL for none. The passes keep the frame before themselves. 1 when it made the
+// frame; 0 when not (not wanted, the pack still loading, another size, a restart), which leaves it to the caller.
+int vk_fsr4fi_wanted(void);
+int vk_fsr4fi_wants_cooperative_matrix(void);
+int vk_fsr4fi_generate(VkCommandBuffer cb, const VkFiInputs *in, VkFormat picture_format, VkImage color_image,
+                       VkImageView color, VkImage hudless_image, VkImageView hudless, VkImageView out, uint32_t width,
+                       uint32_t height);
+void vk_fsr4fi_release(void);   // device idle, before it goes away
 
 // FSR 3.1 in place of the game's upscaler (vk_fsr3.c, upscaler = fsr3), over the inputs above. vk_fsr3_wanted: the
 // setting asks for it (read once a frame) and nothing has failed. vk_fsr3_record is vk_dlss_record's counterpart with

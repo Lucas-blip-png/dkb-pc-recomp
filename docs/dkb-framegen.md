@@ -91,6 +91,36 @@ NGX offers DLSS Frame Generation (DLSS-G) from the RTX 40 series on (NGX decides
 
 Log lines: `dlssg: a D3D12 device on <GPU> (LUID H:L) makes the frames: NGX's D3D12 frame generation is available`, `dlssg: frame generation feature made for WxH from a RWxRH scene`, `dlssg: the first frame made by DLSS Frame Generation (...)`, every 3000 made frames how many had the picture before the HUD and how many reset the history, and `by DLSS Frame Generation N` in the 2x `fg:` line.
 
+## AMD's machine-learning frame generation from your own pack (`frame_gen_by = fsr4`, experimental)
+
+`frame_gen_by = fsr4` makes the 2x frame with the passes of AMD's machine-learning frame generation (FSR 4, Frame Generation 4.0.2): a network of 191 compute passes and four passes around it, in place of FSR 3.1's optical flow. Nothing of AMD's is in this repository or in a release. The passes, their weights and the order they run in come from a **pack** you make on your own machine from your own copy of AMD's library with `tools/fsr4fi/mkpack.py` (`tools/fsr4fi/README.md`): a folder with `plan.txt`, the pass shaders, the weights and two small constant files. `runtime/vk_fsr4fi.c` reads the pack and replays its list of clears, copies and dispatches each frame, over the same inputs as `fsr3` (the shown picture, the picture before the HUD, the upscaler's depth and motion); the constant blocks the passes read per frame are built in `runtime/fsr4fi_consts.h`.
+
+A pack is code that runs on your GPU. Use only a pack you made yourself.
+
+Setting it up:
+
+- Make a pack for your **output size** (a pack is for one size; the 3D's size may be any of the same shape) and put it in `fsr4fi-pack` beside the executable, or set `fsr4fi_pack` (`DKB_FSR4FI_PACK`, `~` expands) to its folder.
+- Set `frame_gen = 2x` and `frame_gen_by = fsr4`, and restart: the passes multiply cooperative matrices (`VK_KHR_cooperative_matrix`), which the device is made with only when `fsr4` is the setting as the game starts. Chosen in the menu while the game runs, it says so in the log and the built-in interpolation keeps making the frames until the restart.
+- The first frames are the built-in ones: a worker thread builds the pack's pipelines, which takes the driver seconds the first time (a pipeline cache, `pipelines.cache`, is kept in the pack folder).
+
+The conditions of `fsr3` above apply (2x, a temporal upscaler's depth and motion, an SDR picture), and also:
+
+- the picture has the pack's size, and the 3D its shape;
+- the GPU has `VK_KHR_cooperative_matrix`, push descriptors and the subgroup size the pack's passes ask for (32 on AMD's);
+- the passes keep the frame before themselves, so a frame they were not given (another size, the pipelines not ready) makes the next one a restart: the passes run, and the built-in interpolation makes that frame. The same holds for the frame the upscaler's own history restarts on (a camera cut, a load), for a frame whose number does not follow the last one's, and for the first frame that has a picture before the HUD after one that had none, or the reverse.
+
+Log lines: `fsr4fi: the pack in <folder> is ready: N pipelines in S s, for a WxH picture`, `fsr4fi: making the 2x frames at WxH from RWxRH depth and motion`, and one line the first time frames are left to the built-in interpolation for a reason (`the pack's pipelines are being built`, another picture size, another shape). A pack that cannot be used gives its reason (`plan.txt` line and what is wrong with it, a file of the wrong size, a pipeline the driver refused) and `fsr4fi: AMD's frame generation is off for this run`.
+
+What is tested where: the pack tools, the pack reader, the rule for which frames restart and the constant blocks have CPU tests (`fsr4fi-pack`, `fsr4fi-rewrite`, `fsr4fi-plan`, `fsr4fi-consts` in `tests/manifest.toml`). The Vulkan side has no automated test: which frames fit a pack, which of the caller's images a name is and the camera step kept between frames are in the two headers and tested there; making the images and pipelines and replaying the list is only run by the game.
+
+What was measured (one machine: RX 7900 XTX, RADV, Mesa 26.3.1, Linux; SDR, 2560x1440, FSR 4 upscaling at full scene resolution, `frame_gen = 2x`, a scripted walk in the first canyon, 100 to 135 s a run; Windows and other GPUs and drivers are untested):
+
+- every 2x frame was made by the pack's passes once it was ready (`by AMD FSR 4` equal to `made` in each `fg:` line), with 0 validation errors and no GPU fault in the kernel log over seven runs;
+- one made frame was written out with the two game frames around it (`DKB_FG_DUMP`): six patches of it (a wall's corner, the character, a bush, a doorway, the floor, a tree) each lay at half the motion between the two game frames, for example the floor 22 of 40 pixels along, and the HUD was whole. It was looked at once, scaled down; it was not compared with AMD's own library on the same frames, nor with the other generators on the same frames;
+- it costs more than the other two. At a 40 fps limit all three held 40 real and 80 shown frames a second. At a 60 fps limit two runs with these passes averaged 52.8 and 45.2 game frames a second with a 1% low of 29.2 and 27.4, against 55.3 and 40.0 for the built-in interpolation, 54.7 and 39.6 for FSR 3.1 and 57.7 and 38.8 with frame generation off. Set the frame limit to what the game holds with them;
+- with a warm `pipelines.cache` the 195 pipelines were ready in under a second; the first time they took 5.7 s in the game (46 s in a tool that built them with no driver cache at all);
+- a 1920x1080 picture with the 2560x1440 pack: one log line, and the built-in interpolation made every frame.
+
 ## Requirements
 
 Without these, no made frames are produced (one log line says why) and presentation is unchanged:
@@ -126,11 +156,11 @@ A skipped frame is shown as the game's frame alone.
 
 At 2x, every 5 seconds:
 
-`fg: 5.0 s: real R fps, shown S fps, made N (by AMD FSR 3.1 M, K of them with the frames without their HUD); skipped: no history A, hitch B, over refresh C, crop D; real cut short E; late >2 ms F`
+`fg: 5.0 s: real R fps, shown S fps, made N (by AMD FSR 3.1 M, by AMD FSR 4 M4, by DLSS Frame Generation G; K of them with the frames without their HUD); skipped: no history A, hitch B, over refresh C, crop D; real cut short E; late >2 ms F`
 
 - real: game frames per second.
 - shown: real plus made frames per second.
-- made: made frames in the period; by AMD FSR 3.1 and by DLSS Frame Generation: those AMD's passes (`frame_gen_by = fsr3`) and NVIDIA's feature (`frame_gen_by = dlss`) made, the rest the built-in interpolation; K: those of M that had the frames without their HUD.
+- made: made frames in the period; by AMD FSR 3.1, by AMD FSR 4 and by DLSS Frame Generation: those AMD's FSR 3.1 passes (`frame_gen_by = fsr3`), the passes of a pack (`frame_gen_by = fsr4`) and NVIDIA's feature (`frame_gen_by = dlss`) made, the rest the built-in interpolation; K: those of M that had the frames without their HUD.
 - skipped: made frames not produced, by reason (see above).
 - real cut short: the game's frame was flipped before its half-interval wait ended because a newer frame was already waiting.
 - late >2 ms: the game's frame flipped more than 2 ms after its due time.

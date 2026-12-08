@@ -46,8 +46,8 @@ KNOWN, SECTIONS, METAS = parse()
 MENU_SHORT_ROWS = {
     'PRESET': ('', 7, 7, 8, 'lowspec is not offered in the menu (docs/dkb-testing.md); it is last in the values so the '
                             '7 names keep matching the first 7'),
-    'FRAME_GEN_BY': ('#else', 3, 2, 3, 'off Windows the dlss choice is hidden: NVIDIA DLSS Frame Generation runs only '
-                                       'through D3D12 (vk_dlssg.cpp); the _WIN32 branch offers all 3'),
+    'FRAME_GEN_BY': ('#else', 4, 3, 4, 'off Windows the dlss choice is hidden: NVIDIA DLSS Frame Generation runs only '
+                                       'through D3D12 (vk_dlssg.cpp); the _WIN32 branch offers all 4'),
 }
 
 

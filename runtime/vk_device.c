@@ -463,6 +463,18 @@ typedef struct {
     VkPhysicalDevicePrimitiveTopologyListRestartFeaturesEXT lrs;
     VkPhysicalDeviceDescriptorBufferFeaturesEXT dbuf;
     VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT mdt;
+#ifdef VK_KHR_cooperative_matrix
+    VkPhysicalDeviceCooperativeMatrixFeaturesKHR coop;
+#endif
+#ifdef VK_NV_cooperative_matrix2
+    VkPhysicalDeviceCooperativeMatrix2FeaturesNV coop2;
+#endif
+#ifdef VK_EXT_shader_float8
+    VkPhysicalDeviceShaderFloat8FeaturesEXT float8;
+#endif
+#ifdef VK_EXT_shader_image_atomic_int64
+    VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT image_int64;
+#endif
 #ifdef VK_AMD_anti_lag
     VkPhysicalDeviceAntiLagFeaturesAMD antilag;
 #endif
@@ -476,7 +488,7 @@ static int create_device(void) {
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, NULL);
     VkExtensionProperties *ep = calloc(ne ? ne : 1, sizeof *ep);
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, ep);
-    enum { EXT_MAX = 51 };   // the last slot stays free for FSR 4's optional compute derivatives
+    enum { EXT_MAX = 55 };   // the last slot stays free for FSR 4's optional compute derivatives
     const char *ext[EXT_MAX];
     uint32_t n_ext = 0;
     for (size_t i = 0; i < sizeof k_required_ext / sizeof *k_required_ext; i++) ext[n_ext++] = k_required_ext[i];
@@ -551,6 +563,37 @@ static int create_device(void) {
     if (has_ext(ep, ne, VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME)) {
         ext[n_ext++] = VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME;
         CHAIN(mdt, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MUTABLE_DESCRIPTOR_TYPE_FEATURES_EXT);
+    }
+#endif
+    // frame_gen_by = fsr4 as the game starts (vk_fsr4fi.c): the passes of AMD's frame generation multiply cooperative
+    // matrices, so the extension and its feature are enabled, and only then: nothing else here uses them. The three
+    // after it are what the pack's shaders also declare (conversions between matrix types, 8-bit float matrices, a
+    // 64-bit integer image); each is enabled where the driver has it. RADV (Mesa 26.3) runs the passes with the first
+    // alone, which is the one vk_fsr4fi.c asks for.
+    int has_coop = 0;
+#ifdef VK_KHR_cooperative_matrix
+    if (vk_fsr4fi_wants_cooperative_matrix() && has_ext(ep, ne, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME)) {
+        has_coop = 1;
+        ext[n_ext++] = VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME;
+        CHAIN(coop, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR);
+#ifdef VK_NV_cooperative_matrix2
+        if (has_ext(ep, ne, VK_NV_COOPERATIVE_MATRIX_2_EXTENSION_NAME)) {
+            ext[n_ext++] = VK_NV_COOPERATIVE_MATRIX_2_EXTENSION_NAME;
+            CHAIN(coop2, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_2_FEATURES_NV);
+        }
+#endif
+#ifdef VK_EXT_shader_float8
+        if (has_ext(ep, ne, VK_EXT_SHADER_FLOAT8_EXTENSION_NAME)) {
+            ext[n_ext++] = VK_EXT_SHADER_FLOAT8_EXTENSION_NAME;
+            CHAIN(float8, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT);
+        }
+#endif
+#ifdef VK_EXT_shader_image_atomic_int64
+        if (has_ext(ep, ne, VK_EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME)) {
+            ext[n_ext++] = VK_EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME;
+            CHAIN(image_int64, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_IMAGE_ATOMIC_INT64_FEATURES_EXT);
+        }
+#endif
     }
 #endif
     if (has_ext(ep, ne, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) { g_vk.has_memory_budget = 1; ext[n_ext++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME; }
@@ -677,6 +720,11 @@ static int create_device(void) {
     if (g_vk.has_address_binding_report && !c->abr.reportAddressBinding) g_vk.has_address_binding_report = 0;
     if (g_vk.has_pipeline_exec_info && !c->pei.pipelineExecutableInfo) g_vk.has_pipeline_exec_info = 0;
     g_vk.has_buffer_device_address = c->f12.bufferDeviceAddress;
+    g_vk.has_cooperative_matrix = 0;
+#ifdef VK_KHR_cooperative_matrix
+    g_vk.has_cooperative_matrix = has_coop && c->coop.cooperativeMatrix;
+#endif
+    (void)has_coop;
     g_vk.has_astc_ldr = h->textureCompressionASTC_LDR;
     {
         const char *e = cfg_get("DKB_FEEDBACK");

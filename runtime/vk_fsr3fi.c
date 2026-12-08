@@ -430,10 +430,10 @@ int vk_fsr3fi_wanted(void) {
     return !strcmp(cfg_value("DKB_FRAME_GEN_BY"), "fsr3") && capable() && !G.failed;
 }
 
-// The frame's inputs are noted for AMD's interpolation, or for DLSS Frame Generation (vk_dlssg.cpp), which takes the
-// same depth, motion and picture before the HUD.
+// The frame's inputs are noted for AMD's interpolation, or for AMD's machine-learning frame generation (vk_fsr4fi.c)
+// or DLSS Frame Generation (vk_dlssg.cpp), which take the same depth, motion and picture before the HUD.
 static int inputs_wanted(void) {
-    return vk_fsr3fi_wanted() || vk_dlssg_wanted();
+    return vk_fsr3fi_wanted() || vk_fsr4fi_wanted() || vk_dlssg_wanted();
 }
 
 // The sampler, the counters, the constants buffer and the pipelines, once per device.
