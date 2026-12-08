@@ -595,7 +595,9 @@ static void display_main(void *arg) {
 // the two frames it stands between, as 0-before.png, 1-made-<who made it>.png and 2-after.png, so what a generator
 // made can be looked at and compared with another's at the same point of a scripted run. The three are copied into one
 // mapped buffer in the frame's own command buffer (fg_dump_record) and written out when the next frame has waited for
-// that command buffer's fence (fg_dump_write). SDR frames only: the files are 8-bit.
+// that command buffer's fence (fg_dump_write). Frames of the game's own HDR picture are written twice: the 10-bit
+// PQ words as they are (.a2b10g10r10, width x height little-endian words) and an sRGB picture of them
+// (vk_hdr_to_srgb8, what a screenshot of an HDR10 window gets).
 static struct {
     int asked;             // the setting has been read
     uint64_t at, count;    // which made frame is wanted (0: none), and how many were made so far
@@ -604,15 +606,18 @@ static struct {
     uint8_t *map;
     uint32_t w, h;
     int pending;           // copied by a command buffer that may not be done yet
+    int pq;                // the frames hold PQ code values in A2B10G10R10
     const char *who;
 } DU;
 
-static void fg_dump_record(VkCtx *c, VkCommandBuffer cb, int prev, int cur, uint32_t w, uint32_t h, const char *who) {
+static void fg_dump_record(VkCtx *c, VkCommandBuffer cb, int prev, int cur, uint32_t w, uint32_t h, int pq,
+                           const char *who) {
     if (!DU.asked) {
         const char *e = cfg_get("DKB_FG_DUMP");
         DU.asked = 1, DU.at = e ? strtoull(e, NULL, 10) : 0;
     }
     if (!DU.at || ++DU.count != DU.at) return;
+    DU.pq = pq;
     const VkDeviceSize one = (VkDeviceSize)w * h * 4;
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = 3 * one,
                              .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
@@ -643,6 +648,12 @@ static void fg_dump_write(VkCtx *c) {   // the command buffer that copied the fr
     for (int k = 0; k < 3; k++) {
         uint8_t *px = DU.map + (size_t)k * one;
         char path[96];
+        if (DU.pq) {
+            snprintf(path, sizeof path, "fg-dump/%llu-%s.a2b10g10r10", (unsigned long long)DU.at, part[k]);
+            FILE *raw = fopen(path, "wb");
+            if (raw) fwrite(px, 1, one, raw), fclose(raw);
+            vk_hdr_to_srgb8(px, px, one / 4, 0);   // in place: a pixel is read whole before it is written
+        }
         for (size_t i = 3; i < one; i += 4) px[i] = 255;   // the alpha is whatever the passes left
         snprintf(path, sizeof path, "fg-dump/%llu-%s%s%s.png", (unsigned long long)DU.at, part[k], k == 1 ? "-" : "",
                  k == 1 ? DU.who : "");
@@ -843,10 +854,11 @@ static int record(VkImage src, VkFormat fmt, int w, int h, const int crop[4], co
     int by_amd = 0, by_amd4 = 0, by_nv = 0, nv_hudless = 0;
     const int dlss = vk_dlssg_wanted();
     const int fsr4 = !dlss && vk_fsr4fi_wanted();
-    // AMD's and NVIDIA's passes take an SDR picture, so a PQ history (the game's own HDR picture) goes to the built-in
-    // interpolation.
+    // AMD FSR 3.1's and NVIDIA's passes take an SDR picture here, so with them a PQ history (the game's own HDR
+    // picture) goes to the built-in interpolation. The FSR 4 passes take it as it is (fsr4fi_consts.h, the frame
+    // block), for now as shown: the picture before the HUD is made for the SDR picture only.
     S.hudless_ok[cur] = 0;   // set below when this frame's picture without its HUD is made
-    if (!frames && any_made && !pq && (dlss || fsr4 || vk_fsr3fi_wanted())) {
+    if (!frames && any_made && (!pq || fsr4) && (dlss || fsr4 || vk_fsr3fi_wanted())) {
         if (fi && fi->valid) {
             // The frame without its HUD (shaders/fg_hudless.comp), from the upscaled picture copied before the game
             // drew its HUD into it (vk_fsr3fi_note_picture). The game's last draw scales that picture to the whole
@@ -854,7 +866,7 @@ static int record(VkImage src, VkFormat fmt, int w, int h, const int crop[4], co
             // and the one before, AMD's passes interpolate the scene alone and put the HUD back as it is shown;
             // without, they take the frames as shown.
             VkImageView hl = VK_NULL_HANDLE, hl_prev = VK_NULL_HANDLE;
-            if (fi->picture && cx == 0 && cy == 0 && cw == w && ch == h &&
+            if (!pq && fi->picture && cx == 0 && cy == 0 && cw == w && ch == h &&
                 fabs((double)fi->picture_w * ch - (double)fi->picture_h * cw) <= 0.01 * (double)fi->picture_w * ch &&
                 hudless_images(c, cb)) {
                 const float tol = 3.0f / 255.0f;   // the last draw's own rounding against this pass's
@@ -880,9 +892,10 @@ static int record(VkImage src, VkFormat fmt, int w, int h, const int crop[4], co
                 // this frame's picture before the HUD alone: the passes hold the one before, and restart when a frame
                 // has one and the frame before had none (fsr4fi_plan.h fsr4fi_step)
                 const int own = S.hudless_ok[cur];
-                by_amd4 = vk_fsr4fi_generate(cb, fi, HIST_FMT, S.hist[cur].img, S.hist[cur].view,
+                by_amd4 = vk_fsr4fi_generate(cb, fi, pq ? HIST_FMT_PQ : HIST_FMT, S.hist[cur].img, S.hist[cur].view,
                                              own ? S.hudless_img[cur].img : VK_NULL_HANDLE,
-                                             own ? S.hudless_img[cur].view : VK_NULL_HANDLE, S.made.view, uw, uh);
+                                             own ? S.hudless_img[cur].view : VK_NULL_HANDLE, S.made.view, uw, uh,
+                                             vk_hdr_peak_nits());
                 if (by_amd4 && own) S.hudless_used++;
             } else {
                 by_amd = vk_fsr3fi_generate(cb, fi, S.hist[cur].view, S.hist[prev].view, hl, hl_prev, S.made.view, uw, uh);
@@ -900,7 +913,7 @@ static int record(VkImage src, VkFormat fmt, int w, int h, const int crop[4], co
             say(SAY_NOT2X, "fg: frame_gen_by = fsr3, fsr4 or dlss makes one frame a game frame (frame_gen = 2x): with "
                            "this frame_gen the built-in interpolation makes the frames", 0);
         else
-            say(SAY_PQ, "fg: frame_gen_by = fsr3, fsr4 or dlss takes an SDR picture: with the game's own HDR picture "
+            say(SAY_PQ, "fg: frame_gen_by = fsr3 or dlss takes an SDR picture: with the game's own HDR picture "
                         "(hdr_native) the built-in interpolation makes the frames", 0);
     }
     if (by_amd) S.made_n++, S.by_fsr++;
@@ -934,8 +947,8 @@ static int record(VkImage src, VkFormat fmt, int w, int h, const int crop[4], co
                                     {0, 0, 0}, {uw, uh, 1}};
             vkCmdCopyImage(cb, S.hist[cur].img, G, st->frame[k].img, G, 1, &cp);
         }
-    if (!frames && !pq && any_made && !by_nv)   // DKB_FG_DUMP; NVIDIA's frame is copied in after this command buffer
-        fg_dump_record(c, cb, prev, cur, uw, uh, by_amd4 ? "fsr4" : by_amd ? "fsr3" : "builtin");
+    if (!frames && any_made && !by_nv)   // DKB_FG_DUMP; NVIDIA's frame is copied in after this command buffer
+        fg_dump_record(c, cb, prev, cur, uw, uh, pq, by_amd4 ? "fsr4" : by_amd ? "fsr3" : "builtin");
     // the last barrier orders later writes to the game's texture (the next submissions) after our blit's read of it, and
     // the display thread's blits of the set after its writes
     if (frames) full_barrier(cb);

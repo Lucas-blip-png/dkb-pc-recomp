@@ -37,7 +37,13 @@ typedef enum {
 
 // The bytes of a pixel in the image formats a pack may name, by their Vulkan numbers (VkFormat): R8G8_UNORM,
 // R8G8B8A8_UNORM, R16G16_SFLOAT, R32_SFLOAT and R32G32_UINT, which are the ones AMD's passes use. 0: not one of them.
-enum { FSR4FI_PICTURE_FORMAT = 37 };   // R8G8B8A8_UNORM: the caller's pictures, and so the image they are copied into
+// The caller's pictures: R8G8B8A8_UNORM, which the pack was recorded with, or A2B10G10R10_UNORM_PACK32 holding PQ code
+// values (the game's own HDR picture). AMD's library recorded the same operations for both; the one difference was the
+// format of the image the picture is copied into, which followed the picture's (fsr4fi_image_format).
+enum { FSR4FI_PICTURE_FORMAT = 37, FSR4FI_PICTURE_FORMAT_PQ = 64 };
+static inline int fsr4fi_picture_format_ok(uint32_t format) {
+    return format == (uint32_t)FSR4FI_PICTURE_FORMAT || format == (uint32_t)FSR4FI_PICTURE_FORMAT_PQ;
+}
 static inline uint32_t fsr4fi_format_bytes(uint32_t format) {
     return format == 16 ? 2 : format == 37 || format == 83 || format == 100 ? 4 : format == 101 ? 8 : 0;
 }
@@ -67,7 +73,9 @@ typedef struct {
 typedef struct {
     uint32_t out_w, out_h;
     uint32_t sampler_mag, sampler_min, sampler_address;   // VkFilter, VkFilter, VkSamplerAddressMode
-    struct { int present; uint32_t format, w, h; } image[FSR4FI_MAX_IMAGES];
+    // picture: the image holds a byte copy of one of the caller's pictures (a copy from one puts it there, and so
+    // does a copy from an image that holds one), so its format is the picture's on the frame, not the recorded one
+    struct { int present, picture; uint32_t format, w, h; } image[FSR4FI_MAX_IMAGES];
     uint64_t scratch_bytes, weights_bytes;
     char weights_file[FSR4FI_NAME], tensor_file[FSR4FI_NAME], data_file[FSR4FI_NAME];
     int data_image;                                       // the image data_file fills, -1 for none
@@ -331,6 +339,19 @@ static inline int fsr4fi_plan_parse(const char *text, size_t len, Fsr4fiPlan *ou
     if (!have_size || !have_sampler || !have_tensor || !have_scratch || !have_weights)
         FSR4FI_FAIL("the plan lacks its size, sampler, tensor block, scratch buffer or weights");
     if (!p->nops[0] || !p->nops[1]) FSR4FI_FAIL("the plan lacks one of its two lists (cut short?)");
+    // The images that hold a copy of a picture: the destinations of copies from the pictures, then of copies from
+    // those, until nothing changes (the lists run in turn for ever, so the order of the lines says nothing).
+    for (int changed = 1; changed;) {
+        changed = 0;
+        for (int l = 0; l < 2; l++)
+            for (int k = 0; k < p->nops[l]; k++) {
+                const Fsr4fiOp *o = &p->list[l][k];
+                if (o->op != FSR4FI_OP_COPY || p->image[o->b.image].picture) continue;
+                if (o->a.kind == FSR4FI_HPRESENT || o->a.kind == FSR4FI_HSCENE ||
+                    (o->a.kind == FSR4FI_IMAGE && p->image[o->a.image].picture))
+                    p->image[o->b.image].picture = 1, changed = 1;
+            }
+    }
     p->max_image = -1;
     for (int i = 0; i < FSR4FI_MAX_IMAGES; i++)
         if (p->image[i].present) p->max_image = i;
@@ -347,14 +368,20 @@ fail:
 // plan's). The passes scale the depth and the motion between the render size and the picture's, each axis by its own
 // ratio, so the 3D (rw x rh) must have the picture's shape: the two cross products, both in pixels squared, may differ
 // by a fiftieth (a render size is rounded to whole pixels). And the plan copies the picture into an image of its own
-// byte for byte, so the picture has that image's format.
+// byte for byte, which is made in either of the two picture formats (fsr4fi_image_format) and in no other.
 enum { FSR4FI_FITS = 0, FSR4FI_OTHER_SIZE, FSR4FI_OTHER_SHAPE, FSR4FI_OTHER_FORMAT };
 static inline int fsr4fi_frame_fits(const Fsr4fiPlan *p, uint32_t w, uint32_t h, uint32_t rw, uint32_t rh,
                                     uint32_t format) {
     const uint64_t a = (uint64_t)rw * h, b = (uint64_t)rh * w;
     if (!w || !h || w != p->out_w || h != p->out_h) return FSR4FI_OTHER_SIZE;
     if (!rw || !rh || (a > b ? a - b : b - a) > a / 50) return FSR4FI_OTHER_SHAPE;
-    return format == (uint32_t)FSR4FI_PICTURE_FORMAT ? FSR4FI_FITS : FSR4FI_OTHER_FORMAT;
+    return fsr4fi_picture_format_ok(format) ? FSR4FI_FITS : FSR4FI_OTHER_FORMAT;
+}
+
+// The format of one of the plan's images on a frame whose pictures have picture_format: the picture's for an image
+// that holds a copy of a picture, else the recorded one.
+static inline uint32_t fsr4fi_image_format(const Fsr4fiPlan *p, int image, uint32_t picture_format) {
+    return p->image[image].picture ? picture_format : p->image[image].format;
 }
 
 // Which of the caller's images a resource is on a frame with (has_hudless) or without a picture before the HUD:
@@ -376,8 +403,10 @@ static inline uint8_t fsr4fi_caller_image(uint8_t kind, int has_hudless) {
 //     history is then one frame short, so the next recorded frame restarts.
 //   - otherwise the frame's passes are recorded. It restarts (`reset` in the frame block, and the caller shows its own
 //     frame instead of ours) when nothing was recorded for the frame just before (the first frame, a gap, a jump in
-//     the sequence of noted frames), when the upscaler's own history restarted, or when a picture without the HUD is
-//     there now and was not before, or the reverse: the history picture would differ from this one by the HUD.
+//     the sequence of noted frames), when the upscaler's own history restarted, when a picture without the HUD is
+//     there now and was not before, or the reverse: the history picture would differ from this one by the HUD, or
+//     when the pictures' format is not the last recorded frame's (SDR to HDR or back): the history is in the other
+//     encoding, and in the other copy of the picture image.
 //   - the two lists alternate over the recorded frames, whatever happened between them: each list writes its own
 //     pair of work images and reads nothing of the other's.
 typedef struct {
@@ -385,6 +414,7 @@ typedef struct {
     int have_last;            // the frame just before was recorded
     int last_hudless;
     uint64_t last_sequence;
+    uint32_t last_format;
 } Fsr4fiSeq;
 typedef struct {
     int record;       // run the passes this frame
@@ -402,6 +432,7 @@ enum {
     FSR4FI_WHY_GAP,        // the frame's number does not follow the last recorded one's
     FSR4FI_WHY_UPSCALER,   // the caller asked for a restart (the upscaler's history restarted, no usable camera step)
     FSR4FI_WHY_HUD,        // a picture without the HUD is there now and was not before, or the reverse
+    FSR4FI_WHY_FORMAT,     // the pictures' format is not the last recorded frame's
     FSR4FI_WHY_COUNT
 };
 
@@ -412,7 +443,7 @@ static inline int fsr4fi_follows(const Fsr4fiSeq *s, uint64_t sequence) {
 }
 
 static inline Fsr4fiStep fsr4fi_step(Fsr4fiSeq *s, int ready, int size_ok, int upscaler_reset, int has_hudless,
-                                     uint64_t sequence) {
+                                     uint64_t sequence, uint32_t format) {
     Fsr4fiStep r = {0, 0, 0, 0, 0, FSR4FI_WHY_MADE};
     if (!ready || !size_ok) {
         s->have_last = 0;
@@ -422,11 +453,14 @@ static inline Fsr4fiStep fsr4fi_step(Fsr4fiSeq *s, int ready, int size_ok, int u
     r.record = 1;
     r.list = (int)(s->count & 1);
     r.count = s->count;
-    r.reset = !fsr4fi_follows(s, sequence) || upscaler_reset || !has_hudless != !s->last_hudless;
+    r.reset = !fsr4fi_follows(s, sequence) || upscaler_reset || !has_hudless != !s->last_hudless ||
+              format != s->last_format;
     r.generated = !r.reset;
     r.why = !s->have_last ? FSR4FI_WHY_FIRST : sequence != s->last_sequence + 1 ? FSR4FI_WHY_GAP
-            : upscaler_reset ? FSR4FI_WHY_UPSCALER : r.reset ? FSR4FI_WHY_HUD : FSR4FI_WHY_MADE;
+            : upscaler_reset ? FSR4FI_WHY_UPSCALER : !has_hudless != !s->last_hudless ? FSR4FI_WHY_HUD
+            : r.reset ? FSR4FI_WHY_FORMAT : FSR4FI_WHY_MADE;
     s->count++, s->have_last = 1, s->last_hudless = !!has_hudless, s->last_sequence = sequence;
+    s->last_format = format;
     return r;
 }
 

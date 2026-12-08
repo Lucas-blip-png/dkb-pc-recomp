@@ -47,6 +47,11 @@ static struct {
     Fsr4fiPlan plan;
     VkSampler sampler;
     Img image[FSR4FI_MAX_IMAGES];
+    // The images that hold a copy of a picture (the plan's `picture`) once more in the HDR picture's format: a frame
+    // uses the one of its pictures' format (fsr4fi_image_format), and fsr4fi_step restarts the passes when that
+    // changes, so neither is read with the other's content. have_pq: they were made.
+    Img image_pq[FSR4FI_MAX_IMAGES];
+    int have_pq;
     Pipe pipe[FSR4FI_MAX_PIPES];
     Buf scratch, weights, weights_stage, data_stage, ubo;
     // the constant blocks' places in the one uniform buffer: the pack's tensor block, then this frame's six
@@ -72,7 +77,7 @@ static struct {
     uint32_t why[FSR4FI_WHY_COUNT], why_n;   // the frames offered since the last log line, by fsr4fi_step's reason
 } G;
 
-enum { SAY_LOADING = 1, SAY_SIZE = 2, SAY_SHAPE = 4, SAY_FORMAT = 8, SAY_CAMERA = 16 };
+enum { SAY_LOADING = 1, SAY_SIZE = 2, SAY_SHAPE = 4, SAY_FORMAT = 8, SAY_CAMERA = 16, SAY_NOPQ = 32 };
 
 static void say(unsigned what, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 static void say(unsigned what, const char *fmt, ...) {
@@ -288,6 +293,8 @@ static void destroy_loaded(void) {
         for (int i = 0; i < FSR4FI_MAX_IMAGES; i++) {
             if (L.image[i].view) vkDestroyImageView(c->device, L.image[i].view, NULL);
             if (L.image[i].image) vmaDestroyImage(c->vma, L.image[i].image, L.image[i].alloc);
+            if (L.image_pq[i].view) vkDestroyImageView(c->device, L.image_pq[i].view, NULL);
+            if (L.image_pq[i].image) vmaDestroyImage(c->vma, L.image_pq[i].image, L.image_pq[i].alloc);
         }
         Buf *const bufs[] = {&L.scratch, &L.weights, &L.weights_stage, &L.data_stage, &L.ubo};
         for (size_t i = 0; i < sizeof bufs / sizeof bufs[0]; i++)
@@ -383,6 +390,11 @@ static int load(void) {
     for (int i = 0; i <= p->max_image; i++)
         if (p->image[i].present && !make_image(&L.image[i], (VkFormat)p->image[i].format, p->image[i].w, p->image[i].h))
             return 0;
+    // Without the HDR format's features here the pack still serves SDR pictures (generate says so once for an HDR one).
+    L.have_pq = 1;
+    for (int i = 0; i <= p->max_image && L.have_pq; i++)
+        if (p->image[i].present && p->image[i].picture)
+            L.have_pq = make_image(&L.image_pq[i], (VkFormat)FSR4FI_PICTURE_FORMAT_PQ, p->image[i].w, p->image[i].h);
 
     // The weights and the one image with content wait in mapped buffers; the first recorded frame copies them in.
     const VkBufferUsageFlags work = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -466,23 +478,25 @@ static void upload(VkCommandBuffer cb) {
     const Fsr4fiPlan *p = &L.plan;
     const VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     const VkClearColorValue zero = {{0}};
-    VkImageMemoryBarrier2 b[FSR4FI_MAX_IMAGES];
+    VkImageMemoryBarrier2 b[2 * FSR4FI_MAX_IMAGES];
+    VkImage every[2 * FSR4FI_MAX_IMAGES];   // the plan's images, and the HDR copies of the picture ones
     uint32_t n = 0;
-    for (int i = 0; i <= p->max_image; i++)
-        if (p->image[i].present)
-            b[n++] = (VkImageMemoryBarrier2){.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-                                             .dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-                                             .dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                                             .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-                                             .newLayout = VK_IMAGE_LAYOUT_GENERAL,
-                                             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                                             .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = L.image[i].image,
-                                             .subresourceRange = all};
+    for (int i = 0; i <= p->max_image; i++) {
+        if (p->image[i].present) every[n++] = L.image[i].image;
+        if (L.image_pq[i].image) every[n++] = L.image_pq[i].image;
+    }
+    for (uint32_t i = 0; i < n; i++)
+        b[i] = (VkImageMemoryBarrier2){.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                                       .dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                                       .dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                                       .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                       .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                       .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = every[i],
+                                       .subresourceRange = all};
     VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = n,
                            .pImageMemoryBarriers = b};
     vkCmdPipelineBarrier2(cb, &di);
-    for (int i = 0; i <= p->max_image; i++)
-        if (p->image[i].present) vkCmdClearColorImage(cb, L.image[i].image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &all);
+    for (uint32_t i = 0; i < n; i++) vkCmdClearColorImage(cb, every[i], VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &all);
     vkCmdFillBuffer(cb, L.scratch.buffer, 0, VK_WHOLE_SIZE, 0);
     const VkBufferCopy whole = {0, 0, p->weights_bytes};
     vkCmdCopyBuffer(cb, L.weights_stage.buffer, L.weights.buffer, 1, &whole);
@@ -534,7 +548,7 @@ static void timer_mark(VkCommandBuffer cb, uint32_t which) {
 
 int vk_fsr4fi_generate(VkCommandBuffer cb, const VkFiInputs *in, VkFormat picture_format, VkImage color_image,
                        VkImageView color, VkImage hudless_image, VkImageView hudless, VkImageView out, uint32_t width,
-                       uint32_t height) {
+                       uint32_t height, float pq_peak_nits) {
     if (!vk_fsr4fi_wanted()) return 0;
     if (!in || !in->valid || !in->depth || !in->motion || !color_image || !color || !out) return 0;
     if (!width || !height || !in->render_width || !in->render_height) return 0;
@@ -565,9 +579,14 @@ int vk_fsr4fi_generate(VkCommandBuffer cb, const VkFiInputs *in, VkFormat pictur
             say(SAY_SHAPE, "the 3D (%ux%u) is not the picture's shape (%ux%u)", in->render_width, in->render_height,
                 width, height);
         else if (fits == FSR4FI_OTHER_FORMAT)
-            say(SAY_FORMAT, "the picture's format is %d, not the one the pack's passes copy (%d)", (int)picture_format,
-                (int)FSR4FI_PICTURE_FORMAT);
+            say(SAY_FORMAT, "the picture's format is %d, not one the passes take (%d, or %d for an HDR picture)",
+                (int)picture_format, (int)FSR4FI_PICTURE_FORMAT, (int)FSR4FI_PICTURE_FORMAT_PQ);
         size_ok = fits == FSR4FI_FITS;
+        if (size_ok && picture_format == (VkFormat)FSR4FI_PICTURE_FORMAT_PQ && !L.have_pq) {
+            say(SAY_NOPQ, "the HDR picture's format (%d) cannot be a storage and sampled image here",
+                (int)picture_format);
+            size_ok = 0;
+        }
     }
     // The camera's step from the frame before is the upscaler's own, absent on the frame its history restarts on
     // (fsr4fi_consts.h, "the camera steps", has the rules). One that cannot be inverted makes the frame a restart.
@@ -577,7 +596,7 @@ int vk_fsr4fi_generate(VkCommandBuffer cb, const VkFiInputs *in, VkFormat pictur
     const int camera_ok = fsr4fi_cam_block(&G.cam, follows, to_prev, width, height, fwdmv);
     if (!camera_ok && ready && size_ok) say(SAY_CAMERA, "a frame's camera step could not be inverted");
     const Fsr4fiStep step = fsr4fi_step(&G.seq, ready, size_ok, in->reset || !camera_ok, hudless != VK_NULL_HANDLE,
-                                        in->sequence);
+                                        in->sequence, (uint32_t)picture_format);
     fsr4fi_cam_next(&G.cam, step.record, to_prev, camera_ok);
     // Where the frames went, one line every WHY_EVERY offered frames, and only when some were not generated.
     enum { WHY_EVERY = 600 };
@@ -587,9 +606,9 @@ int vk_fsr4fi_generate(VkCommandBuffer cb, const VkFiInputs *in, VkFormat pictur
             rt_log("fsr4fi: of the last %u frames with depth and motion %u were generated; the others: pipelines not "
                    "built %u, not fitting the pack %u, after a frame that was not recorded %u, after a frame without "
                    "depth and motion %u, the upscaler's history restarted or no camera step %u, the picture before "
-                   "the HUD came or went %u", G.why_n, G.why[FSR4FI_WHY_MADE], G.why[FSR4FI_WHY_UNREADY],
-                   G.why[FSR4FI_WHY_SIZE], G.why[FSR4FI_WHY_FIRST], G.why[FSR4FI_WHY_GAP], G.why[FSR4FI_WHY_UPSCALER],
-                   G.why[FSR4FI_WHY_HUD]);
+                   "the HUD came or went %u, the pictures' format changed %u", G.why_n, G.why[FSR4FI_WHY_MADE],
+                   G.why[FSR4FI_WHY_UNREADY], G.why[FSR4FI_WHY_SIZE], G.why[FSR4FI_WHY_FIRST], G.why[FSR4FI_WHY_GAP],
+                   G.why[FSR4FI_WHY_UPSCALER], G.why[FSR4FI_WHY_HUD], G.why[FSR4FI_WHY_FORMAT]);
         memset(G.why, 0, sizeof G.why), G.why_n = 0;
     }
     if (!step.record) return 0;
@@ -601,7 +620,8 @@ int vk_fsr4fi_generate(VkCommandBuffer cb, const VkFiInputs *in, VkFormat pictur
     }
     const Fsr4fiFrame f = {.render_w = in->render_width, .render_h = in->render_height, .out_w = width, .out_h = height,
                            .reset = step.reset, .has_hudless = hudless != VK_NULL_HANDLE,
-                           .count = (uint32_t)step.count};
+                           .count = (uint32_t)step.count,
+                           .pq_peak_nits = picture_format == (VkFormat)FSR4FI_PICTURE_FORMAT_PQ ? pq_peak_nits : 0.0f};
     uint8_t *const ubo = L.ubo.map;
     fsr4fi_frame_block(&f, ubo + L.at_frame);
     fsr4fi_dilate_block(&f, ubo + L.at_dilate);
@@ -612,6 +632,11 @@ int vk_fsr4fi_generate(VkCommandBuffer cb, const VkFiInputs *in, VkFormat pictur
     // The caller's images by the plan's names: fsr4fi_caller_image says which one a name is on this frame.
     const int has_hudless = hudless != VK_NULL_HANDLE;
     const VkImageLayout GEN = VK_IMAGE_LAYOUT_GENERAL;
+    // this frame's copy of each of the plan's images: the HDR one for a picture image on an HDR frame
+    const Img *img[FSR4FI_MAX_IMAGES];
+    for (int i = 0; i < FSR4FI_MAX_IMAGES; i++)
+        img[i] = fsr4fi_image_format(p, i, (uint32_t)picture_format) != p->image[i].format ? &L.image_pq[i]
+                                                                                           : &L.image[i];
     const Fsr4fiOp *ops = p->list[step.list];
     timer_read();
     full_barrier(cb);   // the first timestamp after what the caller recorded before
@@ -623,15 +648,15 @@ int vk_fsr4fi_generate(VkCommandBuffer cb, const VkFiInputs *in, VkFormat pictur
         if (o->op == FSR4FI_OP_CLEAR) {
             const VkClearColorValue zero = {{0}};
             const VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            vkCmdClearColorImage(cb, L.image[o->a.image].image, GEN, &zero, 1, &all);
+            vkCmdClearColorImage(cb, img[o->a.image]->image, GEN, &zero, 1, &all);
         } else if (o->op == FSR4FI_OP_COPY) {
             // fsr4fi_plan_parse: the destination is one of the plan's images, the source one of them or a picture
             const uint8_t from = fsr4fi_caller_image(o->a.kind, has_hudless);
-            const VkImage src = from == FSR4FI_IMAGE ? L.image[o->a.kind == FSR4FI_HUI ? p->ui_image : o->a.image].image
+            const VkImage src = from == FSR4FI_IMAGE ? img[o->a.kind == FSR4FI_HUI ? p->ui_image : o->a.image]->image
                               : from == FSR4FI_HSCENE ? hudless_image : color_image;
             const VkImageCopy r = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0},
                                    {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {o->w, o->h, 1}};
-            vkCmdCopyImage(cb, src, GEN, L.image[o->b.image].image, GEN, 1, &r);
+            vkCmdCopyImage(cb, src, GEN, img[o->b.image]->image, GEN, 1, &r);
         } else {
             VkDescriptorImageInfo images[FSR4FI_MAX_BINDS];
             VkDescriptorBufferInfo buffers[FSR4FI_MAX_BINDS];
@@ -646,7 +671,7 @@ int vk_fsr4fi_generate(VkCommandBuffer cb, const VkFiInputs *in, VkFormat pictur
                 VkDeviceSize at = 0, bytes = VK_WHOLE_SIZE;
                 switch (fsr4fi_caller_image(res.kind, has_hudless)) {
                 // one of the plan's own, or for HUI the one its standin line names (plan_parse: it is there)
-                case FSR4FI_IMAGE: view = L.image[res.kind == FSR4FI_HUI ? p->ui_image : res.image].view; break;
+                case FSR4FI_IMAGE: view = img[res.kind == FSR4FI_HUI ? p->ui_image : res.image]->view; break;
                 case FSR4FI_HPRESENT: view = color; break;
                 case FSR4FI_HDEPTH: view = in->depth; break;
                 case FSR4FI_HMOTION: view = in->motion; break;

@@ -272,6 +272,7 @@ int vk_hdr_record(VkCommandBuffer cb, VkImage dst, VkImageView dst_view, VkForma
 VkImageView vk_hdr_ui_target(VkCommandBuffer cb, uint32_t w, uint32_t h);
 void vk_hdr_ui_compose(VkCommandBuffer cb, VkImageView dst_view, VkFormat fmt, uint32_t w, uint32_t h);
 void vk_hdr_to_srgb8(const uint8_t *in, uint8_t *out, size_t px, int a2r);
+float vk_hdr_peak_nits(void);   // hdr_peak_nits, the display's peak
 float vk_hdr_game_nits(void);   // hdr_game_nits, the paper white (vk_framegen.c compares the HDR picture by it)
 void vk_hdr_release(void);   // before the device goes away
 void vk_present_flip(void);
@@ -800,11 +801,13 @@ int vk_fsr3_camera_factors(const float p[16], float f[4]);
 // width x height, format picture_format, GENERAL) into `out` (as for vk_fsr3fi_generate); hudless, hudless_image: the
 // same frame before the game's HUD, or NULL for none. The passes keep the frame before themselves. 1 when it made the
 // frame; 0 when not (not wanted, the pack still loading, another size, a restart), which leaves it to the caller.
+// picture_format: R8G8B8A8_UNORM, or A2B10G10R10_UNORM_PACK32 for pictures of PQ code values (the hudless one too),
+// with pq_peak_nits the display's peak.
 int vk_fsr4fi_wanted(void);
 int vk_fsr4fi_wants_cooperative_matrix(void);
 int vk_fsr4fi_generate(VkCommandBuffer cb, const VkFiInputs *in, VkFormat picture_format, VkImage color_image,
                        VkImageView color, VkImage hudless_image, VkImageView hudless, VkImageView out, uint32_t width,
-                       uint32_t height);
+                       uint32_t height, float pq_peak_nits);
 void vk_fsr4fi_release(void);   // device idle, before it goes away
 
 // FSR 3.1 in place of the game's upscaler (vk_fsr3.c, upscaler = fsr3), over the inputs above. vk_fsr3_wanted: the

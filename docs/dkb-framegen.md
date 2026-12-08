@@ -60,7 +60,7 @@ The depth and motion are the temporal upscaler's: `vk_dlss.c` `vk_temporal_input
 - a temporal upscaler drew this frame's 3D (`upscaler = dlss`, `fsr3` or `fsr4`, with the 3D below the output size, so that a scene was noted at the input size), and the projection is a perspective one;
 - the GPU has push descriptors, storage images without a format and the subgroup arithmetic and quad operations the passes need (the log says what is missing);
 - the history is there: the first frame after a gap, a resize or a camera cut is made by the built-in interpolation, as is any frame the passes refuse (a picture whose shape is not the 3D's).
-- the history is an SDR picture: AMD's passes read 8-bit colour, so with the game's own HDR picture (`hdr_native`, a PQ history) the built-in interpolation makes the frame, which works on the PQ code values (`vk_framegen.c` `record`);
+- the game's own HDR picture (`hdr_native`, a PQ history): AMD FSR 3.1's and NVIDIA's passes read an SDR picture here, so with `frame_gen_by = fsr3` or `dlss` the built-in interpolation makes the frame, which works on the PQ code values (`vk_framegen.c` `record`). The FSR 4 passes take the HDR picture as it is, with the same pack: AMD's library, given a 10-bit PQ picture, recorded the same shaders and operations as for an SDR one, with the picture's copy in the 10-bit format and two constants changed (the transfer function, and the peak luminance, here `hdr_peak_nits`). There the frames go in as shown, without the picture before the HUD (that picture is rebuilt for the SDR encoding only), so HUD text over moving scenery can wobble slightly in a made frame;
 
 Otherwise the built-in frame is made, with no other change to frame generation.
 

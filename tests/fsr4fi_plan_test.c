@@ -71,7 +71,7 @@ static int refused(int at, const char *with, const char *words) {
 }
 
 // The frame rule's reference: the whole history is kept, and a frame is decided by looking back at it.
-typedef struct { int ready, size_ok, upscaler_reset, hudless; uint64_t sequence; } Event;
+typedef struct { int ready, size_ok, upscaler_reset, hudless; uint64_t sequence; uint32_t format; } Event;
 static Fsr4fiStep reference(const Event *e, int n) {   // the step of event n - 1
     Fsr4fiStep r = {0, 0, 0, 0, 0, FSR4FI_WHY_MADE};
     const Event *now = &e[n - 1], *before = n > 1 ? &e[n - 2] : NULL;
@@ -82,13 +82,14 @@ static Fsr4fiStep reference(const Event *e, int n) {   // the step of event n - 
     r.record = 1, r.list = recorded_before % 2, r.count = (uint64_t)recorded_before;
     int before_recorded = before && before->ready && before->size_ok;
     r.reset = !before_recorded || now->upscaler_reset || now->sequence != before->sequence + 1 ||
-              (now->hudless != 0) != (before->hudless != 0);
+              (now->hudless != 0) != (before->hudless != 0) || now->format != before->format;
     r.generated = !r.reset;
     // the reason is the first that holds, in the enum's order; a generated frame has none
     if (!before_recorded) r.why = FSR4FI_WHY_FIRST;
     else if (now->sequence != before->sequence + 1) r.why = FSR4FI_WHY_GAP;
     else if (now->upscaler_reset) r.why = FSR4FI_WHY_UPSCALER;
     else if ((now->hudless != 0) != (before->hudless != 0)) r.why = FSR4FI_WHY_HUD;
+    else if (now->format != before->format) r.why = FSR4FI_WHY_FORMAT;
     return r;
 }
 
@@ -144,6 +145,11 @@ int main(int argc, char **argv) {
         CHECK(o[3].bind[7].res.kind == FSR4FI_TENSOR && o[3].bind[7].binding == 257);
         CHECK(o[4].op == FSR4FI_OP_COPY && o[4].a.kind == FSR4FI_HSCENE && o[4].b.image == 10 && o[4].w == 24);
         CHECK(p.list[1][2].bind[3].res.kind == FSR4FI_IMAGE && p.list[1][2].bind[3].res.image == 13);
+        // the one image the pictures are copied into follows the picture's format; the others keep their own
+        CHECK(p.image[10].picture && !p.image[2].picture && !p.image[5].picture && !p.image[6].picture &&
+              !p.image[12].picture && !p.image[13].picture);
+        CHECK(fsr4fi_image_format(&p, 10, 37) == 37 && fsr4fi_image_format(&p, 10, 64) == 64);
+        CHECK(fsr4fi_image_format(&p, 5, 64) == 101 && fsr4fi_image_format(&p, 13, 64) == 37);
         CHECK(p.list[1][3].a.kind == FSR4FI_HPRESENT);
     }
     fsr4fi_plan_free(&p);
@@ -266,6 +272,17 @@ int main(int argc, char **argv) {
         CHECK(ok > 0 && ok < 40);   // only cuts inside the last line or two still make a whole plan
     }
 
+    {   // a copy out of the picture's image makes its destination one too, wherever the line stands: here before the
+        // copy that fills I10, and in the other list
+        size_t m = plan(20, "copy I10 I13 1 1");
+        CHECK(fsr4fi_plan_parse(text, m, &p, err));
+        CHECK(p.image[10].picture && p.image[13].picture && !p.image[5].picture && !p.image[6].picture);
+        fsr4fi_plan_free(&p);
+        m = plan(25, "copy I10 I13 1 1");
+        CHECK(fsr4fi_plan_parse(text, m, &p, err));
+        CHECK(p.image[10].picture && p.image[13].picture && !p.image[6].picture);
+        fsr4fi_plan_free(&p);
+    }
     // ---- which frames fit the pack, and which image a name is
     {
         Fsr4fiPlan q = {.out_w = 2560, .out_h = 1440};
@@ -280,7 +297,11 @@ int main(int argc, char **argv) {
         CHECK(fsr4fi_frame_fits(&q, 2560, 1440, 0, 960, 37) == FSR4FI_OTHER_SHAPE);
         CHECK(fsr4fi_frame_fits(&q, 2560, 1440, 1706, 0, 37) == FSR4FI_OTHER_SHAPE);
         CHECK(fsr4fi_frame_fits(&q, 2560, 1440, 2560, 1440, 44) == FSR4FI_OTHER_FORMAT);  // BGRA: the copy would swap
-        CHECK(fsr4fi_frame_fits(&q, 2560, 1440, 2560, 1440, 64) == FSR4FI_OTHER_FORMAT);  // the 10-bit HDR picture
+        CHECK(fsr4fi_frame_fits(&q, 2560, 1440, 2560, 1440, 64) == FSR4FI_FITS);          // the 10-bit HDR picture
+        CHECK(fsr4fi_frame_fits(&q, 2560, 1440, 2560, 1440, 58) == FSR4FI_OTHER_FORMAT);  // A2R10G10B10: swapped
+        CHECK(fsr4fi_frame_fits(&q, 2560, 1440, 2560, 1440, 0) == FSR4FI_OTHER_FORMAT);
+        CHECK(fsr4fi_frame_fits(&q, 1920, 1080, 1920, 1080, 64) == FSR4FI_OTHER_SIZE);
+        CHECK(fsr4fi_picture_format_ok(37) && fsr4fi_picture_format_ok(64) && !fsr4fi_picture_format_ok(44));
         // the fiftieth: 2560x1440 against a render height one step either side of the edge (1440 * 51 / 50 = 1468.8)
         CHECK(fsr4fi_frame_fits(&q, 2560, 1440, 2560, 1468, 37) == FSR4FI_FITS);
         CHECK(fsr4fi_frame_fits(&q, 2560, 1440, 2560, 1469, 37) == FSR4FI_OTHER_SHAPE);
@@ -322,9 +343,9 @@ int main(int argc, char **argv) {
     {   // fsr4fi_follows: only the number right after a recorded frame's
         Fsr4fiSeq q = {0};
         CHECK(!fsr4fi_follows(&q, 1) && !fsr4fi_follows(&q, 0));
-        fsr4fi_step(&q, 1, 1, 0, 0, 7);
+        fsr4fi_step(&q, 1, 1, 0, 0, 7, 37);
         CHECK(fsr4fi_follows(&q, 8) && !fsr4fi_follows(&q, 7) && !fsr4fi_follows(&q, 9) && !fsr4fi_follows(&q, 6));
-        fsr4fi_step(&q, 0, 1, 0, 0, 8);   // not recorded
+        fsr4fi_step(&q, 0, 1, 0, 0, 8, 37);   // not recorded
         CHECK(!fsr4fi_follows(&q, 9) && !fsr4fi_follows(&q, 8));
     }
     // ---- the frame rule: the case table, one row each (previous frame -> this frame)
@@ -332,51 +353,66 @@ int main(int argc, char **argv) {
         Fsr4fiSeq s = {0};
         Fsr4fiStep r;
         // none (the first) -> good: recorded with reset, not shown, list 0
-        r = fsr4fi_step(&s, 1, 1, 0, 0, 100);
+        r = fsr4fi_step(&s, 1, 1, 0, 0, 100, 37);
         CHECK(r.record && r.reset && !r.generated && r.list == 0 && r.count == 0);
         // recorded -> good: recorded, shown, the other list
-        r = fsr4fi_step(&s, 1, 1, 0, 0, 101);
+        r = fsr4fi_step(&s, 1, 1, 0, 0, 101, 37);
         CHECK(r.record && !r.reset && r.generated && r.list == 1 && r.count == 1);
         // recorded -> the upscaler restarted: recorded with reset, not shown, the other list
-        r = fsr4fi_step(&s, 1, 1, 1, 0, 102);
+        r = fsr4fi_step(&s, 1, 1, 1, 0, 102, 37);
         CHECK(r.record && r.reset && !r.generated && r.list == 0);
-        r = fsr4fi_step(&s, 1, 1, 0, 0, 103);
+        r = fsr4fi_step(&s, 1, 1, 0, 0, 103, 37);
         CHECK(r.record && r.generated && r.list == 1);
         // recorded -> another size: not recorded, and the lists stay where they were
-        r = fsr4fi_step(&s, 1, 0, 0, 0, 104);
+        r = fsr4fi_step(&s, 1, 0, 0, 0, 104, 37);
         CHECK(!r.record && !r.generated && !r.reset);
         // not recorded -> good: recorded with reset, the other list than the last recorded one
-        r = fsr4fi_step(&s, 1, 1, 0, 0, 105);
+        r = fsr4fi_step(&s, 1, 1, 0, 0, 105, 37);
         CHECK(r.record && r.reset && !r.generated && r.list == 0 && r.count == 4);
-        r = fsr4fi_step(&s, 1, 1, 0, 0, 106);
+        r = fsr4fi_step(&s, 1, 1, 0, 0, 106, 37);
         CHECK(r.generated && r.list == 1);
         // recorded -> the pipelines are not ready: not recorded; then a restart
-        r = fsr4fi_step(&s, 0, 1, 0, 0, 107);
+        r = fsr4fi_step(&s, 0, 1, 0, 0, 107, 37);
         CHECK(!r.record && !r.generated);
-        r = fsr4fi_step(&s, 1, 1, 0, 0, 108);
+        r = fsr4fi_step(&s, 1, 1, 0, 0, 108, 37);
         CHECK(r.record && r.reset && r.list == 0);
         // recorded without a HUD-less picture -> with one, and back: a restart each time, then shown again
-        r = fsr4fi_step(&s, 1, 1, 0, 1, 109);
+        r = fsr4fi_step(&s, 1, 1, 0, 1, 109, 37);
         CHECK(r.record && r.reset && !r.generated && r.list == 1);
-        r = fsr4fi_step(&s, 1, 1, 0, 2, 110);     // any non-zero value is "has one"
+        r = fsr4fi_step(&s, 1, 1, 0, 2, 110, 37);     // any non-zero value is "has one"
         CHECK(r.generated && r.list == 0);
-        r = fsr4fi_step(&s, 1, 1, 0, 0, 111);
+        r = fsr4fi_step(&s, 1, 1, 0, 0, 111, 37);
         CHECK(r.record && r.reset && !r.generated);
-        r = fsr4fi_step(&s, 1, 1, 0, 0, 112);
+        r = fsr4fi_step(&s, 1, 1, 0, 0, 112, 37);
         CHECK(r.generated);
         // recorded -> the sequence jumped (a frame was noted and never came here), or went back: a restart
-        r = fsr4fi_step(&s, 1, 1, 0, 0, 114);
+        r = fsr4fi_step(&s, 1, 1, 0, 0, 114, 37);
         CHECK(r.record && r.reset && !r.generated);
-        r = fsr4fi_step(&s, 1, 1, 0, 0, 114);
+        r = fsr4fi_step(&s, 1, 1, 0, 0, 114, 37);
         CHECK(r.record && r.reset);
-        r = fsr4fi_step(&s, 1, 1, 0, 0, 113);
+        r = fsr4fi_step(&s, 1, 1, 0, 0, 113, 37);
         CHECK(r.record && r.reset);
-        r = fsr4fi_step(&s, 1, 1, 0, 0, 114);
+        r = fsr4fi_step(&s, 1, 1, 0, 0, 114, 37);
+        CHECK(r.generated);
+        // the pictures' format: SDR -> HDR and HDR -> SDR are restarts with their own reason, HDR -> HDR is not
+        r = fsr4fi_step(&s, 1, 1, 0, 0, 115, 64);
+        CHECK(r.record && r.reset && !r.generated && r.why == FSR4FI_WHY_FORMAT);
+        r = fsr4fi_step(&s, 1, 1, 0, 0, 116, 64);
+        CHECK(r.generated && r.why == FSR4FI_WHY_MADE);
+        r = fsr4fi_step(&s, 1, 1, 0, 0, 117, 37);
+        CHECK(r.record && r.reset && r.why == FSR4FI_WHY_FORMAT);
+        r = fsr4fi_step(&s, 1, 1, 0, 0, 118, 37);
+        CHECK(r.generated);
+        // a frame that was not recorded between two formats: the reason is the earlier one in the enum's order
+        fsr4fi_step(&s, 0, 1, 0, 0, 119, 37);
+        r = fsr4fi_step(&s, 1, 1, 0, 0, 120, 64);
+        CHECK(r.reset && r.why == FSR4FI_WHY_FIRST);
+        r = fsr4fi_step(&s, 1, 1, 0, 0, 121, 64);
         CHECK(r.generated);
         // the sequence wraps: the frame after the largest number is 0
         s = (Fsr4fiSeq){0};
-        fsr4fi_step(&s, 1, 1, 0, 0, UINT64_MAX);
-        r = fsr4fi_step(&s, 1, 1, 0, 0, 0);
+        fsr4fi_step(&s, 1, 1, 0, 0, UINT64_MAX, 37);
+        r = fsr4fi_step(&s, 1, 1, 0, 0, 0, 37);
         CHECK(r.generated);
     }
     // random runs against the reference that looks back over the whole history
@@ -386,12 +422,14 @@ int main(int argc, char **argv) {
         Fsr4fiSeq s = {0};
         uint64_t seq = (uint64_t)rand();
         int hud = rand() & 1, bad = 0;
+        uint32_t fmt = rand() & 1 ? 37 : 64;
         for (int i = 0; i < 50 && !bad; i++) {
             seq += rand() % 12 ? 1 : (uint64_t)(rand() % 4);   // mostly the next frame; sometimes the same or a jump
             if (rand() % 9 == 0) hud = !hud;
-            e[i] = (Event){rand() % 10 != 0, rand() % 10 != 0, rand() % 12 == 0, hud, seq};
+            if (rand() % 9 == 0) fmt = fmt == 37 ? 64 : 37;
+            e[i] = (Event){rand() % 10 != 0, rand() % 10 != 0, rand() % 12 == 0, hud, seq, fmt};
             Fsr4fiStep got = fsr4fi_step(&s, e[i].ready, e[i].size_ok, e[i].upscaler_reset, e[i].hudless,
-                                         e[i].sequence);
+                                         e[i].sequence, e[i].format);
             bad = !same(got, reference(e, i + 1));
         }
         if (bad) { CHECK(!"the frame rule differs from the reference"); break; }
