@@ -392,7 +392,18 @@ typedef struct {
     int list;         // which of the plan's two lists
     int generated;    // the passes' output is a frame to show
     uint64_t count;   // the frame's number among the recorded ones (the frame block's count)
+    int why;          // FSR4FI_WHY_*: why this frame is not a generated one (the first that holds, in the enum's order)
 } Fsr4fiStep;
+enum {
+    FSR4FI_WHY_MADE,       // it is generated
+    FSR4FI_WHY_UNREADY,    // the pipelines are not built
+    FSR4FI_WHY_SIZE,       // the frame does not fit the pack
+    FSR4FI_WHY_FIRST,      // nothing was recorded before, or the last recorded frame was not recorded (first, unfit)
+    FSR4FI_WHY_GAP,        // the frame's number does not follow the last recorded one's
+    FSR4FI_WHY_UPSCALER,   // the caller asked for a restart (the upscaler's history restarted, no usable camera step)
+    FSR4FI_WHY_HUD,        // a picture without the HUD is there now and was not before, or the reverse
+    FSR4FI_WHY_COUNT
+};
 
 // Whether the frame with this sequence number comes right after the last recorded one: that one was the frame just
 // before, by the numbers the frames' inputs carry (fi_sequence.h).
@@ -402,9 +413,10 @@ static inline int fsr4fi_follows(const Fsr4fiSeq *s, uint64_t sequence) {
 
 static inline Fsr4fiStep fsr4fi_step(Fsr4fiSeq *s, int ready, int size_ok, int upscaler_reset, int has_hudless,
                                      uint64_t sequence) {
-    Fsr4fiStep r = {0, 0, 0, 0, 0};
+    Fsr4fiStep r = {0, 0, 0, 0, 0, FSR4FI_WHY_MADE};
     if (!ready || !size_ok) {
         s->have_last = 0;
+        r.why = !ready ? FSR4FI_WHY_UNREADY : FSR4FI_WHY_SIZE;
         return r;
     }
     r.record = 1;
@@ -412,6 +424,8 @@ static inline Fsr4fiStep fsr4fi_step(Fsr4fiSeq *s, int ready, int size_ok, int u
     r.count = s->count;
     r.reset = !fsr4fi_follows(s, sequence) || upscaler_reset || !has_hudless != !s->last_hudless;
     r.generated = !r.reset;
+    r.why = !s->have_last ? FSR4FI_WHY_FIRST : sequence != s->last_sequence + 1 ? FSR4FI_WHY_GAP
+            : upscaler_reset ? FSR4FI_WHY_UPSCALER : r.reset ? FSR4FI_WHY_HUD : FSR4FI_WHY_MADE;
     s->count++, s->have_last = 1, s->last_hudless = !!has_hudless, s->last_sequence = sequence;
     return r;
 }

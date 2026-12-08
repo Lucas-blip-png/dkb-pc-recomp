@@ -129,14 +129,16 @@ static struct {
     uint64_t last_at;     // when the previous job reached vk_fg_record; 0 = none
     int64_t interval;     // the game's frame interval, fg_pace_interval
     // the 5 s log
-    uint64_t t0, real, made_n, by_fsr, by_fsr4, by_dlss, hudless_used, no_hist, hitch, over, crop, cut, late, set_waits;
+    uint64_t t0, real, made_n, by_fsr, by_fsr4, by_dlss, no_inputs, hudless_used, no_hist, hitch, over, crop, cut, late,
+        set_waits;
 } S;
 // S and the images are touched by vk_fg_record (the present thread) and vk_fg_release (the exit, under vk_present.c's g_pl
 // first: that order everywhere), so each holds this lock for its whole run; vk_fg_show copies what it needs and presents
 // without it. The display thread reads a set only between its queueing and its busy flag going down, and takes neither
 // this lock nor S.
 static PlatMutex fgl = PLAT_MUTEX_INIT;
-enum { SAY_HDR = 1, SAY_MODE = 2, SAY_GAME = 4, SAY_FMT = 8, SAY_BLIT = 16, SAY_NOFI = 64 };
+enum { SAY_HDR = 1, SAY_MODE = 2, SAY_GAME = 4, SAY_FMT = 8, SAY_BLIT = 16, SAY_NOFI = 64, SAY_NOT2X = 128,
+       SAY_PQ = 256 };
 
 // The display thread's queue: the sets made and not yet taken, in order (D.mu, signalled on D.cv). dead is set by
 // vk_fg_release under the present lock, and the display thread reads it under that lock before each present, so it
@@ -494,10 +496,11 @@ static void log_stats(uint64_t now) {
     else
         rt_log("fg: %.1f s: real %.1f fps, shown %.1f fps, made %u (by AMD FSR 3.1 %u, by AMD FSR 4 %u, by DLSS Frame Generation %u; "
                "%u of them with the frames without their HUD); skipped: no history %u, hitch %u, over refresh %u, "
-               "crop %u; real cut short %u; late >2 ms %u",
+               "crop %u; real cut short %u; late >2 ms %u; without depth and motion %u",
                s, (double)S.real / s, (double)(S.real + S.made_n) / s, (unsigned)S.made_n, (unsigned)S.by_fsr,
                (unsigned)S.by_fsr4, (unsigned)S.by_dlss, (unsigned)S.hudless_used, (unsigned)S.no_hist, (unsigned)S.hitch, (unsigned)S.over, (unsigned)S.crop,
-               (unsigned)S.cut, (unsigned)S.late);
+               (unsigned)S.cut, (unsigned)S.late, (unsigned)S.no_inputs);
+    S.no_inputs = 0;
     S.t0 = now, S.real = S.made_n = S.by_fsr = S.by_fsr4 = S.by_dlss = S.hudless_used = S.no_hist = S.hitch = S.over = S.crop = S.cut = S.late = S.set_waits = 0;
 }
 
@@ -885,10 +888,20 @@ static int record(VkImage src, VkFormat fmt, int w, int h, const int crop[4], co
                 by_amd = vk_fsr3fi_generate(cb, fi, S.hist[cur].view, S.hist[prev].view, hl, hl_prev, S.made.view, uw, uh);
                 if (by_amd && hl) S.hudless_used++;
             }
-        } else
+        } else {
+            S.no_inputs++;
             say(SAY_NOFI, "fg: frame_gen_by = fsr3, fsr4 or dlss needs the depth and motion of a temporal upscaler (upscaler "
                           "= dlss, fsr3 or fsr4, with the 3D drawn below the output size): the built-in interpolation "
                           "makes this frame", 0);
+        }
+    } else if (any_made && (dlss || fsr4 || vk_fsr3fi_wanted())) {
+        // frame_gen_by asks for another generator and this frame cannot go to it: say once which setting it is
+        if (frames)
+            say(SAY_NOT2X, "fg: frame_gen_by = fsr3, fsr4 or dlss makes one frame a game frame (frame_gen = 2x): with "
+                           "this frame_gen the built-in interpolation makes the frames", 0);
+        else
+            say(SAY_PQ, "fg: frame_gen_by = fsr3, fsr4 or dlss takes an SDR picture: with the game's own HDR picture "
+                        "(hdr_native) the built-in interpolation makes the frames", 0);
     }
     if (by_amd) S.made_n++, S.by_fsr++;
     if (by_amd4) S.made_n++, S.by_fsr4++;

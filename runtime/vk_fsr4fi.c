@@ -69,6 +69,7 @@ static struct {
     int timer_tried, timer_pending;
     double timer_ms, timer_longest;
     uint32_t timer_frames;
+    uint32_t why[FSR4FI_WHY_COUNT], why_n;   // the frames offered since the last log line, by fsr4fi_step's reason
 } G;
 
 enum { SAY_LOADING = 1, SAY_SIZE = 2, SAY_SHAPE = 4, SAY_FORMAT = 8, SAY_CAMERA = 16 };
@@ -578,6 +579,19 @@ int vk_fsr4fi_generate(VkCommandBuffer cb, const VkFiInputs *in, VkFormat pictur
     const Fsr4fiStep step = fsr4fi_step(&G.seq, ready, size_ok, in->reset || !camera_ok, hudless != VK_NULL_HANDLE,
                                         in->sequence);
     fsr4fi_cam_next(&G.cam, step.record, to_prev, camera_ok);
+    // Where the frames went, one line every WHY_EVERY offered frames, and only when some were not generated.
+    enum { WHY_EVERY = 600 };
+    G.why[step.why]++;
+    if (++G.why_n >= WHY_EVERY) {
+        if (G.why[FSR4FI_WHY_MADE] != G.why_n)
+            rt_log("fsr4fi: of the last %u frames with depth and motion %u were generated; the others: pipelines not "
+                   "built %u, not fitting the pack %u, after a frame that was not recorded %u, after a frame without "
+                   "depth and motion %u, the upscaler's history restarted or no camera step %u, the picture before "
+                   "the HUD came or went %u", G.why_n, G.why[FSR4FI_WHY_MADE], G.why[FSR4FI_WHY_UNREADY],
+                   G.why[FSR4FI_WHY_SIZE], G.why[FSR4FI_WHY_FIRST], G.why[FSR4FI_WHY_GAP], G.why[FSR4FI_WHY_UPSCALER],
+                   G.why[FSR4FI_WHY_HUD]);
+        memset(G.why, 0, sizeof G.why), G.why_n = 0;
+    }
     if (!step.record) return 0;
 
     const Fsr4fiPlan *p = &L.plan;

@@ -73,22 +73,28 @@ static int refused(int at, const char *with, const char *words) {
 // The frame rule's reference: the whole history is kept, and a frame is decided by looking back at it.
 typedef struct { int ready, size_ok, upscaler_reset, hudless; uint64_t sequence; } Event;
 static Fsr4fiStep reference(const Event *e, int n) {   // the step of event n - 1
-    Fsr4fiStep r = {0, 0, 0, 0, 0};
+    Fsr4fiStep r = {0, 0, 0, 0, 0, FSR4FI_WHY_MADE};
     const Event *now = &e[n - 1], *before = n > 1 ? &e[n - 2] : NULL;
     int recorded_before = 0;
     for (int i = 0; i < n - 1; i++) recorded_before += e[i].ready && e[i].size_ok;
-    if (!now->ready || !now->size_ok) return r;
+    if (!now->ready) { r.why = FSR4FI_WHY_UNREADY; return r; }
+    if (!now->size_ok) { r.why = FSR4FI_WHY_SIZE; return r; }
     r.record = 1, r.list = recorded_before % 2, r.count = (uint64_t)recorded_before;
     int before_recorded = before && before->ready && before->size_ok;
     r.reset = !before_recorded || now->upscaler_reset || now->sequence != before->sequence + 1 ||
               (now->hudless != 0) != (before->hudless != 0);
     r.generated = !r.reset;
+    // the reason is the first that holds, in the enum's order; a generated frame has none
+    if (!before_recorded) r.why = FSR4FI_WHY_FIRST;
+    else if (now->sequence != before->sequence + 1) r.why = FSR4FI_WHY_GAP;
+    else if (now->upscaler_reset) r.why = FSR4FI_WHY_UPSCALER;
+    else if ((now->hudless != 0) != (before->hudless != 0)) r.why = FSR4FI_WHY_HUD;
     return r;
 }
 
 static int same(Fsr4fiStep a, Fsr4fiStep b) {
     return a.record == b.record && a.reset == b.reset && a.list == b.list && a.generated == b.generated &&
-           a.count == b.count;
+           a.count == b.count && a.why == b.why && (a.why == FSR4FI_WHY_MADE) == (a.generated != 0);
 }
 
 int main(int argc, char **argv) {
