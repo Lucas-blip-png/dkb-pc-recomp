@@ -4174,8 +4174,12 @@ static const op_hdr *par_collect_walk(VkExec *ex, const op_hdr *h, int d0, int *
                 dlss_done = (uint8_t)vk_dlss_scene_draw(ex);
             if (__builtin_expect(vk_objmv_on, 0)) {   // as in par_take
                 // The motion pass reads the draw's vertex attributes (vk_objmv.c geo_note, skin_note): the binds held
-                // back above are made now rather than at the slice's end, which leaves ex the same afterwards
-                if (vk_objmv_mode >= VK_OBJMV_MODE_VECTORS) {
+                // back above are made now rather than at the slice's end, which leaves ex the same afterwards. Only for
+                // a draw the store notes (vk_objmv_live: a temporal upscaler takes the vectors): it reads sub_live, the
+                // flag vk_objmv_draw tests just below, on this thread and with no vk_objmv_submit between the two
+                // (record_impl calls it before the collection), so both agree; otherwise nothing reads the held binds
+                // before the slice's end, as with objmv off.
+                if (vk_objmv_mode >= VK_OBJMV_MODE_VECTORS && vk_objmv_live()) {
                     if (last_vattr) apply_vattr_inline(ex->pipe.vattr, last_vattr), last_vattr = NULL;
                     if (last_vstream) apply_vstream_inline(ex->pipe.vstream, last_vstream), last_vstream = NULL;
                 }
