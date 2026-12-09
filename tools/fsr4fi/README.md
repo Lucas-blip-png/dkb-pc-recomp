@@ -7,13 +7,16 @@ your own machine from your own copy of AMD's library, and the pack stays under `
 - `mkpack.py <recording> <pack folder> [--hudless <recording>]` makes the pack from a recording of the library at one
   output size. It refuses a recording that breaks what the runtime assumes (see its header).
 - `fp8rewrite.py`, `i64tex_rewrite.py`, `halfimage_rewrite.py` change the three things in AMD's shaders that a driver
-  may not take: 8-bit float matrices (kept as bytes, converted in software by `fp8soft.py`), a sampled image declared
-  with a 64-bit integer type, and images declared with a 16-bit float type. `mkpack.py` runs them; each also runs on
-  one file.
+  may not take: 8-bit float matrices (16-bit float matrices inside the shader, loaded and stored as bytes and converted
+  in software by `fp8soft.py`; in a pack, the weights are loaded already decoded from a copy in `weights.bin`), a
+  sampled image declared with a 64-bit integer type, and images declared with a 16-bit float type. `mkpack.py` runs
+  them; each also runs on one file.
 
 The 8-bit float conversions are most of the passes' GPU time. Since 2026-12-09 `fp8soft.decode` takes 20 matrix
 operations instead of 45 and gives the same bits for every byte; on an RX 7900 XTX (RADV 26.3.1, 2560x1440) the passes
-of a pack made with it took 5.2 ms a frame where a pack made before took 9.3 (`docs/dkb-framegen.md`).
+of a pack made with it took 5.2 ms a frame where a pack made before took 9.3. Since later that day a pack holds the
+weights already decoded, so the passes decode only the 8-bit floats they write and read back themselves: 3.9 ms a
+frame where a pack made with the shorter decode alone took 5.4, in one run each (`docs/dkb-framegen.md`).
 
 They need `spirv-as` and `spirv-dis` (SPIRV-Tools) on PATH.
 
@@ -26,13 +29,17 @@ its clears, copies and dispatches with what each binds), the shaders it handed t
 under Wine.
 
 When the recording also has the shaders its own run compiled (`final-NNN.spv`), `mkpack.py` requires them to be
-byte-identical to its rewrite. A change to the rewrites, such as the shorter 8-bit float decode of 2026-12-09, changes
-those shaders, so a recording made before it is refused: record again with the new rewrite and make the pack from that.
+byte-identical to its rewrite (without the weights copy, which AMD's library does not have). A change to the rewrites,
+such as the shorter 8-bit float decode and the 16-bit float matrices of 2026-12-09, changes those shaders, so a
+recording made before it is refused: record again with the new rewrite and make the pack from that.
 
 ## The pack
 
 A pack is a folder for one output size: `plan.txt`, the pass shaders (`pNNN.spv`), `weights.bin`, `tensor.bin` (the
 constant block that depends on the size alone) and `i12.bin` (the content of the library's one image that has any).
+`weights.bin` is the library's weights followed by a copy of them as 16-bit floats, two bytes for each byte, so it is
+three times the size of the weights (32 MB at 2560x1440) and the `buffer weights` line says so; the 16 passes with
+8-bit float matrices load their weights from the copy, already decoded.
 `runtime/fsr4fi_plan.h` reads `plan.txt` and refuses a file that is not of this form:
 
 ```
@@ -68,5 +75,8 @@ A pack is code for the GPU. Use only a pack you made yourself.
 `tests/manifest.toml`) run on recordings and shaders they write themselves. `tests/fsr4fi_plan_test.py`
 (`fsr4fi-plan`) reads the plans the pack test expects with the runtime's reader. The rewrite test also runs the
 instructions `fp8soft.decode` and `fp8soft.encode` emit, one by one, over every byte and over floats at the edges of
-rounding, against the plain Python references; whether the driver computes those instructions as SPIR-V defines them
-is checked only on the GPU (a recording made with the rewritten passes, compared with one made before).
+rounding, against the plain Python references, and runs small modules and their rewrites on model buffers: weights
+loaded through the copy against the bytes decoded, stores after a load and after a conversion, and the error each
+shortcut gives when its assumption fails. Whether the driver computes those instructions as SPIR-V defines them is
+checked only on the GPU (a recording made with the rewritten passes, compared with one made before, and frames the
+game made with a pack, compared with AMD's library on the same inputs).

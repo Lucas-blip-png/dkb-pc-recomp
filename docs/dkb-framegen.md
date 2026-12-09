@@ -136,6 +136,26 @@ What was measured (one machine: RX 7900 XTX, RADV, Mesa 26.3.1, Linux; SDR, 2560
   motion) were identical byte for byte to what AMD's library made from them on frames 2 to 7. A pack made before
   this must be made again from a new recording (`tools/fsr4fi/README.md`); there were 0 validation errors and no
   GPU fault in the kernel log over these runs;
+- later the same day the weights of those layers came to be decoded once, when the pack is made: `mkpack.py` writes a
+  16-bit float copy of them after the recorded bytes in `weights.bin`, and `fp8rewrite.py` points the 16 passes'
+  weight loads at it. It also keeps the 8-bit float matrices as 16-bit float ones inside the shaders, converting only
+  where they are loaded from or stored to memory, so what the passes still decode is the 8-bit floats they write and
+  read back themselves. `weights.bin` is three times the size: 31,971,456 bytes at 2560x1440 against 10,657,152. The
+  game binary did not change; it sizes the buffer from the plan's `buffer weights` line. In runs that alternated a
+  pack made before and one made after (one run each, the canyon walk, 2560x1440) the passes took 3.9 ms a frame
+  against 5.4 uncapped in SDR, 3.9 against 5.3 in HDR, and at a 40 fps limit 4.4 against 6.9 in SDR and 4.3 against
+  6.8 in HDR. Timed operation by operation, the 16 passes took 2.8 ms of 4.2 a frame, against 4.0 of 5.1 before. The
+  game's frame rate again did not change measurably: over the first 60 s 55.7 against 55.2 frames a second in SDR and
+  55.5 against 55.4 in HDR, 1% low 34.5 against 33.1 and 32.8 against 33.6; at the 40 fps limit 39.4 against 39.3 and
+  39.2 against 39.3, 1% low 32.8 against 31.7 and 31.2 against 32.3. The made frames did not change: AMD's library,
+  run under Wine with the new rewrite (without the copy, which the library does not have), left the same pictures,
+  images and buffers byte for byte as with the previous one, in a full and a HUD-less recording; and eight frames in
+  a row written out by the game with the new pack, in SDR and in HDR, were identical byte for byte to what AMD's
+  library made from them on frames 2 to 7 (the HDR sequence had little motion, though its made frames differed from
+  both game frames around them on 8 to 10% of the pixels). Once the pack was ready, both packs alike left one or two
+  frames in 600 to the built-in interpolation (after a frame without depth and motion, or after a restart of the
+  upscaler's history). A pack made before this must be made again from a new recording; there were 0 validation
+  errors and no new GPU fault in the kernel log over these runs;
 - with a warm `pipelines.cache` the 195 pipelines were ready in under a second; the first time they took 5.7 s in the game (46 s in a tool that built them with no driver cache at all);
 - a 1920x1080 picture with the 2560x1440 pack: one log line, and the built-in interpolation made every frame.
 

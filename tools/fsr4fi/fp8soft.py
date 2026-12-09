@@ -1,15 +1,18 @@
 """Software E4M3 (8-bit float) conversions for cooperative matrices, written as SPIR-V assembly text.
 
 AMD's frame generation 4.0.2 keeps weights and activations of its last layers as `OpTypeFloat 8 Float8E4M3EXT`
-cooperative matrices. An RX 7900 XTX has no instruction for the conversions, so the rewrite keeps the bytes in 8-bit
-unsigned integer matrices and converts with the element-wise arithmetic every cooperative matrix supports: integer
-add, subtract, multiply, divide, float add, subtract, multiply, and the conversions. There is no select, compare,
-shift or bitwise operation on a matrix, so each test is an integer division.
+cooperative matrices. An RX 7900 XTX has no instruction for the conversions, so the rewrite (fp8rewrite.py) loads and
+stores the bytes as 8-bit unsigned integer matrices and converts them where they meet memory, with the element-wise
+arithmetic every cooperative matrix supports: integer add, subtract, multiply, divide, float add, subtract, multiply,
+and the conversions. There is no select, compare, shift or bitwise operation on a matrix, so each test is an integer
+division. The 16-bit copy of the weights in a pack (mkpack.py) is reference_decode's values.
 
 E4M3 (the "FN" form): 1 sign bit, 4 exponent bits (bias 7), 3 mantissa bits, no infinities.
   exponent 0:      value = mantissa * 2^-9
   exponent 1..15:  value = (8 + mantissa) * 2^(exponent - 10)
-The largest magnitude is 448 (0x7E); 0x7F and 0xFF are NaN.
+The largest finite magnitude is 448 (0x7E). The format makes 0x7F and 0xFF NaN; `decode` and `reference_decode` do
+not single them out and give +-480, the formula above for exponent 15 and mantissa 7. `encode` never writes them:
+448 and above, and NaN, become 0x7E with the value's sign.
 
 This file is the single place the arithmetic lives: `decode` and `encode` take an `Emit` object and return ids, and
 `reference_decode` / `reference_encode` are the plain Python versions the tests compare the GPU against.
