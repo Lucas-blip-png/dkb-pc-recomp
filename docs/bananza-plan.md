@@ -181,7 +181,11 @@ DLSS on 3.2.0 at `dlss_mode = auto` and `ultra_performance`, which fell back to 
   1438fb0, but scaling the four fades by 0.02 to 4 left the Hilltop Layer's shadows unchanged, so shadow reach is set
   elsewhere. Forcing the shadow mask renderer's `resolutionMode` (+0x240, eleven reads at main 1426054 to 1439ca8)
   to 0, 1 or 2 changed neither the shadows nor the GPU time there (7.9 ms). The clipping parameters are named in rodata (`FarClipDistance`, `ExpandFarClipDistance`,
-  `FarClippingOffset`) and read at main 17ee394, 17ef1a4 and 763150. GTAO and XeSS would each be a new subsystem.
+  `FarClippingOffset`) but only serialized there (17ee394, 17ef1a4) or turned into a per-actor flag (763150), and
+  al::ClippingJudge's update (main 3c33c8) works from camera positions with no far distance. The model LOD thresholds
+  (`ModelLodThresholdFirst`/`Second`/`Third`, parameter objects at +0x548, +0x550, +0x558 of the object built at main
+  589e30, values 0.25, 0.125 and below at +0x64) are read by nothing but the parameter system. Next: a RenderDoc
+  capture, from the far draws and the shadow cascades back to the code that sizes them. XeSS waits for Intel's SDK.
 
 ## Alongside
 
