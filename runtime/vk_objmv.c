@@ -276,8 +276,8 @@ static ProgEnt *prog_ent(const prog_t *p) {
 // (1) The copy serves every draw of the program whose serial it has while it has PE_INFO and PE_CODES, with no lock: a
 //     program's facts never change once both are set, and a serial is never given to another program (nvn_api_core.c
 //     nvn_new_serial counts up 64 bits, and nvn_api_obj.c prog_set_shaders takes a new one whenever it sets shaders).
-// (2) A copy that lacks PE_INFO or PE_CODES is taken again at every draw: the facts can still arrive, from
-//     vk_objmv_note_info on another thread.
+// (2) A copy that lacks PE_INFO or PE_CODES is taken again when its entry's state differs from the copied one: the facts
+//     can still arrive, from vk_objmv_note_info on another thread.
 // (3) There is one copy, a static of note: note runs on the replay thread only.
 // (4) The copy outlives its entry: a program whose entry is taken for another while it draws keeps its facts, still its
 //     own by (1), and vk_objmv_note_info learns its entry again.
@@ -1225,8 +1225,14 @@ static uint32_t note(const VkExec *ex, uint32_t op, const void *payload, int c4o
     // above ProgFacts). A draw with no entry clears the copy, so that the next one takes it again whatever its serial.
     static ProgFacts facts;
     static ProgEnt *fent;   // the entry the copy came from
-    if (!ex->prog || ex->prog->serial != facts.serial ||
-        (facts.state & (PE_INFO | PE_CODES)) != (PE_INFO | PE_CODES)) {
+    // An incomplete copy is taken again only when its entry has gained a fact since (rule 2): while the entry still has
+    // the program's serial and the copied state, two atomic loads stand in for prog_ent's probe and the lock. A takeover
+    // between the two loads leaves the copy p's own (rule 4); p's next lookup finds its entry again.
+    const int incomplete = (facts.state & (PE_INFO | PE_CODES)) != (PE_INFO | PE_CODES);
+    const int unchanged = ex->prog && ex->prog->serial == facts.serial && incomplete && fent &&
+                          __atomic_load_n(&fent->serial, __ATOMIC_ACQUIRE) == facts.serial &&
+                          __atomic_load_n(&fent->state, __ATOMIC_ACQUIRE) == facts.state;
+    if (!unchanged && (!ex->prog || ex->prog->serial != facts.serial || incomplete)) {
         if (!prog_facts(ex->prog, &facts, &fent)) {
             facts = (ProgFacts){0}, fent = NULL;
             return VK_OBJMV_NONE;
