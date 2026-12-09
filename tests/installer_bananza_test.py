@@ -2447,6 +2447,15 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
                          ['dkb.need_nup'])
         self.assertEqual(Form(game='bananza', dest=str(self.dest)).problems(), ['dkb.need_exefs', 'dkb.need_romfs'])
 
+    def test_form_reads_a_nup_in_place(self):
+        # The window's in-place box reaches setup with .nup input too (#545); an .nx keeps its files in blocks
+        path = self.write_nup()
+        self.assertIn('--romfs-in-place', Form(game='bananza', dest=str(self.dest), nup=str(path),
+                                               romfs_in_place=True).command('python'))
+        self.assertNotIn('--romfs-in-place', Form(game='bananza', dest=str(self.dest), nup=str(path)).command('python'))
+        self.assertNotIn('--romfs-in-place', Form(game='bananza', dest=str(self.dest), nup='game.nx',
+                                                  romfs_in_place=True).command('python'))
+
     def stale_tools(self):
         """The receipt of a finished install, with tool paths of a release folder that was deleted since."""
         self.assertEqual(self.run_install()[0], 0)
