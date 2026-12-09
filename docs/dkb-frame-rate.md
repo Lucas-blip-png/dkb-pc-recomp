@@ -7,9 +7,17 @@ in the environment, or `realtime = 1` in `dkb.ini`.
 With it enabled, the frame rate limit, including **Monitor refresh**,
 applies cap changes without restarting. The default cap remains 60 FPS. TotK
 retains its existing on-by-default timing setting.
-No new frame-rate choices are added. Numeric caps in configuration accept 30
-through 360; this is an experimental range,
-not a claim that all rates or scenes have been validated.
+Numeric caps in configuration accept 30 through 360; this is an experimental
+range, not a claim that all rates or scenes have been validated.
+
+**Match monitor** (`fps_limit = match`) divides the monitor's rate by the
+smallest whole number that brings it to the ceiling or below: 72 FPS on a
+144 Hz monitor, 82.5 on 165 Hz, 120 on 240 Hz, and the monitor's own rate at 60
+or 120 Hz (`frame_rate.c` `match_hz`). Each frame then stays on screen for the
+same number of refreshes. **Monitor refresh** on a 144 Hz monitor is held to the
+120 FPS ceiling, so frames stay for one or two refreshes in turn, which judders
+on a monitor without variable refresh (G-Sync, FreeSync). The menu shows the
+rate it gives. The idea is Super Odyssey's "Match display".
 
 The host measures presentation intervals using a five-frame average.
 The Bananza controller receives a rounded FPS value, while seven clock producers

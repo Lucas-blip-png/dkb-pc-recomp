@@ -277,6 +277,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS",
     // the monitor's refresh rate; printf format with the rate in Hz when it is known
     [UI_MENU_FPS_DISPLAY] = "Monitor refresh", [UI_MENU_FPS_DISPLAY_HZ] = "Monitor refresh (%.0f Hz)",
+    // the monitor's rate divided evenly (frame_rate.c match_hz); printf format with that frame rate when it is known
+    [UI_MENU_FPS_MATCH] = "Match monitor", [UI_MENU_FPS_MATCH_HZ] = "Match monitor (%.0f FPS)",
     [UI_MENU_FPS_UNLIMITED] = "Unlimited",
     [UI_MENU_FPS_NEEDS_REALTIME] = "Enable \"Allow higher frame rates\" and restart",
     [UI_MENU_REALTIME] = "Game speed follows the clock",
@@ -834,6 +836,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_FPS_30] = "30 FPS", [UI_MENU_FPS_40] = "40 FPS", [UI_MENU_FPS_45] = "45 FPS",
     [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS",
     [UI_MENU_FPS_DISPLAY] = "Частота экрана", [UI_MENU_FPS_DISPLAY_HZ] = "Частота экрана (%.0f Гц)",
+    [UI_MENU_FPS_MATCH] = "Кратно частоте экрана", [UI_MENU_FPS_MATCH_HZ] = "Кратно частоте экрана (%.0f FPS)",
     [UI_MENU_FPS_UNLIMITED] = "Без ограничения",
     [UI_MENU_FPS_NEEDS_REALTIME] = "Разрешите высокий FPS и перезапустите игру",
     [UI_MENU_REALTIME] = "Скорость игры по часам",
@@ -1411,6 +1414,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_FPS_144] = "144 FPS",
     [UI_MENU_FPS_DISPLAY] = "跟随显示器刷新",
     [UI_MENU_FPS_DISPLAY_HZ] = "跟随显示器刷新（%.0f Hz）",
+    [UI_MENU_FPS_MATCH] = "匹配显示器（整除）",
+    [UI_MENU_FPS_MATCH_HZ] = "匹配显示器（%.0f FPS）",
     [UI_MENU_FPS_UNLIMITED] = "无限制",
     [UI_MENU_FPS_NEEDS_REALTIME] = "请开启“允许更高帧率”并重启",
     [UI_MENU_REALTIME] = "游戏速度跟随真实时间",
@@ -2105,6 +2110,7 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS",
     // the monitor's refresh rate; printf format with the rate in Hz when it is known
     [UI_MENU_FPS_DISPLAY] = "Taxa do monitor", [UI_MENU_FPS_DISPLAY_HZ] = "Taxa do monitor (%.0f Hz)",
+    [UI_MENU_FPS_MATCH] = "Igualar ao monitor", [UI_MENU_FPS_MATCH_HZ] = "Igualar ao monitor (%.0f FPS)",
     [UI_MENU_FPS_UNLIMITED] = "Ilimitado",
     [UI_MENU_FPS_NEEDS_REALTIME] = "Ative \"Permitir taxas de quadros maiores\" e reinicie",
     [UI_MENU_REALTIME] = "Velocidade do jogo segue o relógio",
