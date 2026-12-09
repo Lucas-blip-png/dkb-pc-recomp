@@ -156,6 +156,15 @@ void vk_fsr_destroy(void);
 // swapchain image dst, which is in TRANSFER_DST and holds the scaled picture, and leaves it there; 0 = nothing recorded.
 int vk_smaa_record(VkCommandBuffer cb, VkImage dst, const int to[4]);
 void vk_smaa_release(void);   // before the device goes away
+// Ambient occlusion (vk_gtao.c, DKB_AO): vk_gtao_wanted says the scene's depth and camera are to be noted (as for the
+// temporal upscalers); vk_gtao_record multiplies the occlusion into color, the game's upscaler input, and returns 1
+// when it recorded (the caller's bound state is then gone). vk_scene_depth (vk_dlss.c): the noted scene's depth view
+// and row-major projection when its depth is w x h.
+int vk_gtao_wanted(void);
+struct VkTexImage;
+int vk_gtao_record(VkCommandBuffer cb, const struct VkTexImage *color);
+void vk_gtao_release(void);
+int vk_scene_depth(uint32_t w, uint32_t h, VkImageView *zv, float proj[16]);
 // The scene inputs of one frame for AMD FSR 3.1's frame interpolation (vk_fsr3fi.c), as a temporal upscaler was given
 // them (VkTemporalIn, below): depth, a sampled view of the game's depth image, and motion, a sampled view of the motion
 // vector image in render pixels (previous position minus this one, no jitter), both in GENERAL at the render size, and
@@ -801,6 +810,9 @@ void vk_fsr4_idle_release(uint64_t fence);
 static inline int vk_fsr_wanted(void) { return vk_fsr3_wanted() || vk_fsr4_wanted(); }
 // Any temporal upscaler is chosen.
 static inline int vk_temporal_wanted(void) { return vk_dlss_wanted() || vk_fsr_wanted(); }
+// The scene's depth and camera are noted at its draws (vk_dlss_scene_draw) for a temporal upscaler or the ambient
+// occlusion (vk_gtao.c).
+static inline int vk_scene_wanted(void) { return vk_temporal_wanted() || vk_gtao_wanted(); }
 
 // ---- submission, synchronisation, completion (vk_sync.c, vk_backend.c)
 // Fence values are ctx->timeline values: each submission signals the next one, in submit order. A value counts as done

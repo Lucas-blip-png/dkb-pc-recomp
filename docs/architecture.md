@@ -162,6 +162,9 @@ Every guest thread is a host thread. TotK assumes Horizon's scheduler: three app
   measurements: [hdr-native-plan.md](hdr-native-plan.md).
 - DLSS (`upscaler = dlss`, experimental, NVIDIA only, `vk_dlss.c`): the game's upscaler dispatch is replaced by NVIDIA
   NGX DLSS on the same images, spatial only for now. Setup and limits: [dkb-dlss.md](dkb-dlss.md).
+- Ambient occlusion (`ao`, `vk_gtao.c`, off by default): before the game's upscaler dispatch reads its input, a
+  horizon-based occlusion from the scene depth and the camera block noted for the temporal upscalers is multiplied
+  into that input, so the HUD is left alone and DLSS or FSR scale the occluded picture.
 - Occlusion queries never block the CPU; a result that is not ready counts as visible.
 - ASTC textures are uploaded as they are where the device reports `textureCompressionASTC_LDR`, and decoded by a compute shader everywhere else (`vk_astc.c`, `DKB_ASTC`). The CPU decoder (`tex_astc*.c`) is the fallback and the test oracle.
 - Draw state. A draw whose program, bound state and textures repeat reuses the previous draw's shaders and skips rebuilding its descriptor sets; descriptor sets are written through update templates (`vk_exec_draw.c`, `vk_pipeline.c`).
