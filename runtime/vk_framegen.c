@@ -60,6 +60,7 @@
 #include "fg_luma_spv.h"
 #include "fg_median_spv.h"
 #include "fg_pace.h"
+#include "fg_hudless.h"
 #include "fsr4fi_plan.h"
 #include "fg_synth_spv.h"
 #include "flight.h"
@@ -312,7 +313,7 @@ static int init(VkCtx *c) {
         {&S.flow, "flow", fg_flow_spv, sizeof fg_flow_spv, 2, 0},
         {&S.median, "median", fg_median_spv, sizeof fg_median_spv, 1, 0},
         {&S.synth, "synth", fg_synth_spv, sizeof fg_synth_spv, 3, 12},
-        {&S.hudless, "hudless", fg_hudless_spv, sizeof fg_hudless_spv, 2, 4},
+        {&S.hudless, "hudless", fg_hudless_spv, sizeof fg_hudless_spv, 2, 64},
     };
     for (size_t i = 0; i < sizeof pipes / sizeof *pipes; i++) {
         VkResult r = make_pipe(c, pipes[i].p, pipes[i].code, pipes[i].size, pipes[i].samplers, pipes[i].push);
@@ -477,7 +478,7 @@ static int pq_format_ok(VkCtx *c) {
 static int hudless_images(VkCtx *c, VkCommandBuffer cb) {
     if (S.hudless_img[1].img) return 1;
     for (int i = 0; i < 2; i++)
-        if (!make_image(c, &S.hudless_img[i], HIST_FMT, S.w, S.h,   // copied out for DLSS Frame Generation
+        if (!make_image(c, &S.hudless_img[i], S.img_fmt, S.w, S.h,   // copied out for DLSS Frame Generation
                         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) {
             free_image(c, &S.hudless_img[0]), free_image(c, &S.hudless_img[1]);
             return 0;
@@ -628,6 +629,7 @@ static struct {
     uint32_t w, h;
     int pending;           // copied by a command buffer that may not be done yet
     int pq;                // the frames hold PQ code values in A2B10G10R10
+    int n;                 // how many pictures were copied: 3, or 4 with the newer frame's picture without its HUD
     const char *who;
 } DU;
 
@@ -639,21 +641,22 @@ static void fg_dump_record(VkCtx *c, VkCommandBuffer cb, int prev, int cur, uint
     }
     if (!DU.at || ++DU.count != DU.at) return;
     DU.pq = pq;
+    DU.n = S.hudless_ok[cur] ? 4 : 3;   // with the newer frame's picture without its HUD, when it was made
     const VkDeviceSize one = (VkDeviceSize)w * h * 4;
-    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = 3 * one,
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = 4 * one,
                              .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO};
     ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
     VmaAllocationInfo info;
     if (vmaCreateBuffer(c->vma, &bi, &ai, &DU.buf, &DU.alloc, &info) != VK_SUCCESS) {
         DU.buf = VK_NULL_HANDLE;
-        rt_log("fg: DKB_FG_DUMP: the buffer for three %ux%u frames was not made", w, h);
+        rt_log("fg: DKB_FG_DUMP: the buffer for four %ux%u frames was not made", w, h);
         return;
     }
     DU.map = info.pMappedData, DU.w = w, DU.h = h, DU.who = who, DU.pending = 1;
-    const VkImage img[3] = {S.hist[prev].img, S.made.img, S.hist[cur].img};
+    const VkImage img[4] = {S.hist[prev].img, S.made.img, S.hist[cur].img, S.hudless_img[cur].img};
     full_barrier(cb);   // the made frame's passes
-    for (int k = 0; k < 3; k++) {
+    for (int k = 0; k < DU.n; k++) {
         const VkBufferImageCopy r = {.bufferOffset = (VkDeviceSize)k * one,
                                      .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                                      .imageExtent = {w, h, 1}};
@@ -662,11 +665,11 @@ static void fg_dump_record(VkCtx *c, VkCommandBuffer cb, int prev, int cur, uint
 }
 
 static void fg_dump_write(VkCtx *c) {   // the command buffer that copied the frames is done
-    static const char *const part[3] = {"0-before", "1-made", "2-after"};
+    static const char *const part[4] = {"0-before", "1-made", "2-after", "3-after-without-hud"};
     const size_t one = (size_t)DU.w * DU.h * 4;
     vmaInvalidateAllocation(c->vma, DU.alloc, 0, VK_WHOLE_SIZE);
     plat_file_mkdir_p("fg-dump");
-    for (int k = 0; k < 3; k++) {
+    for (int k = 0; k < DU.n; k++) {
         uint8_t *px = DU.map + (size_t)k * one;
         char path[96];
         if (DU.pq) {
@@ -944,13 +947,15 @@ static int record(VkImage src, VkFormat fmt, int w, int h, const int crop[4], co
             // and the one before, AMD's passes interpolate the scene alone and put the HUD back as it is shown;
             // without, they take the frames as shown.
             VkImageView hl = VK_NULL_HANDLE, hl_prev = VK_NULL_HANDLE;
-            if (!pq && fi->picture && cx == 0 && cy == 0 && cw == w && ch == h &&
-                fabs((double)fi->picture_w * ch - (double)fi->picture_h * cw) <= 0.01 * (double)fi->picture_w * ch &&
+            if (fg_hudless_wanted(fi->picture != VK_NULL_HANDLE, cx, cy, cw, ch, w, h, fi->picture_w, fi->picture_h) &&
                 hudless_images(c, cb)) {
-                const float tol = 3.0f / 255.0f;   // the last draw's own rounding against this pass's
+                // tol and row: fg_hudless.h; the rows are the HDR final pass's matrix, unused for an SDR picture
+                struct { float tol; int32_t pq; float pad[2]; float row[3][4]; } hp = {
+                    fg_hudless_tol(pq), pq_push, {0, 0}, {{0}}};
+                if (pq) fg_hudless_pq_rows(white, hp.row);
                 in[0] = (VkDescriptorImageInfo){S.linear, fi->picture, G};
                 in[1] = (VkDescriptorImageInfo){S.nearest, S.hist[cur].view, G};
-                pass(cb, &S.hudless, in, S.hudless_img[cur].view, uw, uh, &tol, sizeof tol);
+                pass(cb, &S.hudless, in, S.hudless_img[cur].view, uw, uh, &hp, sizeof hp);
                 S.hudless_ok[cur] = 1;
                 if (S.hudless_ok[prev]) hl = S.hudless_img[cur].view, hl_prev = S.hudless_img[prev].view;
             }

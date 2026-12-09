@@ -688,6 +688,12 @@ area = "gfx"
 cmd = ["{python}", "tests/fg_pace_test.py", "--cc", "{cc}"]
 
 [[test]]
+name = "fg-hudless"
+tier = 1
+area = "gfx"
+cmd = ["{python}", "tests/fg_hudless_test.py", "--cc", "{cc}"]
+
+[[test]]
 name = "fi-sequence"
 tier = 1
 area = "gfx"
