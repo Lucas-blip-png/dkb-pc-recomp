@@ -164,7 +164,8 @@ read straight from the `.nup` (#545), the 240 fps real-time ceiling (#411), buil
 (#637), the macOS translator fix (#695), RenHDrum haptics on Linux (#699), fewer MoltenVK terrain passes (#697), the
 pre-tonemap DLSS follow-ups (#693, #694) and a cheaper pre-tonemap scan (#703), the boss name card at its own width
 on ultrawide (#701), the Linux setup fix for paths with a space (#702), Quit game closing at once on Intel (#3) and
-DLSS on 3.2.0 at `dlss_mode = auto` and `ultra_performance`, which fell back to the game's upscaler in 0.6.0.
+DLSS on 3.2.0 at `dlss_mode = auto` and `ultra_performance`, which fell back to the game's upscaler in 0.6.0, the
+"Match monitor" frame rate limit and the vsync ticks held to 59.94 Hz monitors (both from Super Odyssey's notes).
 
 ## Later
 

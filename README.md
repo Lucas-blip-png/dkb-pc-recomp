@@ -121,8 +121,9 @@ screen (#637), the macOS setup fix for the shader translator (#695), RenHDrum ha
 passes for the MoltenVK terrain (#697), the pre-tonemap DLSS follow-ups (#693, #694) and a cheaper pre-tonemap scan
 (#703), the boss name card at its own width on ultrawide (#701), the Linux setup fix for an install path with a space
 (#702), Quit game closing at once on Intel GPUs (#3), DLSS on update 3.2.0 at the default `dlss_mode = auto` and at
-`ultra_performance`, where 0.6.0 fell back to the game's own upscaler, and the RomFS read straight from your `.nup` files, without
-the 9 GB `romfs.bin` (#545).
+`ultra_performance`, where 0.6.0 fell back to the game's own upscaler, the RomFS read straight from your `.nup` files, without
+the 9 GB `romfs.bin` (#545), a "Match monitor" frame rate limit (72 fps on a 144 Hz monitor, with "Allow higher frame
+rates") and frame pacing held to 59.94 Hz monitors, which dropped a frame every 17 s.
 
 Progress: [roadmap #10](https://github.com/Lucas-blip-png/dkb-pc-recomp/issues/10). If you own a handheld, the
 [tester guide](docs/tester-guide.md) says what to measure.
