@@ -11,6 +11,10 @@ your own machine from your own copy of AMD's library, and the pack stays under `
   with a 64-bit integer type, and images declared with a 16-bit float type. `mkpack.py` runs them; each also runs on
   one file.
 
+The 8-bit float conversions are most of the passes' GPU time. Since 2026-12-09 `fp8soft.decode` takes 20 matrix
+operations instead of 45 and gives the same bits for every byte; on an RX 7900 XTX (RADV 26.3.1, 2560x1440) the passes
+of a pack made with it took 5.2 ms a frame where a pack made before took 9.3 (`docs/dkb-framegen.md`).
+
 They need `spirv-as` and `spirv-dis` (SPIRV-Tools) on PATH.
 
 ## The recording
@@ -20,6 +24,10 @@ its clears, copies and dispatches with what each binds), the shaders it handed t
 (`pipe-NNN-<entry>.spv`) and the dumps of its constants, weights and 1x1 image (`buf-0.raw`, `buf-2.raw`,
 `buf-4.raw`). The host that makes one is not part of this repository yet: it loads AMD's Windows library, so it runs
 under Wine.
+
+When the recording also has the shaders its own run compiled (`final-NNN.spv`), `mkpack.py` requires them to be
+byte-identical to its rewrite. A change to the rewrites, such as the shorter 8-bit float decode of 2026-12-09, changes
+those shaders, so a recording made before it is refused: record again with the new rewrite and make the pack from that.
 
 ## The pack
 
@@ -58,4 +66,7 @@ A pack is code for the GPU. Use only a pack you made yourself.
 
 `tests/fsr4fi_pack_test.py` and `tests/fsr4fi_rewrite_test.py` (`fsr4fi-pack`, `fsr4fi-rewrite` in
 `tests/manifest.toml`) run on recordings and shaders they write themselves. `tests/fsr4fi_plan_test.py`
-(`fsr4fi-plan`) reads the plans the pack test expects with the runtime's reader.
+(`fsr4fi-plan`) reads the plans the pack test expects with the runtime's reader. The rewrite test also runs the
+instructions `fp8soft.decode` and `fp8soft.encode` emit, one by one, over every byte and over floats at the edges of
+rounding, against the plain Python references; whether the driver computes those instructions as SPIR-V defines them
+is checked only on the GPU (a recording made with the rewritten passes, compared with one made before).
