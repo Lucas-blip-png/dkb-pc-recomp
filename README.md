@@ -120,7 +120,8 @@ Already on `bananza` for it: the real-time step ceiling stops at 240 fps (#411),
 screen (#637), the macOS setup fix for the shader translator (#695), RenHDrum haptics on Linux (#699), fewer render
 passes for the MoltenVK terrain (#697), the pre-tonemap DLSS follow-ups (#693, #694) and a cheaper pre-tonemap scan
 (#703), the boss name card at its own width on ultrawide (#701), the Linux setup fix for an install path with a space
-(#702), Quit game closing at once on Intel GPUs (#3), and the RomFS read straight from your `.nup` files, without
+(#702), Quit game closing at once on Intel GPUs (#3), DLSS on update 3.2.0 at the default `dlss_mode = auto` and at
+`ultra_performance`, where 0.6.0 fell back to the game's own upscaler, and the RomFS read straight from your `.nup` files, without
 the 9 GB `romfs.bin` (#545).
 
 Progress: [roadmap #10](https://github.com/Lucas-blip-png/dkb-pc-recomp/issues/10). If you own a handheld, the
