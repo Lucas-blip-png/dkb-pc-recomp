@@ -159,10 +159,10 @@ Issues: [#2] [#3] [#4] [#5] [#7] [#8] [#9]; the whole list is the
 ## 0.7.0
 
 The open crashes reproduced from the recordings and scenarios 0.6.0 added (#126, #642, #573), the RADV particles (#524,
-#571), CPU-bound scenes on 4 to 6 thread CPUs (#141), the next Metal steps (#151) and the RomFS read from the `.nup`
-(#545). Already on `bananza`: the 240 fps real-time ceiling (#411), built-in mouse and wheel keys on the map (#637), the
-macOS translator fix (#695), RenHDrum haptics on Linux (#699), fewer MoltenVK terrain passes (#697), the pre-tonemap
-DLSS follow-ups (#693, #694) and the Linux setup fix for paths with a space (#702).
+#571), CPU-bound scenes on 4 to 6 thread CPUs (#141) and the next Metal steps (#151). Already on `bananza`: the RomFS
+read straight from the `.nup` (#545), the 240 fps real-time ceiling (#411), built-in mouse and wheel keys on the map
+(#637), the macOS translator fix (#695), RenHDrum haptics on Linux (#699), fewer MoltenVK terrain passes (#697), the
+pre-tonemap DLSS follow-ups (#693, #694) and the Linux setup fix for paths with a space (#702).
 
 ## Later
 
