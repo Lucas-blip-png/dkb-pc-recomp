@@ -834,6 +834,16 @@ def nuget_needs_fallback(temp):
     return os.name != 'nt' and any(c.isspace() for c in str(temp / 'nuget'))
 
 
+def space_free_tmpdir(posix=os.name != 'nt'):
+    """A new folder without a space for TMPDIR, or None when the system temporary folder has no space. MSBuild's Exec
+    task writes its command to <TMPDIR>/<name>.exec.cmd and runs it unquoted on POSIX, so NativeAOT's check for clang
+    fails when that path has a space, as RecompLauncher's .recomplauncher-tmp inside "Recomp Library" does (#702)."""
+    if not posix or not any(c.isspace() for c in tempfile.gettempdir()):
+        return None
+    root = nuget_fallback_root(posix)
+    return Path(tempfile.mkdtemp(prefix='dkb-tmp-', dir=root)) if root else None
+
+
 def nuget_fallback_root(posix=os.name != 'nt'):
     """The first folder without a space that we can write to, for NuGet's packages when the setup's own folder has a
     space: the system temporary folder, then a per-user cache folder, then (POSIX) /var/tmp or (Windows) the drive root.
@@ -1194,11 +1204,17 @@ class Translator(Step):
                 command += ['--llvm', ctx.layout.llvm]
                 if ctx.layout.sysroot:
                     command += ['--sysroot', ctx.layout.sysroot]
+            tmp = space_free_tmpdir()
+            if tmp:
+                ctx.reporter.log(f'translator: the temporary folder has a space, so MSBuild uses {tmp}')
+                env['TMPDIR'] = str(tmp)
             try:
                 run_tool(ctx, self.id, command, env)
             finally:
                 if nuget.parent != ctx.temp:
                     shutil.rmtree(nuget, ignore_errors=True)
+                if tmp:
+                    shutil.rmtree(tmp, ignore_errors=True)
             source = out / ('dkb_xlate' + EXE)
         if source.with_suffix('.id').read_text(encoding='ascii').strip() != ctx.info['identity']:
             raise InstallError('dkb.translator_mismatch')

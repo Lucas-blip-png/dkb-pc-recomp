@@ -303,6 +303,20 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
                     patch.object(b.tempfile, 'TemporaryFile', side_effect=OSError):
                 self.assertIsNone(b.nuget_fallback_root(posix=True))   # nothing writable: the setup refuses
 
+    def test_tmpdir_with_a_space_moves_for_msbuild(self):
+        # RecompLauncher's TMPDIR sits inside "Recomp Library": MSBuild runs its exec script there unquoted (#702)
+        base = Path(self.work.name)
+        spaced, plain = base / 'Recomp Library', base / 'cache'
+        with patch.dict(os.environ, {'XDG_CACHE_HOME': str(plain)}):
+            with patch.object(tempfile, 'gettempdir', return_value=str(plain / 'sys')):
+                self.assertIsNone(b.space_free_tmpdir(posix=True))   # no space: TMPDIR stays
+            self.assertIsNone(b.space_free_tmpdir(posix=False))      # Windows quotes the path
+            with patch.object(tempfile, 'gettempdir', return_value=str(spaced)):
+                tmp = b.space_free_tmpdir(posix=True)
+                self.assertEqual(tmp.parent, plain / 'dkb-recomp-temp')
+                self.assertTrue(tmp.is_dir())
+                self.assertFalse(any(c.isspace() for c in str(tmp.relative_to(base))))
+
     def test_appimage_work_folder_lives_in_the_install_folder(self):
         with self.appimage_install():
             code, events = self.run_install()
