@@ -232,6 +232,16 @@ presents every second vsync (33.3 ms) and the replay takes 20 to 26 ms a frame a
   (the heavy part still presents every second vsync), frames over 50 ms 22 and 23 before, 14 and 16 after; second
   minute 50.8 and 49.1 fps before, 53.5 and 55.1 after.
 
+## Hilltop Layer on 4 logical processors (9 December)
+
+The same 5700X held to its first 4 logical processors (`tools/scenario.py tutorial-cave --warp HillLevelStage --cpus
+4 --seconds 60`), update 3.2.0, RTX 5060 Ti, 1920x1080, 60 fps limit, `bananza` after 0.6.0: 55.1 fps over the minute
+(1% low 26.8), 47 of 54 windows of 60 frames not judged slow. Of the 7 slow windows, 5 were the game's own CPU work
+(`tools/perf_check.py` cause `game-cpu`: render thread 10 to 16 ms, replay 0.3 to 5 ms) around the warp's loads, and 2
+were the replay (11 to 14 ms). The slices recorded 1.7 to 1.9 us a draw (`DKB_DRAW_PROFILE`, other ops 350 to 400 ns,
+pipeline 180 to 195, bind-sig 205 to 215). November's runs on 4 logical processors stayed at 37 to 41 fps in the first
+minute of layer -200, so what is left on this CPU class is mostly the guest's own code.
+
 ## Weak GPU (clock locked at 900 MHz)
 
 The RTX 5060 Ti with its graphics clock locked at 900 MHz (`nvidia-smi -lgc 210,900`, by an administrator) stands in
