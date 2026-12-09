@@ -99,6 +99,16 @@ vectors, how many ran spatially, and how many started a new history.
 When anything is missing or fails (no NVIDIA GPU, no NGX core, no `nvngx_dlss.dll`, NGX initialisation or feature
 creation fails, an input larger than the output), `dkb.log` gets one line starting with `dlss:` that says why, and
 the game's own upscaler runs for the rest of the run.
+`DKB_DLSS_LOG=1` (`2` verbose) copies NGX's own log into `dkb.log` as `ngx:` lines; an evaluation that fails with
+`0xbad00005` (an invalid parameter) is named there.
+
+NGX's dynamic resolution has limits per mode. DLAA, Quality, Balanced and Performance take inputs from half the size a
+feature is made for up to that size; Ultra Performance takes only that size. The feature for DLAA to Performance is made
+for the output size, so an input below half the output (3.2.0's `dlss_mode = auto` draws the scene at 1/2.25 of it,
+`ultra_performance` at 1/3) gets an Ultra Performance feature (preset L) made for exactly that input:
+`dlss: Ultra Performance 1310x737 -> 2880x1620, preset L (made for inputs up to 1310x737)`. A change of that input's size
+makes a new one. Up to 0.6.0 such an input failed NGX's evaluation (`dlss: evaluating DLSS failed (0xbad00005)`, NGX:
+"RenderSubrect (1310x737) outside of Min (1440x810) and Max (2880x1620)") and the game's upscaler ran instead.
 
 ### Pre-tonemap linear HDR DLSS (`dlss_pre_tonemap`, `dlss_pre_tonemap_dof`)
 
