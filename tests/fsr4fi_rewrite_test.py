@@ -13,6 +13,13 @@ by one as SPIR-V defines them (run_emitted), over every byte and over floats cho
 the plain Python references. That runs the real emitted code, not a copy of its formula. What it cannot check is the
 driver: that RADV computes each instruction as defined (the GPU lab test and the recordings check that).
 
+Where the 8-bit float matrices meet memory (memory_tests), whole modules and their rewrites run on model storage
+buffers (run_module): the weights loaded through the 16-bit copy equal the loaded bytes decoded, for random offsets,
+strides, both layouts and both signs of index type, on buffers full of 0x7F, 0xFF and 0x80; a store after a load
+writes the bytes loaded and one after a conversion the encoded ones; each shortcut whose assumption fails stops the
+rewrite; and a module with a 16-bit float type of its own (declared before or after the 8-bit one) comes out with one
+such type and no other type declared twice.
+
 Usage: python tests/fsr4fi_rewrite_test.py
 """
 import math
@@ -125,6 +132,101 @@ EXTRATYPES       %main = OpFunction %void None %fn
                OpFunctionEnd
 '''
 
+# 8-bit float matrices loaded from and stored to two storage buffers, the way AMD's passes do: the weights (binding 0,
+# read-only) and a scratch buffer (binding 128), each a block holding an array of 32-bit words. HALF1 and HALF2 are
+# where a 16-bit float type and a matrix of it go when the module has them already (before or after the 8-bit ones).
+BUFFERS = '''               OpCapability Shader
+               OpCapability Float8EXT
+               OpCapability Float8CooperativeMatrixEXT
+               OpCapability CooperativeMatrixKHR
+               OpCapability VulkanMemoryModel
+CAPS               OpExtension "SPV_KHR_cooperative_matrix"
+               OpExtension "SPV_EXT_float8"
+               OpMemoryModel Logical Vulkan
+               OpEntryPoint GLCompute %main "main" %wbuf %sbuf
+               OpExecutionMode %main LocalSize 64 1 1
+               OpDecorate %rt ArrayStride 4
+               OpMemberDecorate %wT 0 Offset 0
+               OpMemberDecorate %wT 0 NonWritable
+               OpDecorate %wT Block
+               OpMemberDecorate %sT 0 Offset 0
+               OpDecorate %sT Block
+               OpDecorate %wbuf DescriptorSet 0
+               OpDecorate %wbuf Binding 0
+               OpDecorate %sbuf DescriptorSet 0
+               OpDecorate %sbuf Binding 128
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+HALF1      %float = OpTypeFloat 32
+         %f8 = OpTypeFloat 8 Float8E4M3EXT
+       %uint = OpTypeInt 32 0
+        %int = OpTypeInt 32 1
+     %uint_0 = OpConstant %uint 0
+     %uint_1 = OpConstant %uint 1
+     %uint_3 = OpConstant %uint 3
+    %uint_16 = OpConstant %uint 16
+         %rt = OpTypeRuntimeArray %uint
+         %wT = OpTypeStruct %rt
+         %sT = OpTypeStruct %rt
+         %pw = OpTypePointer StorageBuffer %wT
+         %ps = OpTypePointer StorageBuffer %sT
+         %pu = OpTypePointer StorageBuffer %uint
+       %wbuf = OpVariable %pw StorageBuffer
+       %sbuf = OpVariable %ps StorageBuffer
+HALF2        %m8a = OpTypeCooperativeMatrixKHR %f8 %uint_3 %uint_16 %uint_16 %uint_0
+        %m8b = OpTypeCooperativeMatrixKHR %f8 %uint_3 %uint_16 %uint_16 %uint_1
+       %fn8b = OpTypeFunction %m8b
+       %m32a = OpTypeCooperativeMatrixKHR %float %uint_3 %uint_16 %uint_16 %uint_0
+       %m32b = OpTypeCooperativeMatrixKHR %float %uint_3 %uint_16 %uint_16 %uint_1
+HALF3CONSTS       %main = OpFunction %void None %fn
+      %entry = OpLabel
+BODY               OpReturn
+               OpFunctionEnd
+'''
+HALF_FLOAT = '       %half = OpTypeFloat 16\n'
+HALF_MATS = '''       %m16b = OpTypeCooperativeMatrixKHR %half %uint_3 %uint_16 %uint_16 %uint_1
+      %fn16b = OpTypeFunction %m16b
+'''
+
+
+def buffers_module(consts, body, half=0):
+    """BUFFERS with its constants and body. half: 0, no 16-bit float type of its own; 1, one declared before the 8-bit
+    float type with its matrix before the 8-bit ones; 2, both declared after them."""
+    return (BUFFERS.replace('CAPS', '               OpCapability Float16\n' if half else '')
+            .replace('HALF1', HALF_FLOAT if half == 1 else '')
+            .replace('HALF2', HALF_MATS if half == 1 else '')
+            .replace('HALF3', HALF_FLOAT + HALF_MATS if half == 2 else '')
+            .replace('CONSTS', consts).replace('BODY', body))
+
+
+# Two weight loads, one of each use and layout given per case, each converted to 32 bits so the value is seen; the
+# first index is computed in the function, as the passes do, the second a constant, as pass 176 does once.
+LOADS = '''         %ia = OpIAdd IT %ia_hi %ia_lo
+         %pa = OpAccessChain %pu %wbuf %uint_0 %ia
+         %wa = OpCooperativeMatrixLoadKHR %m8a %pa LA %sa None
+         %fa = OpFConvert %m32a %wa
+         %pb = OpAccessChain %pu %wbuf %uint_0 %ib
+         %wb = OpCooperativeMatrixLoadKHR %m8b %pb LB %sb None
+         %fb = OpFConvert %m32b %wb
+'''
+# A store after a load (scratch words 0 to 63 to words 64 to 127) and a store after a conversion (the 32-bit floats
+# at words 128 to 383 to the bytes at words 400 to 463).
+STORES = '''         %p0 = OpAccessChain %pu %sbuf %uint_0 %uint_0
+          %x = OpCooperativeMatrixLoadKHR %m8a %p0 %uint_0 %c4 None
+         %p1 = OpAccessChain %pu %sbuf %uint_0 %c64
+               OpCooperativeMatrixStoreKHR %p1 %x %uint_0 %c4 None
+         %p2 = OpAccessChain %pu %sbuf %uint_0 %c128
+          %v = OpCooperativeMatrixLoadKHR %m32a %p2 %uint_0 %uint_16 None
+          %y = OpFConvert %m8a %v
+         %p3 = OpAccessChain %pu %sbuf %uint_0 %c400
+               OpCooperativeMatrixStoreKHR %p3 %y %uint_0 %c4 None
+'''
+STORE_CONSTS = '''         %c4 = OpConstant %uint 4
+        %c64 = OpConstant %uint 64
+       %c128 = OpConstant %uint 128
+       %c400 = OpConstant %uint 400
+'''
+
 TOOLS = all(shutil.which(t) for t in ('spirv-as', 'spirv-val', 'spirv-dis'))
 
 
@@ -211,57 +313,324 @@ def run_emitted(e, inputs, flush32=False):
     for line in e.decor:
         if not re.match(r'OpDecorate %[\w.]+ NoContraction$', line):
             raise EvalError('a decoration the evaluator does not know: ' + line)
+    for line in e.body:
+        r, op, rest = split(line)
+        t, *args = rest.split()
+        env[r] = (t, matrix_op(op, t, args, env, mat, flush32, line))
+    return env
+
+
+def matrix_op(op, t, args, env, mat, flush32, line):
+    """The elements of one element-wise matrix instruction of result type t (see run_emitted)."""
+    if t not in mat or not all(x in env for x in args):
+        raise EvalError('an unknown type or operand: ' + line)
 
     def flush(bits, w):
         return bits & 0x80000000 if flush32 and w == 32 and bits & 0x7F800000 == 0 else bits
 
-    for line in e.body:
-        r, op, rest = split(line)
-        t, *args = rest.split()
-        if t not in mat or not all(x in env for x in args):
-            raise EvalError('an unknown type or operand: ' + line)
-        cls, w = mat[t]
-        ops = [env[x] for x in args]
-        kinds = [mat[o[0]] for o in ops]
-        mask = (1 << w) - 1
-        if op in ('OpIAdd', 'OpISub', 'OpIMul', 'OpUDiv', 'OpFAdd', 'OpFSub', 'OpFMul'):
-            if len(ops) != 2 or any(o[0] != t for o in ops) or cls != ('f' if op[2] == 'F' else 'u'):
-                raise EvalError('operands not of the result type: ' + line)
-            x, y = ops[0][1], ops[1][1]
-            if op == 'OpIAdd':
-                v = [(a + b) & mask for a, b in zip(x, y)]
-            elif op == 'OpISub':
-                v = [(a - b) & mask for a, b in zip(x, y)]
-            elif op == 'OpIMul':
-                v = [(a * b) & mask for a, b in zip(x, y)]
-            elif op == 'OpUDiv':
-                if 0 in y:
-                    raise EvalError('a division by zero: ' + line)
-                v = [a // b for a, b in zip(x, y)]
-            else:
-                f = {'OpFAdd': lambda a, b: a + b, 'OpFSub': lambda a, b: a - b, 'OpFMul': lambda a, b: a * b}[op]
-                v = [flush(fbits(f(fvalue(flush(a, w), w), fvalue(flush(b, w), w)), w), w) for a, b in zip(x, y)]
-        elif len(ops) != 1:
-            raise EvalError('an instruction the evaluator does not know: ' + line)
-        elif op == 'OpUConvert' and cls == 'u' and kinds[0][0] == 'u':
-            v = [a & mask for a in ops[0][1]]
-        elif op == 'OpConvertUToF' and cls == 'f' and kinds[0][0] == 'u':
-            v = [fbits(float(a), w) for a in ops[0][1]]
-        elif op == 'OpConvertFToU' and cls == 'u' and kinds[0][0] == 'f':
+    cls, w = mat[t]
+    ops = [env[x] for x in args]
+    if not all(o[0] in mat for o in ops):
+        raise EvalError('an operand that is not a matrix: ' + line)
+    kinds = [mat[o[0]] for o in ops]
+    mask = (1 << w) - 1
+    if op in ('OpIAdd', 'OpISub', 'OpIMul', 'OpUDiv', 'OpFAdd', 'OpFSub', 'OpFMul'):
+        if len(ops) != 2 or any(o[0] != t for o in ops) or cls != ('f' if op[2] == 'F' else 'u'):
+            raise EvalError('operands not of the result type: ' + line)
+        x, y = ops[0][1], ops[1][1]
+        if op == 'OpIAdd':
+            return [(a + b) & mask for a, b in zip(x, y)]
+        if op == 'OpISub':
+            return [(a - b) & mask for a, b in zip(x, y)]
+        if op == 'OpIMul':
+            return [(a * b) & mask for a, b in zip(x, y)]
+        if op == 'OpUDiv':
+            if 0 in y:
+                raise EvalError('a division by zero: ' + line)
+            return [a // b for a, b in zip(x, y)]
+        f = {'OpFAdd': lambda a, b: a + b, 'OpFSub': lambda a, b: a - b, 'OpFMul': lambda a, b: a * b}[op]
+        return [flush(fbits(f(fvalue(flush(a, w), w), fvalue(flush(b, w), w)), w), w) for a, b in zip(x, y)]
+    if len(ops) != 1:
+        raise EvalError('an instruction the evaluator does not know: ' + line)
+    if op == 'OpUConvert' and cls == 'u' and kinds[0][0] == 'u':
+        return [a & mask for a in ops[0][1]]
+    if op == 'OpConvertUToF' and cls == 'f' and kinds[0][0] == 'u':
+        return [fbits(float(a), w) for a in ops[0][1]]
+    if op == 'OpConvertFToU' and cls == 'u' and kinds[0][0] == 'f':
+        v = []
+        for a in ops[0][1]:
+            x = fvalue(flush(a, kinds[0][1]), kinds[0][1])
+            if not -1.0 < x < 2.0 ** w:      # NaN fails this too
+                raise EvalError('a conversion of %r out of range: %s' % (x, line))
+            v.append(int(x))
+        return v
+    if op == 'OpFConvert' and cls == 'f' and kinds[0][0] == 'f':
+        return [flush(fbits(fvalue(flush(a, kinds[0][1]), kinds[0][1]), w), w) for a in ops[0][1]]
+    if op == 'OpBitcast' and kinds[0][1] == w:
+        return list(ops[0][1])
+    raise EvalError('an instruction the evaluator does not know: ' + line)
+
+
+def run_module(text, buffers, flush32=False):
+    """Runs the one function of a small module this test writes (or that module rewritten), instruction by instruction,
+    on model storage buffers. buffers: binding -> bytearray, which the stores change. Returns every id's (type, value).
+
+    Matrices are lists of their rows * cols elements, row after row, held as run_emitted holds them; scalars are one
+    such number. Loads and stores follow SPV_KHR_cooperative_matrix: the pointer is one OpAccessChain to element i of a
+    buffer's array of 32-bit words, and row r (RowMajorKHR) or column c (ColumnMajorKHR) is taken from contiguous
+    memory starting at word i + r * Stride (i + c * Stride), the stride counted in words, not in matrix elements.
+    Before the rewrite, 8-bit float matrices hold their bytes, and their conversions are fp8soft's references.
+    """
+    scalar, mat, shape, binding, env = {}, {}, {}, {}, {}
+    lines = text.splitlines()
+    for l in lines:
+        m = re.match(r'\s*OpDecorate (%[\w.]+) Binding (\d+)$', l)
+        if m:
+            binding[m.group(1)] = int(m.group(2))
+    body = False
+
+    def number(x, line):
+        """The value of a scalar integer operand, signed when its type is."""
+        t, v = env[x]
+        if t not in scalar or scalar[t][0] not in 'us':
+            raise EvalError('an operand that is not a scalar integer: ' + line)
+        kind, w = scalar[t]
+        return v - (1 << w) if kind == 's' and v >> (w - 1) else v
+
+    def address(x, k, t, layout, stride, line):
+        """Buffer and byte offset of element k (in row order) of a matrix of type t loaded or stored through x."""
+        if env[x][0] != 'pointer':
+            raise EvalError('not a pointer: ' + line)
+        _, buf, word = env[x]
+        rows, cols = shape[t]
+        r, c = divmod(k, cols)
+        size = mat[t][1] // 8
+        off = 4 * (word + (r if layout == 0 else c) * stride) + size * (c if layout == 0 else r)
+        if layout not in (0, 1) or off < 0 or off + size > len(buf):
+            raise EvalError('a load or store outside its buffer, or in an unknown layout: ' + line)
+        return buf, off, size
+
+    for line in lines:
+        m = re.match(r'\s*(?:(%[\w.]+) = )?(Op\w+)\s*(.*)$', line)
+        if not m:
+            continue
+        r, op, rest = m.groups()
+        a = rest.split()
+        if op == 'OpFunction':
+            body = True
+        elif not body:
+            if op == 'OpTypeInt':
+                scalar[r] = ('u' if a[1] == '0' else 's', int(a[0]))
+            elif op == 'OpTypeFloat':
+                scalar[r] = ('f8', 8) if len(a) > 1 else ('f', int(a[0]))
+            elif op == 'OpTypeCooperativeMatrixKHR':
+                mat[r] = scalar[a[0]]
+                shape[r] = (env[a[2]][1], env[a[3]][1])
+            elif op == 'OpConstant':
+                kind, w = scalar[a[0]]
+                if kind == 'f':
+                    x = float.fromhex(a[1]) if 'x' in a[1] else float(a[1])
+                    env[r] = (a[0], fbits(x, w))
+                    if fvalue(env[r][1], w) != x:
+                        raise EvalError('a float constant that is not exact in its width: ' + line)
+                else:
+                    env[r] = (a[0], int(a[1], 0) & ((1 << w) - 1))
+            elif op in ('OpConstantComposite', 'OpConstantNull') and a[0] in mat:
+                n = shape[a[0]][0] * shape[a[0]][1]
+                env[r] = (a[0], [env[a[1]][1] if a[1:] else 0] * n)
+            elif op == 'OpVariable' and a[1] == 'StorageBuffer':
+                env[r] = ('buffer', buffers[binding[r]])
+        elif op in ('OpLabel', 'OpReturn', 'OpFunctionEnd'):
+            continue
+        elif op == 'OpAccessChain':
+            if len(a) != 4 or env[a[1]][0] != 'buffer' or number(a[2], line) != 0:
+                raise EvalError('an access chain the evaluator does not know: ' + line)
+            env[r] = ('pointer', env[a[1]][1], number(a[3], line))
+        elif op == 'OpCopyObject':
+            env[r] = env[a[1]]
+        elif op in ('OpIAdd', 'OpIMul') and a[0] in scalar:
+            x, y = number(a[1], line), number(a[2], line)
+            env[r] = (a[0], (x + y if op == 'OpIAdd' else x * y) & ((1 << scalar[a[0]][1]) - 1))
+        elif op == 'OpCooperativeMatrixLoadKHR':
+            t = a[0]
             v = []
-            for a in ops[0][1]:
-                x = fvalue(flush(a, kinds[0][1]), kinds[0][1])
-                if not -1.0 < x < 2.0 ** w:      # NaN fails this too
-                    raise EvalError('a conversion of %r out of range: %s' % (x, line))
-                v.append(int(x))
-        elif op == 'OpFConvert' and cls == 'f' and kinds[0][0] == 'f':
-            v = [flush(fbits(fvalue(flush(a, kinds[0][1]), kinds[0][1]), w), w) for a in ops[0][1]]
-        elif op == 'OpBitcast' and kinds[0][1] == w:
-            v = list(ops[0][1])
+            for k in range(shape[t][0] * shape[t][1]):
+                buf, off, size = address(a[1], k, t, number(a[2], line), number(a[3], line), line)
+                v.append(int.from_bytes(buf[off:off + size], 'little'))
+            env[r] = (t, v)
+        elif op == 'OpCooperativeMatrixStoreKHR':
+            t, v = env[a[1]]
+            for k, x in enumerate(v):
+                buf, off, size = address(a[0], k, t, number(a[2], line), number(a[3], line), line)
+                buf[off:off + size] = x.to_bytes(size, 'little')
+        elif op == 'OpFConvert' and mat.get(a[0]) == ('f8', 8):
+            t, v = env[a[1]]
+            env[r] = (a[0], [fp8soft.reference_encode(fvalue(x, mat[t][1])) for x in v])
+        elif op == 'OpFConvert' and mat.get(env[a[1]][0]) == ('f8', 8):
+            env[r] = (a[0], [fbits(fp8soft.reference_decode(x), mat[a[0]][1]) for x in env[a[1]][1]])
         else:
-            raise EvalError('an instruction the evaluator does not know: ' + line)
-        env[r] = (t, v)
+            env[r] = (a[0], matrix_op(op, a[0], a[1:], env, mat, flush32, line))
     return env
+
+
+def duplicate_types(text):
+    """The declarations of types SPIR-V requires to be unique (all but aggregates and pointers) that repeat an earlier
+    one."""
+    seen, dup = set(), []
+    for l in text.splitlines():
+        m = re.match(r'\s*%[\w.]+ = (OpType\w+)(.*)$', l)
+        if m and m.group(1) not in ('OpTypeStruct', 'OpTypeArray', 'OpTypeRuntimeArray', 'OpTypePointer'):
+            k = (m.group(1),) + tuple(m.group(2).split())
+            if k in seen:
+                dup.append(l.strip())
+            seen.add(k)
+    return dup
+
+
+def model_weights(rng, words):
+    """Recorded weights of `words` 32-bit words, a quarter of their bytes 0x7F, 0xFF, 0x80 or 0x00 (the bytes whose
+    decode is special: +-480 and -0), and the whole buffer as the pack holds it: those bytes followed by the 16-bit
+    copy, one 16-bit float per byte."""
+    rec = bytes(rng.choice((0x7F, 0xFF, 0x80, 0x00)) if rng.random() < 0.25 else rng.randrange(256)
+                for _ in range(4 * words))
+    return rec, rec + b''.join(struct.pack('<e', fp8soft.reference_decode(b)) for b in rec)
+
+
+def memory_tests(check, stops):
+    """The 8-bit float matrices where they meet memory: loads (from the bytes and from the 16-bit copy), stores, the
+    errors of each shortcut, and the modules with a 16-bit float type of their own."""
+    K = 256                              # words recorded; the copy starts at word K
+    rng = random.Random(10)
+    rewrite_copy = lambda t: fp8rewrite.rewrite_text(t, 0, K)
+    specials, wrong = set(), {}
+    for case in range(96):
+        lay_a, lay_b, half = case % 2, (case // 2) % 2, case % 3
+        itype, stype = ('%uint', '%int')[(case // 4) % 2], ('%uint', '%int')[(case // 8) % 2]
+        sa, sb = rng.randrange(13), rng.randrange(13)                   # strides in words, 0 (one row for all) to 12
+        ia, ib = rng.randrange(K - 15 * sa - 3), rng.randrange(K - 15 * sb - 3)
+        lo = rng.randrange(ia + 1)
+        consts = ('      %ia_hi = OpConstant {it} {}\n      %ia_lo = OpConstant {it} {}\n'
+                  '         %ib = OpConstant %uint {}\n         %sa = OpConstant {st} {}\n'
+                  '         %sb = OpConstant {st} {}\n').format(ia - lo, lo, ib, sa, sb, it=itype, st=stype)
+        body = LOADS.replace('IT', itype).replace('LA', '%%uint_%d' % lay_a).replace('LB', '%%uint_%d' % lay_b)
+        text = buffers_module(consts, body, half)
+        rec, full = model_weights(rng, K)
+        want = {}
+        for name, i, s, lay in (('a', ia, sa, lay_a), ('b', ib, sb, lay_b)):
+            # the bytes of element (r, c), from the extension's layout rules, in words of 4 bytes
+            want[name] = [rec[4 * (i + (r if lay == 0 else c) * s) + (c if lay == 0 else r)]
+                          for r in range(16) for c in range(16)]
+            specials |= set(want[name]) & {0x7F, 0xFF, 0x80}
+        new, sites = fp8rewrite.rewrite_text(text)
+        newc, sitesc = rewrite_copy(text)
+        check('loads: sites', (sites['load'], sites['copy'], sitesc['load'], sitesc['copy']) == (2, 0, 0, 2),
+              '%s %s' % (sites, sitesc))
+        for what, t in (('before the rewrite', text), ('the rewrite', new), ('the rewrite with the copy', newc)):
+            try:
+                env = run_module(t, {0: bytearray(full), 128: bytearray(64)})
+            except EvalError as x:
+                wrong.setdefault(what, []).append('case %d: %s' % (case, x))
+                continue
+            for name in ('a', 'b'):
+                ok = env['%f' + name][1] == [fbits(fp8soft.reference_decode(b), 32) for b in want[name]]
+                if t is not text:        # the loaded matrix itself, now 16-bit floats
+                    ok &= env['%w' + name][1] == [fbits(fp8soft.reference_decode(b), 16) for b in want[name]]
+                if not ok:
+                    wrong.setdefault(what, []).append('case %d matrix %s (stride %d, layout %d, index %s)'
+                                                      % (case, name, sa if name == 'a' else sb,
+                                                         lay_a if name == 'a' else lay_b, itype))
+        for what, t in (('the rewrite', new), ('the rewrite with the copy', newc)):
+            check('one 16-bit float type, no type declared twice (%s, 16-bit type %d)' % (what, half),
+                  t.count('OpTypeFloat 16') == 1 and not duplicate_types(t), str(duplicate_types(t)[:3]))
+            if TOOLS and case < 12:
+                try:
+                    assemble(t, True)
+                except subprocess.CalledProcessError as x:
+                    check('loads assemble and validate (%s, case %d)' % (what, case), False,
+                          (x.stderr + x.stdout).decode()[:300])
+    for what in ('before the rewrite', 'the rewrite', 'the rewrite with the copy'):
+        check('loads %s equal the decoded bytes' % what, what not in wrong,
+              '%d wrong, first %s' % (len(wrong.get(what, [])), wrong.get(what, [])[:2]))
+    check('loads saw 0x7F, 0xFF and 0x80', specials == {0x7F, 0xFF, 0x80}, str(specials))
+
+    # Stores: every byte stored after a load comes back as it was (0x7F too, which decodes to 480 and would encode
+    # to 0x7E); a conversion stores fp8soft.reference_encode of each float.
+    order = list(range(256))
+    rng.shuffle(order)
+    floats = [rng.getrandbits(32) if i % 2 else (rng.getrandbits(1) << 31) | (rng.randint(110, 136) << 23)
+              | rng.getrandbits(23) for i in range(240)]
+    floats += [fbits(x, 32) for x in (480.0, 448.0, 464.0, -0.0, 0.0, math.inf, 2.0 ** -10, 1.0625, 0.5 + 2 ** -5)]
+    floats += [0x7FC00000, 0x7F800001, 0xFFC00000, 0x00000001, 0x80400000, 0x43E00001, 0x3C800000]
+    scratch = bytearray(4 * 464)
+    scratch[0:256] = bytes(order)
+    struct.pack_into('<256I', scratch, 512, *floats)
+    want = bytes(fp8soft.reference_encode(fvalue(b, 32)) for b in floats)
+    stores = buffers_module(STORE_CONSTS, STORES)
+    for what, t in (('before the rewrite', stores), ('the rewrite', fp8rewrite.rewrite_text(stores)[0]),
+                    ('the rewrite with the copy', rewrite_copy(stores)[0])):
+        buf = bytearray(scratch)
+        try:
+            run_module(t, {0: bytearray(model_weights(rng, K)[1]), 128: buf})
+        except EvalError as x:
+            check('stores %s run' % what, False, str(x))
+            continue
+        check('a store after a load writes the loaded bytes (%s)' % what, buf[256:512] == bytes(order),
+              str([(hex(a), hex(b)) for a, b in zip(buf[256:512], order) if a != b][:4]))
+        check('a store after a conversion writes the encoded bytes (%s)' % what, buf[1600:1856] == want,
+              '%d wrong' % sum(a != b for a, b in zip(buf[1600:1856], want)))
+    s = fp8rewrite.rewrite_text(stores)[1]
+    check('stores: sites', (s['load'], s['encode'], s['store']) == (1, 1, 2), str(s))
+
+    # The errors, one for each assumption that does not hold.
+    load_consts = ('      %ia_hi = OpConstant %uint 3\n      %ia_lo = OpConstant %uint 4\n'
+                   '         %ib = OpConstant %uint 9\n         %sa = OpConstant %uint 4\n'
+                   '         %sb = OpConstant %uint 5\n     %uint_2 = OpConstant %uint 2\n')
+    load_body = LOADS.replace('IT', '%uint').replace('LA', '%uint_0').replace('LB', '%uint_1')
+    loads = buffers_module(load_consts, load_body)
+    copied = '          %z = OpCopyObject %m8a %x\n'
+    stops('a store of a copy of a loaded value', fp8rewrite.rewrite_text,
+          stores.replace('OpCooperativeMatrixStoreKHR %p1 %x', copied + 'OpCooperativeMatrixStoreKHR %p1 %z'),
+          'not the result of a load of bytes or of a conversion')
+    from_copy = loads.replace('         %fa = OpFConvert %m32a %wa\n',
+                              '         %ps1 = OpAccessChain %pu %sbuf %uint_0 %uint_0\n'
+                              '               OpCooperativeMatrixStoreKHR %ps1 %wa %uint_0 %sa None\n')
+    check('a store of loaded weights, without the copy', fp8rewrite.rewrite_text(from_copy) is not None)
+    stops('a store of weights loaded through the copy', rewrite_copy, from_copy,
+          'not the result of a load of bytes or of a conversion')
+    via_copy = loads.replace('%wa = OpCooperativeMatrixLoadKHR %m8a %pa',
+                             '%pc = OpCopyObject %pu %pa\n         %wa = OpCooperativeMatrixLoadKHR %m8a %pc')
+    check('a load through a copied pointer, without the copy', fp8rewrite.rewrite_text(via_copy) is not None)
+    stops('a load through a copied pointer', rewrite_copy, via_copy, 'not one access chain on a variable')
+    stops('a load through an in-bounds access chain', rewrite_copy,
+          loads.replace('%pa = OpAccessChain', '%pa = OpInBoundsAccessChain'), 'not one access chain on a variable')
+    stops('a load whose first index is not 0', rewrite_copy,
+          loads.replace('%pa = OpAccessChain %pu %wbuf %uint_0', '%pa = OpAccessChain %pu %wbuf %uint_1'),
+          'not one index into its array of words')
+    stops('a load in another layout', rewrite_copy, loads.replace('%m8a %pa %uint_0', '%m8a %pa %uint_2'),
+          'layout other than row or column major')
+    stops('a 64-bit index', rewrite_copy, loads.replace('         %ib = OpConstant %uint 9\n',
+                                                        '      %ulong = OpTypeInt 64 0\n         %ib = OpConstant '
+                                                        '%ulong 9\n'), 'is not a 32-bit integer')
+    stops('a second 8-bit float type', fp8rewrite.rewrite_text,
+          loads.replace('       %uint = OpTypeInt', '        %f8b = OpTypeFloat 8 Float8E4M3EXT\n       %uint = '
+                        'OpTypeInt'), 'more than one 8-bit float type')
+    stops('an 8-bit float scalar', fp8rewrite.rewrite_text,
+          loads.replace('       %uint = OpTypeInt', '        %pf8 = OpTypePointer Function %f8\n       %uint = '
+                        'OpTypeInt'), 'used other than in a matrix type')
+    stops('weights that may be written', rewrite_copy,
+          loads.replace('               OpMemberDecorate %wT 0 NonWritable\n', ''), 'read-only')
+    stops('weights in words of 8 bytes', rewrite_copy, loads.replace('ArrayStride 4', 'ArrayStride 8'),
+          'stride of 4 bytes')
+    stops('no variable at the weights binding', lambda t: fp8rewrite.rewrite_text(t, 5, K), loads,
+          'one variable of the module')
+    stops('a weights binding without a copy offset', lambda t: fp8rewrite.rewrite_text(t, 0, None), loads,
+          'go together')
+    stops('a copy offset past 2^31 / 3 words', lambda t: fp8rewrite.rewrite_text(t, 0, 1 << 30), loads,
+          'must stay below 2^31')
+    merged = buffers_module(load_consts, load_body, 1)
+    stops('a decoration on a type that is merged away', fp8rewrite.rewrite_text,
+          merged.replace('               OpDecorate %rt', '               OpDecorate %m8b RelaxedPrecision\n'
+                         '               OpDecorate %rt'), 'a decoration on a type that is merged')
 
 
 def main():
@@ -283,11 +652,13 @@ def main():
 
     # ---- 8-bit float matrices
     new, sites = fp8rewrite.rewrite_text(FP8.replace('EXTRA', ''))
-    check('fp8 sites', sites == {'encode': 1, 'decode': 1, 'muladd': 1}, str(sites))
+    check('fp8 sites', sites == {'encode': 1, 'decode': 1, 'muladd': 1, 'load': 0, 'copy': 0, 'store': 0}, str(sites))
     check('fp8 gone', 'OpTypeFloat 8' not in new and 'Float8' not in new and 'SPV_EXT_float8' not in new)
-    check('fp8 bytes kept as u8', '%f8 = OpTypeInt 8 0' in new and 'OpCapability Int8' in new)
-    check('fp8 muladd operands decoded', '%r = OpCooperativeMatrixMulAddKHR %m16c %a %null8b' not in new
-          and '%r = OpCooperativeMatrixMulAddKHR %m16c ' in new)
+    # FP8 declares a 16-bit float type before the 8-bit one: the two become one, under the first id, and so do the
+    # matrices of use 0 (%m16a into %m8a)
+    check('fp8 now the 16-bit float type', new.count('OpTypeFloat 16') == 1 and '%f8' not in new
+          and '%m16a' not in new and 'OpCapability Int8' in new and not duplicate_types(new))
+    check('fp8 muladd left alone', '%r = OpCooperativeMatrixMulAddKHR %m16c %a %null8b %null16' in new)
     check('fp8 second run', fp8rewrite.rewrite_text(new) is None)
     check('fp8 none', fp8rewrite.rewrite_text(I64.replace('EXTRA', '')) is None)
     stops('fp8 unknown use', fp8rewrite.rewrite_text, FP8.replace('EXTRA', '          %n = OpFNegate %m8a %a\n'),
@@ -302,6 +673,7 @@ def main():
             assemble(new, False)
         except subprocess.CalledProcessError as x:
             check('fp8 assembles', False, x.stderr.decode()[:300])
+    memory_tests(check, stops)
 
     # ---- a sampled image declared with a 64-bit integer type
     new, n = i64tex_rewrite.rewrite_text(I64.replace('EXTRA', ''))
