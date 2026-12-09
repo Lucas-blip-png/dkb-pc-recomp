@@ -8,9 +8,16 @@ and compute something else. Checked for each: the constructs are gone, a second 
 without the construct is left alone, and an unknown use is an error. With spirv-as and spirv-val on PATH the results
 are also assembled and validated; without them that part is skipped and said so.
 
+The conversions themselves (fp8soft.decode and fp8soft.encode) are checked by running the instructions they emit, one
+by one as SPIR-V defines them (run_emitted), over every byte and over floats chosen at the edges of rounding, against
+the plain Python references. That runs the real emitted code, not a copy of its formula. What it cannot check is the
+driver: that RADV computes each instruction as defined (the GPU lab test and the recordings check that).
+
 Usage: python tests/fsr4fi_rewrite_test.py
 """
+import math
 import random
+import re
 import shutil
 import struct
 import subprocess
@@ -140,6 +147,123 @@ def e4m3(b):
     return -v if s else v
 
 
+PACK = {32: (struct.Struct('<I'), struct.Struct('<f')), 16: (struct.Struct('<H'), struct.Struct('<e'))}
+
+
+def fvalue(bits, w):
+    """The value of a float of width w (32 or 16) given by its bits."""
+    ints, floats = PACK[w]
+    return floats.unpack(ints.pack(bits))[0]
+
+
+def fbits(x, w):
+    """The bits of x rounded to the nearest float of width w, ties to even (struct rounds so); too large for the width
+    gives the infinity of its sign, as IEEE 754 rounding does."""
+    ints, floats = PACK[w]
+    try:
+        return ints.unpack(floats.pack(x))[0]
+    except OverflowError:
+        return ints.unpack(floats.pack(math.copysign(math.inf, x)))[0]
+
+
+class EvalError(Exception):
+    pass
+
+
+def run_emitted(e, inputs, flush32=False):
+    """Runs the declarations and instructions an fp8soft.Emit collected, element by element, as SPIR-V defines each one.
+
+    inputs: matrix id -> (matrix type id from e.mat, list of element values); integers as numbers, floats as their bit
+    patterns, so signed zeros and NaN signs are kept. Returns every id's (type, values). Every element-wise operation
+    of a cooperative matrix acts on each element alone, so a list of elements stands for any number of matrices.
+
+    Floats of 32 and 16 bits are computed in Python's double and rounded once to their width: for one add, subtract
+    or multiply of two such floats that gives the correctly rounded result (a double has more than twice their
+    precision plus two bits). flush32 flushes 32-bit denormal inputs and results of the float arithmetic to zero, the
+    other mode a driver may run in, so a result that depends on the mode shows up. An instruction this function does
+    not know, an operand of the wrong type, an integer division by zero and a float-to-integer conversion out of range
+    (undefined in SPIR-V) raise EvalError.
+    """
+    scalar, mat, consts = {}, {}, {}
+    env = dict(inputs)
+    n = len(next(iter(inputs.values()))[1])
+    split = lambda line: re.match(r'(%[\w.]+) = (Op\w+)\s*(.*)$', line).groups()
+    for line in e.decls:
+        r, op, rest = split(line)
+        a = rest.split()
+        if op == 'OpTypeInt' and a[1] == '0':
+            scalar[r] = ('u', int(a[0]))
+        elif op == 'OpTypeFloat' and len(a) == 1:
+            scalar[r] = ('f', int(a[0]))
+        elif op == 'OpTypeCooperativeMatrixKHR':
+            mat[r] = scalar[a[0]]
+        elif op == 'OpConstant' and scalar[a[0]][0] == 'u':
+            consts[r] = int(a[1], 0)
+        elif op == 'OpConstant':
+            v = float.fromhex(a[1])
+            consts[r] = fbits(v, scalar[a[0]][1])
+            if fvalue(consts[r], scalar[a[0]][1]) != v:
+                raise EvalError('a float constant that is not exact in its width: ' + line)
+        elif op == 'OpConstantComposite' and len(a) == 2:
+            env[r] = (a[0], [consts[a[1]]] * n)
+        else:
+            raise EvalError('a declaration the evaluator does not know: ' + line)
+    for line in e.decor:
+        if not re.match(r'OpDecorate %[\w.]+ NoContraction$', line):
+            raise EvalError('a decoration the evaluator does not know: ' + line)
+
+    def flush(bits, w):
+        return bits & 0x80000000 if flush32 and w == 32 and bits & 0x7F800000 == 0 else bits
+
+    for line in e.body:
+        r, op, rest = split(line)
+        t, *args = rest.split()
+        if t not in mat or not all(x in env for x in args):
+            raise EvalError('an unknown type or operand: ' + line)
+        cls, w = mat[t]
+        ops = [env[x] for x in args]
+        kinds = [mat[o[0]] for o in ops]
+        mask = (1 << w) - 1
+        if op in ('OpIAdd', 'OpISub', 'OpIMul', 'OpUDiv', 'OpFAdd', 'OpFSub', 'OpFMul'):
+            if len(ops) != 2 or any(o[0] != t for o in ops) or cls != ('f' if op[2] == 'F' else 'u'):
+                raise EvalError('operands not of the result type: ' + line)
+            x, y = ops[0][1], ops[1][1]
+            if op == 'OpIAdd':
+                v = [(a + b) & mask for a, b in zip(x, y)]
+            elif op == 'OpISub':
+                v = [(a - b) & mask for a, b in zip(x, y)]
+            elif op == 'OpIMul':
+                v = [(a * b) & mask for a, b in zip(x, y)]
+            elif op == 'OpUDiv':
+                if 0 in y:
+                    raise EvalError('a division by zero: ' + line)
+                v = [a // b for a, b in zip(x, y)]
+            else:
+                f = {'OpFAdd': lambda a, b: a + b, 'OpFSub': lambda a, b: a - b, 'OpFMul': lambda a, b: a * b}[op]
+                v = [flush(fbits(f(fvalue(flush(a, w), w), fvalue(flush(b, w), w)), w), w) for a, b in zip(x, y)]
+        elif len(ops) != 1:
+            raise EvalError('an instruction the evaluator does not know: ' + line)
+        elif op == 'OpUConvert' and cls == 'u' and kinds[0][0] == 'u':
+            v = [a & mask for a in ops[0][1]]
+        elif op == 'OpConvertUToF' and cls == 'f' and kinds[0][0] == 'u':
+            v = [fbits(float(a), w) for a in ops[0][1]]
+        elif op == 'OpConvertFToU' and cls == 'u' and kinds[0][0] == 'f':
+            v = []
+            for a in ops[0][1]:
+                x = fvalue(flush(a, kinds[0][1]), kinds[0][1])
+                if not -1.0 < x < 2.0 ** w:      # NaN fails this too
+                    raise EvalError('a conversion of %r out of range: %s' % (x, line))
+                v.append(int(x))
+        elif op == 'OpFConvert' and cls == 'f' and kinds[0][0] == 'f':
+            v = [flush(fbits(fvalue(flush(a, kinds[0][1]), kinds[0][1]), w), w) for a in ops[0][1]]
+        elif op == 'OpBitcast' and kinds[0][1] == w:
+            v = list(ops[0][1])
+        else:
+            raise EvalError('an instruction the evaluator does not know: ' + line)
+        env[r] = (t, v)
+    return env
+
+
 def main():
     bad = 0
 
@@ -263,6 +387,74 @@ def main():
         else:
             worst += got != (0x7E | (0x80 if x < 0 else 0))
     check('random values nearest, 448 and above clamped', worst == 0, '%d wrong' % worst)
+
+    # ---- the emitted conversions, run instruction by instruction, against the references
+    def emitted(name, fn, kind, use, values, expect, flush32):
+        """Runs fn (which emits into a fresh Emit and returns the result id) on `values` in a matrix of `kind` and
+        `use`; reports the inputs whose result bits differ from `expect`."""
+        e = fp8soft.Emit()
+        try:
+            res = fn(e, '%in')
+            env = run_emitted(e, {'%in': (e.mat(kind, use), values)}, flush32)
+        except EvalError as x:
+            check(name, False, '(%s)' % x)
+            return None
+        t, got = env[res]
+        wrong = ['%#x: %#x not %#x' % (a, g, w) for a, g, w in zip(values, got, expect) if g != w]
+        check(name, not wrong, '%d wrong, first %s' % (len(wrong), wrong[:4]))
+        return t, e
+
+    check('decode of 0x7F and 0xFF is +-480, of 0x80 -0.0', [fp8soft.reference_decode(b) for b in (0x7F, 0xFF)]
+          == [480.0, -480.0] and math.copysign(1.0, fp8soft.reference_decode(0x80)) == -1.0)
+    for src in (0, 1, 2):
+        for out_kind, w in (('f32', 32), ('f16', 16)):
+            for out in (0, 1, 2):
+                expect = [fbits(fp8soft.reference_decode(b), w) for b in range(256)]
+                for flush32 in (False, True):
+                    name = 'decode use %d to %s use %d%s' % (src, out_kind, out, ' flushing' if flush32 else '')
+                    r = emitted(name, lambda e, x: fp8soft.decode(e, x, src, out_kind, out), 'u8', src,
+                                list(range(256)), expect, flush32)
+                    if r:
+                        check(name + ': result type', r[0] == r[1].mat(out_kind, out))
+
+    # encode: every E4M3 value, the midpoints between neighbours (ties), the floats next to both, 448 and above,
+    # infinities, NaN, zeros, 2^-10 (half the smallest step, a tie that goes to 0) and below, 32-bit denormals
+    f32bits = lambda x: fbits(x, 32)
+    edges = set()
+    for v, _ in finite:
+        edges.add(f32bits(v))
+    for (v0, _), (v1, _) in zip(finite, finite[1:]):
+        edges.add(f32bits((v0 + v1) / 2.0))
+    edges |= {b + d for b in list(edges) for d in (-1, 1) if b + d >= 0}
+    edges |= {f32bits(x) for x in (448.0, 464.0, 480.0, 512.0, 1e30, 3.4028234663852886e38, math.inf)}
+    edges |= {0x43E00000 + d for d in (-1, 1, 2)}
+    edges |= {0x7F800001, 0x7FC00000, 0x7FFFFFFF, 0x7FA00000}                           # NaN, quiet and signalling
+    edges |= {f32bits(2.0 ** k) + d for k in range(-149, -9) for d in (-1, 0, 1)}       # 2^-10 and below
+    edges |= {1, 2, 0x007FFFFF, 0x00400000, 0x00800000}                                 # 32-bit denormals
+    edges = sorted(edges | {b | 0x80000000 for b in edges})
+    expect = [fp8soft.reference_encode(fvalue(b, 32)) for b in edges]
+    check('encode edges cover the ties', sum(1 for v0, v1 in zip(finite, finite[1:])
+                                             if f32bits((v0[0] + v1[0]) / 2.0) in edges) == 126)
+    for use in (0, 1, 2):
+        for flush32 in (False, True):
+            r = emitted('encode edges use %d%s' % (use, ' flushing' if flush32 else ''),
+                        lambda e, x: fp8soft.encode(e, x, use, use), 'f32', use, edges, expect, flush32)
+            if r:
+                check('encode use %d: result type' % use, r[0] == r[1].mat('u8', use))
+    rng = random.Random(9)
+    pats = [rng.getrandbits(32) if i % 2 else (rng.getrandbits(1) << 31) | (rng.randint(100, 140) << 23)
+            | rng.getrandbits(23) for i in range(100000)]       # half anywhere, half near E4M3's exponents
+    emitted('encode of random bit patterns', lambda e, x: fp8soft.encode(e, x, 2, 1), 'f32', 2, pats,
+            [fp8soft.reference_encode(fvalue(b, 32)) for b in pats], False)
+
+    # the evaluator itself stops on an instruction it does not know, rather than passing it by
+    e = fp8soft.Emit()
+    e.op('OpBitwiseAnd', 'u32', 0, '%in', '%in')
+    try:
+        run_emitted(e, {'%in': (e.mat('u32', 0), [1])})
+        check('evaluator stops on an unknown instruction', False)
+    except EvalError:
+        pass
     print('fsr4fi rewrite: %d failures%s' % (bad, '' if TOOLS else ' (assembled checks skipped)'))
     return 1 if bad else 0
 

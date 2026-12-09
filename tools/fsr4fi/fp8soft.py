@@ -96,32 +96,34 @@ def _ge(e, a, k, use):
 
 
 def decode(e, bytes_u8, src_use, out_kind, out_use):
-    """E4M3 bytes (a u8 matrix of use `src_use`) to a float matrix of `out_kind` ("f32" or "f16") and `out_use`."""
+    """E4M3 bytes (a u8 matrix of use `src_use`) to a float matrix of `out_kind` ("f32" or "f16") and `out_use`.
+
+    The byte's exponent and mantissa fields sit in the same order as a 32-bit float's, so for exponents 1 to 15 the
+    float's bits are the byte's low seven bits moved up by 20 places plus the difference of the biases (127 - 7 = 120,
+    0x3C000000 is 120 << 23). Every such value is a normal 32-bit float. Exponent 0 is the one exception: its values
+    (mantissa * 2^-9) are not of that form, so they come from a second term that is zero for the other bytes. 20
+    matrix operations (21 with a conversion to 16 bits), where taking the fields apart one by one took 45.
+
+    The bits become a float through `OpBitcast` from a 32-bit integer matrix to a 32-bit float matrix, which is outside
+    the text of SPV_KHR_cooperative_matrix; RADV lowers it by copying the lanes (`lower_cmat_bitcast`), as `encode`
+    already relies on in the other direction. The GPU lab test of all bytes and the recordings check it there.
+    """
     u = src_use
-    b = e.op("OpUConvert", "u32", u, bytes_u8)
     C = lambda v: e.const("u32", u, v)
-    div = lambda a, k: e.op("OpUDiv", "u32", u, a, C(k))
-    mul = lambda a, k: e.op("OpIMul", "u32", u, a, C(k))
-    sub = lambda a, c: e.op("OpISub", "u32", u, a, c)
-    add = lambda a, c: e.op("OpIAdd", "u32", u, a, c)
-    imul = lambda a, c: e.op("OpIMul", "u32", u, a, c)
-    s = div(b, 128)
-    q = div(b, 8)
-    ex = sub(q, mul(s, 16))
-    m = sub(b, mul(q, 8))
-    e3 = div(ex, 8)
-    h4 = div(ex, 4)
-    h2 = div(ex, 2)
-    e2 = sub(h4, mul(e3, 2))
-    e1 = sub(h2, mul(h4, 2))
-    e0 = sub(ex, mul(h2, 2))
-    one = C(1)
-    z = imul(imul(sub(one, e0), sub(one, e1)), imul(sub(one, e2), sub(one, e3)))   # 1 where the exponent is 0
-    mant = add(m, mul(sub(one, z), 8))
-    pw = imul(imul(add(one, e0), add(one, mul(e1, 3))), imul(add(one, mul(e2, 15)), add(one, mul(e3, 255))))  # 2^ex
-    mag = imul(imul(mant, pw), add(one, z))            # at most 15 * 32768 * 1: the value times 2^10
-    f = e.op("OpConvertUToF", "f32", u, mag)
-    f = e.op("OpFMul", "f32", u, f, e.const("f32", u, 2.0 ** -10), exact=True)
+    iop = lambda o, a, c: e.op(o, "u32", u, a, c)
+    b = e.op("OpUConvert", "u32", u, bytes_u8)
+    s = iop("OpUDiv", b, C(128))                                     # the sign bit
+    low = iop("OpISub", b, iop("OpIMul", s, C(128)))                 # exponent * 8 + mantissa, 0 to 127
+    # 1 where the exponent (low / 8, 0 to 15) is not 0: (exponent + 14) / 15 is 0 for 0 and 1 for 1 to 15
+    nrm = iop("OpUDiv", iop("OpIAdd", iop("OpUDiv", low, C(8)), C(14)), C(15))
+    # the float's own bits where nrm is 1 (at most 0x43F00000, which is 480), 0 where it is 0
+    bits = iop("OpIMul", iop("OpIAdd", iop("OpIMul", low, C(1 << 20)), C(0x3C000000)), nrm)
+    normal = e.op("OpBitcast", "f32", u, bits)
+    # the mantissa where nrm is 0, else 0; times 2^-9 it is the value for exponent 0 (exact, at most 7 * 2^-9)
+    sub_m = iop("OpISub", low, iop("OpIMul", low, nrm))
+    small = e.op("OpFMul", "f32", u, e.op("OpConvertUToF", "f32", u, sub_m), e.const("f32", u, 2.0 ** -9), exact=True)
+    f = e.op("OpFAdd", "f32", u, normal, small, exact=True)          # one of the two terms is +0, so this is exact
+    # the sign by multiplying with 1 - 2s, so the byte 0x80 gives -0.0
     sf = e.op("OpConvertUToF", "f32", u, s)
     sign = e.op("OpFSub", "f32", u, e.const("f32", u, 1.0), e.op("OpFAdd", "f32", u, sf, sf, exact=True), exact=True)
     f = e.op("OpFMul", "f32", u, f, sign, exact=True)
