@@ -1927,6 +1927,49 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
         self.assertEqual(self.run_install()[0], 0)
         self.assertEqual(self.calls, [])
 
+    def test_nup_romfs_in_place_installs_a_map_and_no_image(self):
+        path = self.write_nup()
+        self.options.romfs_in_place = True
+        code, events = self.run_install()
+        self.assertEqual(code, 0, events)
+        state = b.statefile.load(self.dest, b.STATE)
+        self.assertEqual(state['sources'], {'nup': str(path.resolve()), 'nup_package': 'latest', 'romfs_in_place': True})
+        extract = next(c for step, c in self.calls if step == 'dkb_data')
+        self.assertIn('--map', extract)
+        self.assertNotIn('--pack', extract)
+        self.assertFalse((self.dest/'romfs/romfs.bin').exists())
+        reference = self.loose_pack(self.romfs)
+        index = json.loads((self.dest/'romfs/index.json').read_text(encoding='utf-8'))
+        self.assertEqual(index['files'], json.loads((reference/'index.json').read_text())['files'])
+        self.assertEqual(index['nup'], [str(path.resolve())])
+        record = state['steps']['dkb_data']
+        self.assertEqual(record['map_sha256'], b.sha256(self.dest/'romfs/romfs-nup.bin'))
+        self.assertEqual(record['index_sha256'], b.sha256(self.dest/'romfs/index.json'))
+        ini = (self.dest/'dkb.ini').read_text(encoding='utf-8')
+        self.assertIn(f'romfs_nup = {(self.dest/"romfs/romfs-nup.bin").resolve()}', ini)
+        self.assertNotIn('romfs_dir =', ini)
+        # A resume from the recorded container keeps the mode and does nothing.
+        self.calls.clear()
+        self.options.nup, self.options.romfs_in_place = None, False
+        self.assertEqual(self.run_install()[0], 0)
+        self.assertEqual(self.calls, [])
+        # Naming the container again without the option packs a copy and drops the key and the map.
+        self.options.nup = path
+        self.assertEqual(self.run_install()[0], 0)
+        self.assertTrue((self.dest/'romfs/romfs.bin').is_file())
+        self.assertFalse((self.dest/'romfs/romfs-nup.bin').exists())
+        self.assertNotIn('romfs_nup =', (self.dest/'dkb.ini').read_text(encoding='utf-8'))
+
+    def test_nx_romfs_in_place_is_refused(self):
+        shutil.copy(ROOT / 'tools/extract_nx.py', self.root / 'tools')
+        path = Path(self.work.name) / 'base.nx'
+        path.write_bytes(b'NXAR')
+        self.options.exefs = self.options.romfs = None
+        self.options.nup, self.options.romfs_in_place = path, True
+        code, events = self.run_install()
+        self.assertEqual(code, 1)
+        self.assertEqual(next(e['id'] for e in events if e['type'] == 'error'), 'dkb.in_place_nx')
+
     def test_nup_split_into_base_and_dlc_files(self):
         base = self.write_nup()
         dlc = Path(self.work.name) / 'dlc.nup'

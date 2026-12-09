@@ -145,7 +145,7 @@ Issues: [#2] [#3] [#4] [#5] [#7] [#8] [#9]; the whole list is the
   found from the firmware's product name (0.6.0).
 - [ ] Apple silicon: the native Metal back end (#151, `DKB_GPU=metal`, first steps in 0.6.0); MoltenVK stays the
   default until it matches it.
-- [ ] Reading the RomFS straight from the `.nup` files, with no `romfs.bin` (#545).
+- [x] Reading the RomFS straight from the `.nup` files, with no `romfs.bin` (#545, `--romfs-in-place` with a `.nup`).
 - [x] Setup on Linux when the temporary folder's path has a space (#702).
 - [ ] More game languages in the settings menu (#677).
 
