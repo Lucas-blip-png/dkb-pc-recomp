@@ -152,6 +152,10 @@ class LayoutTests(unittest.TestCase):
         plate = 20 + names.index('P_Bg_00') * 84 + 76
         self.assertEqual(struct.unpack_from('<2f', out, boss), (2230, 1080))
         self.assertEqual(struct.unpack_from('<2f', out, plate), (1920 * factor, 1080 * factor))
+        # 16:10 extends the boss panes down as it did before, rather than writing the wide layout's width
+        tall_factor = (16 / 9) / (2560 / 1600)
+        out = unpack(patch_archive(layout(), 'DemoEnemyName', tall_factor, tall=True))['blyt/DemoEnemyName.bflyt']
+        self.assertEqual(struct.unpack_from('<2f', out, boss), struct.unpack('<2f', struct.pack('<2f', 1920, 1080 * tall_factor)))
 
     def test_edges_translate_without_scaling_or_changing_animation_tangents(self):
         original = unpack(fixture())

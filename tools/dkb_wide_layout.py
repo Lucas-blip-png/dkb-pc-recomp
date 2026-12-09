@@ -279,9 +279,11 @@ def patch_archive(raw, layout, factor, hud_edges=False, version='dkb100', tall=F
                         raise ValueError(f'{layout}/{pane}: unexpected baseline geometry')
                     found.add(pane)
                     mode = backgrounds[pane]
-                    if isinstance(mode, str) and mode.startswith('w='):
+                    if isinstance(mode, str) and mode.startswith('w=') and not tall:
                         # A capture whose content is not at the display's aspect (DemoEnemyName): the authored width that
-                        # matches its content, written out because it is not factor times the frame.
+                        # matches its content, written out because it is not factor times the frame. It was measured
+                        # in the wide layout's units (1080 = the screen's height); a taller display keeps the wide
+                        # treatment it had before (the height extended by factor).
                         struct.pack_into('<f', data, pos + 76, float(mode[2:]))
                     else:
                         if mode == 'cover' or not tall:
@@ -306,7 +308,7 @@ def patch_archive(raw, layout, factor, hud_edges=False, version='dkb100', tall=F
                     value, slope = struct.unpack_from('<2f', data, key + 4)
                     struct.pack_into('<2f', data, key + 4, value * factor, slope * factor)
         for pane, mode in backgrounds.items():
-            if isinstance(mode, str) and mode.startswith('w='):
+            if isinstance(mode, str) and mode.startswith('w=') and not tall:
                 continue   # an absolute width already covers the keys; scaling them by factor would double it
             for target in ((8, 9) if mode == 'cover' else (9,) if tall else (8,)):
                 for keys in anim_keys(data, lo, pane, b'FLPA', target):
