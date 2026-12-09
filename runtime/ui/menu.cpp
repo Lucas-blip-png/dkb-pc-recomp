@@ -896,8 +896,9 @@ static void rows_render_options(const MenuTarget &target) {
         static const UiTextId bias[] = {UI_MENU_OFF, UI_MENU_AUTO, UI_MENU_LOD_BIAS_AMD};
         opt_choice("DKB_LOD_BIAS", UI_MENU_LOD_BIAS, bias, 3, UI_MENU_LOD_BIAS_DESC);
     }
-    static const UiTextId smaa[] = {UI_MENU_OFF, UI_MENU_SMAA_LOW, UI_MENU_SMAA_MEDIUM, UI_MENU_SMAA_HIGH};
-    opt_choice("DKB_SMAA", UI_MENU_SMAA, smaa, 4, UI_MENU_SMAA_DESC);
+    static const UiTextId smaa[] = {UI_MENU_OFF, UI_MENU_SMAA_LOW, UI_MENU_SMAA_MEDIUM, UI_MENU_SMAA_HIGH,
+                                    UI_MENU_SMAA_FXAA};
+    opt_choice("DKB_SMAA", UI_MENU_SMAA, smaa, 5, UI_MENU_SMAA_DESC);
     // CRT filter and CRT lines after SMAA, the order of the present chain (vk_crt.c); the game's own HDR picture
     // bypasses them (SDR shaders), which the note says
     static const UiTextId crt[] = {UI_MENU_OFF, UI_MENU_CRT_LOTTES_GRILLE, UI_MENU_CRT_LOTTES_TV, UI_MENU_CRT_HYLLIAN,

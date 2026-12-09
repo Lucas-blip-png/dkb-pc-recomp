@@ -151,7 +151,7 @@ static const CfgMeta metas[] = {
     // skinned characters (#580); 1 the store alone, 2 the vectors, 3 also shown in place of the picture, 4 the
     // consistency test, ab 2 with the pass in the B blocks of DKB_AB only; read at the first submission
     {"OBJMV", "2", "0|1|2|3|4|ab", RESTART},
-    {"SHARPNESS", "80", "0..100", LIVE}, {"SMAA", "off", "off|low|medium|high", LIVE},
+    {"SHARPNESS", "80", "0..100", LIVE}, {"SMAA", "off", "off|low|medium|high|fxaa", LIVE},
     // vk_crt.c: a CRT look on the finished SDR picture (Hookshot's filters); lines: the virtual raster's
     {"CRT_FILTER", "off", "off|lottes_grille|lottes_tv|hyllian|zfast", LIVE}, {"CRT_LINES", "240", "240|480|720", LIVE},
     {"FRAME_GEN", "off", "off|auto|2x|3x|4x|5x|6x|7x|8x", LIVE},   // vk_framegen.c, experimental

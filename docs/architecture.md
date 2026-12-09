@@ -126,7 +126,7 @@ Every guest thread is a host thread. TotK assumes Horizon's scheduler: three app
   Lanczos 2). `shaders/win_scale.comp` filters over the picture's pixels one window pixel covers, so a smaller window
   is filtered too, then sharpens by `DKB_SHARPNESS` for the filters the player chose; with FSR 1 (the default) and the
   window the picture's size nothing runs and the picture is blitted. Then `vk_smaa.c` runs SMAA 1x on the finished
-  picture when `DKB_SMAA` asks for it, then `vk_crt.c` a CRT filter when `DKB_CRT_FILTER` asks for one (Hookshot's:
+  picture when `DKB_SMAA` asks for it (or, with `fxaa`, a one-pass FXAA of ours, `shaders/fxaa.comp`), then `vk_crt.c` a CRT filter when `DKB_CRT_FILTER` asks for one (Hookshot's:
   the picture reduced by area to a virtual raster of `DKB_CRT_LINES` lines, then drawn back at full size as
   scanlines and a mask by Lottes', Hyllian's or zfast's shader), before the overlay is drawn. SMAA and the CRT filter
   are SDR passes: the game's own HDR picture skips them, and with the lifted HDR output they run on the 8-bit

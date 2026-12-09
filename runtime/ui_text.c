@@ -221,9 +221,9 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                "Too much shows halos around edges.",
     [UI_MENU_SHARPNESS_NO_EFFECT] = "no effect with this scaling filter here: choose another",
     [UI_MENU_NO_UPSCALING] = "Requires a smaller game image",
-    [UI_MENU_SMAA] = "Anti-aliasing (SMAA)",
-    [UI_MENU_SMAA_DESC] = "Smooths jagged edges in the game image and HUD. Higher settings use more GPU time.",
-    [UI_MENU_SMAA_LOW] = "Low", [UI_MENU_SMAA_MEDIUM] = "Medium", [UI_MENU_SMAA_HIGH] = "High",
+    [UI_MENU_SMAA] = "Anti-aliasing",
+    [UI_MENU_SMAA_DESC] = "Smooths jagged edges in the game image and HUD. Higher settings use more GPU time; FXAA is the cheapest and softest.",
+    [UI_MENU_SMAA_LOW] = "Low", [UI_MENU_SMAA_MEDIUM] = "Medium", [UI_MENU_SMAA_HIGH] = "High", [UI_MENU_SMAA_FXAA] = "FXAA (fastest)",
     [UI_MENU_CRT] = "CRT filter",
     [UI_MENU_CRT_DESC] = "Gives the finished picture, the game's HUD included, the look of a CRT screen. This menu and the overlay stay clean. "
                          "Changes at once.\n\n"
@@ -778,10 +778,10 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                                "разрешению вывода. 0 выключает его. При слишком большом значении вокруг краёв появляются ореолы.",
     [UI_MENU_SHARPNESS_NO_EFFECT] = "здесь не действует с этим фильтром масштабирования: выберите другой",
     [UI_MENU_NO_UPSCALING] = "Нужно меньшее разрешение игры",
-    [UI_MENU_SMAA] = "Сглаживание (SMAA)",
+    [UI_MENU_SMAA] = "Сглаживание",
     [UI_MENU_SMAA_DESC] = "Сглаживает лесенки на готовой картинке после масштабирования под окно и до отрисовки этого "
-                          "меню. Интерфейс игры тоже сглаживается. Чем выше качество, тем больше нагрузка на GPU.",
-    [UI_MENU_SMAA_LOW] = "Низкое", [UI_MENU_SMAA_MEDIUM] = "Среднее", [UI_MENU_SMAA_HIGH] = "Высокое",
+                          "меню. Интерфейс игры тоже сглаживается. Чем выше качество, тем больше нагрузка на GPU; FXAA самое быстрое и мягкое.",
+    [UI_MENU_SMAA_LOW] = "Низкое", [UI_MENU_SMAA_MEDIUM] = "Среднее", [UI_MENU_SMAA_HIGH] = "Высокое", [UI_MENU_SMAA_FXAA] = "FXAA (быстрее всего)",
     [UI_MENU_CRT] = "Фильтр ЭЛТ",
     [UI_MENU_CRT_DESC] = "Придаёт готовой картинке вместе с интерфейсом игры вид экрана с кинескопом. Это меню и оверлей остаются "
                          "чистыми. Меняется сразу.\n\n"
@@ -1356,11 +1356,12 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_SHARPNESS_DESC] = "在成品画面缩放到窗口时进行锐化：使用 AMD FSR 1 且处于放大时生效，使用线性、Catmull-Rom 或 Lanczos 时任何窗口尺寸都生效，输出尺寸相同也算。0 表示关闭。过高会在边缘出现光晕。",
     [UI_MENU_SHARPNESS_NO_EFFECT] = "当前缩放滤镜下无效：请换一个",
     [UI_MENU_NO_UPSCALING] = "需要更小的游戏画面",
-    [UI_MENU_SMAA] = "抗锯齿（SMAA）",
-    [UI_MENU_SMAA_DESC] = "平滑游戏画面和 HUD 的锯齿。档位越高占用 GPU 时间越多。",
+    [UI_MENU_SMAA] = "抗锯齿",
+    [UI_MENU_SMAA_DESC] = "平滑游戏画面和 HUD 的锯齿。档位越高占用 GPU 时间越多；FXAA 最快，也最柔和。",
     [UI_MENU_SMAA_LOW] = "低",
     [UI_MENU_SMAA_MEDIUM] = "中",
     [UI_MENU_SMAA_HIGH] = "高",
+    [UI_MENU_SMAA_FXAA] = "FXAA（最快）",
     [UI_MENU_CRT] = "CRT 滤镜",
     [UI_MENU_CRT_DESC] = "让成品画面（包括游戏 HUD）呈现 CRT 屏幕的观感。本菜单和浮层保持干净。立即生效。\n\n关：不增加额外通道和内存。Lottes 栅格式：Timothy Lottes 的 crt-lottes，"
         "平面栅格荫罩（类似 PVM 的观感，不是标定模型）。Lottes 家用电视：同一着色器，带弧面、荫罩和光束光晕。Hyllian Fast：Hyllian 的 crt-hyllian-fast，"
@@ -2054,9 +2055,9 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
                                "Demais mostra halos ao redor das bordas.",
     [UI_MENU_SHARPNESS_NO_EFFECT] = "sem efeito com este filtro de escala aqui: escolha outro",
     [UI_MENU_NO_UPSCALING] = "Requer uma imagem de jogo menor",
-    [UI_MENU_SMAA] = "Antisserrilhado (SMAA)",
-    [UI_MENU_SMAA_DESC] = "Suaviza serrilhados na imagem do jogo e na HUD. Opções mais altas usam mais tempo de GPU.",
-    [UI_MENU_SMAA_LOW] = "Baixo", [UI_MENU_SMAA_MEDIUM] = "Médio", [UI_MENU_SMAA_HIGH] = "Alto",
+    [UI_MENU_SMAA] = "Antisserrilhado",
+    [UI_MENU_SMAA_DESC] = "Suaviza serrilhados na imagem do jogo e na HUD. Opções mais altas usam mais tempo de GPU; FXAA é a mais rápida e a mais suave.",
+    [UI_MENU_SMAA_LOW] = "Baixo", [UI_MENU_SMAA_MEDIUM] = "Médio", [UI_MENU_SMAA_HIGH] = "Alto", [UI_MENU_SMAA_FXAA] = "FXAA (mais rápido)",
     [UI_MENU_CRT] = "Filtro CRT",
     [UI_MENU_CRT_DESC] = "Dá à imagem pronta, inclusive à HUD do jogo, o visual de uma tela CRT. Este menu e o painel continuam limpos. "
                          "Muda na hora.\n\n"
