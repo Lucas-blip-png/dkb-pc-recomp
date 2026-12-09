@@ -118,8 +118,9 @@ stalls in heavy scenes, on first runs and on CPUs with few threads.
 - macOS: the next steps of the native Metal back end (#151) beside MoltenVK.
 Already on `bananza` for it: the real-time step ceiling stops at 240 fps (#411), built-in mouse and wheel keys on the map
 screen (#637), the macOS setup fix for the shader translator (#695), RenHDrum haptics on Linux (#699), fewer render
-passes for the MoltenVK terrain (#697), the pre-tonemap DLSS follow-ups (#693, #694) and the Linux setup fix for an
-install path with a space (#702).
+passes for the MoltenVK terrain (#697), the pre-tonemap DLSS follow-ups (#693, #694) and a cheaper pre-tonemap scan
+(#703), the boss name card at its own width on ultrawide (#701), the Linux setup fix for an install path with a space
+(#702), and the RomFS read straight from your `.nup` files, without the 9 GB `romfs.bin` (#545).
 
 Progress: [roadmap #10](https://github.com/Lucas-blip-png/dkb-pc-recomp/issues/10). If you own a handheld, the
 [tester guide](docs/tester-guide.md) says what to measure.
