@@ -162,6 +162,8 @@ Every guest thread is a host thread. TotK assumes Horizon's scheduler: three app
   measurements: [hdr-native-plan.md](hdr-native-plan.md).
 - DLSS (`upscaler = dlss`, experimental, NVIDIA only, `vk_dlss.c`): the game's upscaler dispatch is replaced by NVIDIA
   NGX DLSS on the same images, spatial only for now. Setup and limits: [dkb-dlss.md](dkb-dlss.md).
+- Intel XeSS (`upscaler = xess`, Windows, `vk_xess.c`): Intel's `libxess.dll`, loaded at run time from the
+  executable's folder, over FSR 4's inputs; FSR 3.1 runs without it. [dkb-dlss.md](dkb-dlss.md).
 - Ambient occlusion (`ao`, `vk_gtao.c`, off by default): before the game's upscaler dispatch reads its input, a
   horizon-based occlusion from the scene depth and the camera block noted for the temporal upscalers is multiplied
   into that input, so the HUD is left alone and DLSS or FSR scale the occluded picture.

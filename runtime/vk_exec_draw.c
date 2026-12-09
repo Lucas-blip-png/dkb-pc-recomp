@@ -6928,6 +6928,7 @@ static int dlss_upscale(VkExec *ex, const GfxShader *cs, const VkPipeInfo *info,
         return 0;
     }
     if (vk_fsr4_wanted()) return vk_fsr4_record(ex->cb, ex->fence, s, t);   // AMD FSR 4 (vk_fsr4.c)
+    if (vk_xess_wanted()) return vk_xess_record(ex->cb, ex->fence, s, t);   // Intel XeSS (vk_xess.c)
     return vk_fsr3_wanted() ? vk_fsr3_record(ex->cb, ex->fence, s, t) : vk_dlss_record(ex->cb, ex->fence, s, t);
 }
 

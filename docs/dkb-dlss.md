@@ -259,6 +259,32 @@ is free, FSR 4 skips that frame (the game's upscaler runs) and tries again on th
 With no library, a failed load, or no 4.x provider (as on NVIDIA), `dkb.log` gets one `fsr4:` line saying why and the FSR 3.1
 path above runs instead, as does a dispatch that fails. The API headers are in `runtime/third_party/ffx_api`.
 
+## Intel XeSS (`upscaler = xess`, Windows)
+
+`upscaler = xess` (read each frame) is the same replacement with Intel's XeSS Super Resolution, `runtime/vk_xess.c`.
+Nothing of Intel's is in the repository or the release: put `libxess.dll` from the XeSS SDK
+(https://github.com/intel/xess/releases, `bin/libxess.dll` of `XeSS_SDK_<version>.zip`; Intel's licence lets it be
+redistributed unmodified with its notice) next to `dkb.exe`. `dkb.log` then has `xess: loaded <path>, XeSS SR <version>`.
+XeSS runs on any GPU with the Vulkan features it asks for: natively on Intel Arc, through its DP4a path elsewhere. It
+asks for `VK_EXT_mutable_descriptor_type`, which the device enables wherever it has it, so the upscaler can be changed
+while the game runs.
+
+The inputs are the ones FSR 4 takes, through FSR 4's input pass: colour RGBA16F, depth 1 - d in R32F
+(`XESS_INIT_FLAG_INVERTED_DEPTH`) and the camera motion vectors in render pixels towards the frame before. The jitter is
+passed as DLSS takes it; the other sign was a little softer on the Hilltop Layer's floor. The quality preset is the
+first of XeSS 1.3's whose range of output over render size covers the frame's (Ultra Quality up to 1.5, Quality 1.7,
+Balanced 2.0, Performance 2.3, Ultra Performance 3.0; the SR guide's "Dynamic Input Resolution"), and the context is
+made again when the game's dynamic resolution goes past it or the output size changes. The first context is made, and
+its pipelines built on Intel's threads, a frame after XeSS is chosen, so the first scene does not stall (782 ms without
+that, 9 ms with it). Every call into the library is made on the replay thread, and those that may use the queue
+(xessVKInit uploads its weights) hold the queue lock. The library must be XeSS SR 1.3 to 2.x, whose structures
+`vk_xess.c` restates. The picture goes into the game's output image through FSR 3.1's output pass.
+
+On the Hilltop Layer with a 1920x1080 scene upscaled to 2880x1620 (RTX 5060 Ti), the whole frame's GPU time was 5.68 ms
+with FSR 3.1, 6.10 ms with DLSS and 7.40 ms with XeSS 2.0.2. With no `libxess.dll`, a failed load or a failed context or
+dispatch, `dkb.log` gets one `xess:` line and FSR 3.1 runs instead. Its images and context stay until the game closes
+when another upscaler is chosen.
+
 ## When an upscaler is not chosen
 
 An upscaler the Upscaler row (or `upscaler` in `dkb.ini`) no longer chooses gives back what it holds about 120 frames

@@ -171,10 +171,10 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_RES_AUTO] = "Auto (game)", [UI_MENU_SCENE_RES_FULL] = "Full",
     [UI_MENU_UPSCALER] = "Upscaling method",
     [UI_MENU_UPSCALER_DESC] = "What scales the game's 3D scene up. Game's own keeps the game's upscaler. NVIDIA DLSS (Windows build, RTX GPU, "
-                              "nvngx_dlss.dll next to dkb.exe), AMD FSR 3.1 and AMD FSR 4 replace it; DLSS applies at the next start. "
+                              "nvngx_dlss.dll next to dkb.exe), AMD FSR 3.1, AMD FSR 4 and Intel XeSS (libxess.dll next to dkb.exe) replace it; DLSS applies at the next start. "
                               "How the finished picture is then fitted to the window is the Window scaling filter's.",
     [UI_MENU_UPSCALER_GAME] = "Game's own", [UI_MENU_UPSCALER_DLSS] = "NVIDIA DLSS",
-    [UI_MENU_UPSCALER_FSR3] = "AMD FSR 3.1", [UI_MENU_UPSCALER_FSR4] = "AMD FSR 4",
+    [UI_MENU_UPSCALER_FSR3] = "AMD FSR 3.1", [UI_MENU_UPSCALER_FSR4] = "AMD FSR 4", [UI_MENU_UPSCALER_XESS] = "Intel XeSS",
     [UI_MENU_DLSS_WINDOWS_ONLY] = "DLSS requires the Windows build",
     [UI_MENU_PRESET] = "Performance preset",
     [UI_MENU_PRESET_DESC] = "Sets the render resolution, upscaler, texture compression and frame generation "
@@ -727,7 +727,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_RES_AUTO] = "Авто (игра)", [UI_MENU_SCENE_RES_FULL] = "Полное",
     [UI_MENU_UPSCALER] = "Метод апскейла",
     [UI_MENU_UPSCALER_DESC] = "Чем увеличивается 3D-сцена игры. «Апскейлер игры» оставляет встроенный апскейлер игры. NVIDIA DLSS "
-                              "(сборка для Windows, видеокарта RTX, nvngx_dlss.dll рядом с dkb.exe), AMD FSR 3.1 и AMD FSR 4 заменяют его; DLSS "
+                              "(сборка для Windows, видеокарта RTX, nvngx_dlss.dll рядом с dkb.exe), AMD FSR 3.1, AMD FSR 4 и Intel XeSS (libxess.dll рядом с dkb.exe) заменяют его; DLSS "
                               "применяется при следующем запуске. Как готовая картинка потом подгоняется под окно, определяет "
                               "фильтр масштабирования под окно.",
     [UI_MENU_DLSS_WINDOWS_ONLY] = "DLSS требует сборку для Windows",
@@ -757,7 +757,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_DLSS_PRE_TONEMAP_DOF_PRE] = "До DLSS",
     [UI_MENU_DLSS_PRE_TONEMAP_DOF_POST] = "После DLSS",
     [UI_MENU_UPSCALER_GAME] = "Апскейлер игры", [UI_MENU_UPSCALER_DLSS] = "NVIDIA DLSS",
-    [UI_MENU_UPSCALER_FSR3] = "AMD FSR 3.1", [UI_MENU_UPSCALER_FSR4] = "AMD FSR 4",
+    [UI_MENU_UPSCALER_FSR3] = "AMD FSR 3.1", [UI_MENU_UPSCALER_FSR4] = "AMD FSR 4", [UI_MENU_UPSCALER_XESS] = "Intel XeSS",
     [UI_MENU_FILTER] = "Фильтр масштабирования под окно",
     [UI_MENU_FILTER_DESC] = "Как готовая картинка масштабируется под окно, с любым методом апскейла. AMD FSR 1, по умолчанию, "
                             "увеличивает картинку адаптивным к краям апскейлером AMD, когда окно больше картинки, как и раньше. "
@@ -1312,11 +1312,11 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_RES_FULL] = "完整",
     [UI_MENU_UPSCALER] = "超分方式",
     [UI_MENU_UPSCALER_DESC] = "用什么把游戏的 3D 场景放大。游戏自带保留游戏自身的超分。NVIDIA DLSS（Windows 版、RTX 显卡、nvngx_dlss.dll 位于 dkb.exe 旁）、AMD FSR "
-        "3.1 和 AMD FSR 4 会取代它；DLSS 下次启动生效。成品画面如何适配窗口由“窗口缩放滤镜”决定。",
+        "3.1、AMD FSR 4 和 Intel XeSS（libxess.dll 位于 dkb.exe 旁）会取代它；DLSS 下次启动生效。成品画面如何适配窗口由“窗口缩放滤镜”决定。",
     [UI_MENU_UPSCALER_GAME] = "游戏自带",
     [UI_MENU_UPSCALER_DLSS] = "NVIDIA DLSS",
     [UI_MENU_UPSCALER_FSR3] = "AMD FSR 3.1",
-    [UI_MENU_UPSCALER_FSR4] = "AMD FSR 4",
+    [UI_MENU_UPSCALER_FSR4] = "AMD FSR 4", [UI_MENU_UPSCALER_XESS] = "Intel XeSS",
     [UI_MENU_DLSS_WINDOWS_ONLY] = "DLSS 需要 Windows 版本",
     [UI_MENU_PRESET] = "性能预设",
     [UI_MENU_PRESET_DESC] = "为一类电脑设定渲染分辨率、超分、纹理压缩和帧生成。推荐会按显存、内存和处理器数量选择档位。手动设置的选项优先于预设。下次启动生效。",
@@ -2010,10 +2010,10 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_RES_AUTO] = "Auto (jogo)", [UI_MENU_SCENE_RES_FULL] = "Completa",
     [UI_MENU_UPSCALER] = "Método de upscaling",
     [UI_MENU_UPSCALER_DESC] = "O que amplia a cena 3D do jogo. Do próprio jogo mantém o upscaler do jogo. NVIDIA DLSS (versão para Windows, GPU RTX, "
-                              "nvngx_dlss.dll ao lado do dkb.exe), AMD FSR 3.1 e AMD FSR 4 o substituem; o DLSS vale na próxima inicialização. "
+                              "nvngx_dlss.dll ao lado do dkb.exe), AMD FSR 3.1, AMD FSR 4 e Intel XeSS (libxess.dll ao lado do dkb.exe) o substituem; o DLSS vale na próxima inicialização. "
                               "Como a imagem pronta é ajustada à janela depois fica a cargo do Filtro de escala da janela.",
     [UI_MENU_UPSCALER_GAME] = "Do próprio jogo", [UI_MENU_UPSCALER_DLSS] = "NVIDIA DLSS",
-    [UI_MENU_UPSCALER_FSR3] = "AMD FSR 3.1", [UI_MENU_UPSCALER_FSR4] = "AMD FSR 4",
+    [UI_MENU_UPSCALER_FSR3] = "AMD FSR 3.1", [UI_MENU_UPSCALER_FSR4] = "AMD FSR 4", [UI_MENU_UPSCALER_XESS] = "Intel XeSS",
     [UI_MENU_DLSS_WINDOWS_ONLY] = "O DLSS requer a versão para Windows",
     [UI_MENU_PRESET] = "Predefinição de desempenho",
     [UI_MENU_PRESET_DESC] = "Define a resolução de renderização, o upscaler, a compressão de texturas e a geração de quadros "

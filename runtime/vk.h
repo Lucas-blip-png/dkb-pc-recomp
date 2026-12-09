@@ -794,6 +794,19 @@ void vk_fsr4_descriptor_buffer(int enabled);
 void vk_fsr4_linear_derivatives(int enabled);
 #endif
 void vk_fsr4_release(void);
+// FSR 4's input pass for another upscaler (XeSS): vk_fsr4_prep_init makes it once (1 when it can be used);
+// vk_fsr4_prep writes scene, zv and mv as vk_fsr4.c's own evaluation does into color (RGBA16F), depth (R32F, 1 - d)
+// and motion (RG16F), storage views of images in GENERAL at w x h.
+int vk_fsr4_prep_init(void);
+void vk_fsr4_prep(VkCommandBuffer cb, VkImageView scene, VkImageView zv, VkImageView mv, uint32_t w, uint32_t h,
+                  VkImageView color, VkImageView depth, VkImageView motion);
+// Intel XeSS through Intel's libxess.dll (vk_xess.c, upscaler = xess, Windows), over the same inputs. vk_xess_wanted:
+// the setting asks for it, the library is there and nothing has failed; when not, upscaler = xess runs vk_fsr3.c
+// (vk_fsr3_wanted). vk_xess_record and vk_xess_release as the FSR 3.1 ones.
+int vk_xess_wanted(void);
+void vk_xess_tick(void);   // once a frame from vk_temporal_idle_tick while XeSS is chosen (the replay thread)
+int vk_xess_record(VkCommandBuffer cb, uint64_t fence, const VkTexImage *in, const VkTexImage *out);
+void vk_xess_release(void);
 // An upscaler the setting no longer chooses gives back what it holds (temporal_idle.h for the rule).
 // vk_temporal_idle_tick (vk_dlss.c) asks once per presented frame, on the replay thread, from op_dispatch; fence is
 // the submission being recorded, which everything that may still use the released objects was recorded in or before.
@@ -806,8 +819,8 @@ int vk_fsr3_holding(void);
 void vk_fsr3_idle_release(void);
 int vk_fsr4_holding(void);
 void vk_fsr4_idle_release(uint64_t fence);
-// An FSR upscaler (3.1 or 4) is chosen: the scene's draws are jittered and noted for it.
-static inline int vk_fsr_wanted(void) { return vk_fsr3_wanted() || vk_fsr4_wanted(); }
+// An FSR upscaler (3.1 or 4) or XeSS is chosen: the scene's draws are jittered and noted for it.
+static inline int vk_fsr_wanted(void) { return vk_fsr3_wanted() || vk_fsr4_wanted() || vk_xess_wanted(); }
 // Any temporal upscaler is chosen.
 static inline int vk_temporal_wanted(void) { return vk_dlss_wanted() || vk_fsr_wanted(); }
 // The scene's depth and camera are noted at its draws (vk_dlss_scene_draw) for a temporal upscaler or the ambient

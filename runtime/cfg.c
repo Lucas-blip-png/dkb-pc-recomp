@@ -132,7 +132,7 @@ static const CfgMeta metas[] = {
     // window filter, kept as an alias: window_filter.h wf_resolve); dlss, fsr3 and fsr4 replace it. WINDOW_FILTER is
     // how the finished picture is scaled to the window, with every upscaler (vk_present.c, vk_fsr.c); the menu shows
     // the two settings as the Upscaling method and Window scaling filter rows (ui/menu.cpp rows_render_options).
-    {"UPSCALER", "fsr", "fsr|bilinear|dlss|fsr3|fsr4", LIVE}, {"DLSS_PRESET", "auto", "auto|k|m", LIVE},   // vk_dlss.c preset_for
+    {"UPSCALER", "fsr", "fsr|bilinear|dlss|fsr3|fsr4|xess", LIVE}, {"DLSS_PRESET", "auto", "auto|k|m", LIVE},   // vk_dlss.c preset_for
     // Bananza: the 3D scene ratio of the temporal upscalers by name, when scene_res is auto (dkb_wide.c dkb_scene_ratio)
     {"DLSS_MODE", "auto", "auto|dlaa|quality|balanced|performance|ultra_performance", RESTART},
     {"DLSS_PRE_TONEMAP", "0", "0|1", LIVE},

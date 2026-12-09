@@ -827,7 +827,10 @@ static void rows_render_options(const MenuTarget &target) {
 #if CFG_HAS_DLSS
         {"dlss", UI_MENU_UPSCALER_DLSS},
 #endif
-        {"fsr3", UI_MENU_UPSCALER_FSR3}, {"fsr4", UI_MENU_UPSCALER_FSR4}
+        {"fsr3", UI_MENU_UPSCALER_FSR3}, {"fsr4", UI_MENU_UPSCALER_FSR4},
+#ifdef _WIN32
+        {"xess", UI_MENU_UPSCALER_XESS},
+#endif
     };
     enum { N = sizeof choices / sizeof *choices };
     const char *up_vals[N], *up_names[N];

@@ -1083,15 +1083,16 @@ void vk_temporal_idle_tick(uint64_t fence) {
     if (f == Idle.frame) return;
     Idle.frame = f;
     int dlss = vk_dlss_wanted() && !strcmp(cfg_value("DKB_UPSCALER"), "dlss");
-    int fsr3 = vk_fsr3_wanted(), fsr4 = vk_fsr4_wanted();
+    int fsr3 = vk_fsr3_wanted(), fsr4 = vk_fsr4_wanted(), xess = vk_xess_wanted();
+    if (xess) vk_xess_tick();   // (this thread: XeSS's early context is made here, once)
     if (dlss) Idle.dlss_at = f;
     if (fsr3) Idle.fsr3_at = f;
     if (fsr4) Idle.fsr4_at = f;
-    if (dlss || fsr3 || fsr4) Idle.any_at = f;
+    if (dlss || fsr3 || fsr4 || xess) Idle.any_at = f;
     if (temporal_idle_due(f, Idle.dlss_at, dlss, dlss_holding())) dlss_idle_release(fence);
     if (temporal_idle_due(f, Idle.fsr3_at, fsr3, vk_fsr3_holding())) vk_fsr3_idle_release();
     if (temporal_idle_due(f, Idle.fsr4_at, fsr4, vk_fsr4_holding())) vk_fsr4_idle_release(fence);
-    if (temporal_idle_due(f, Idle.any_at, dlss || fsr3 || fsr4, F.mv || F.depth)) inputs_idle_release();
+    if (temporal_idle_due(f, Idle.any_at, dlss || fsr3 || fsr4 || xess, F.mv || F.depth)) inputs_idle_release();
 }
 
 void vk_dlss_release(void) {   // device idle
