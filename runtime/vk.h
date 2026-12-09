@@ -923,6 +923,9 @@ void vk_sync_split_finish(void (*tail)(VkCommandBuffer cb, void *arg), void *arg
 // stage named `stage` stores into [addr, addr+size) of guest memory, so a slow part can tell which shader of the part
 // wrote its largest indirect draw's arguments.
 int vk_sync_noting(void);
+void vk_sync_busy_clock_on(void);                          // DKB_GPU_TIMESTAMPS: time every submission part
+int vk_sync_part_pair(void);                               // the timed pair of the part being recorded, -1 none
+int vk_sync_busy_at(int pair, uint64_t g, uint64_t *ns);   // completion thread: GPU busy ns up to timestamp g of pair
 void vk_sync_mark(VkCommandBuffer cb, uint64_t key);   // DKB_PASS_GPU: a timestamp at a pass edge (vk_sync.c)
 void vk_sync_note(int kind, uint64_t a, uint64_t b, uint64_t work);
 void vk_sync_note_args(uint64_t addr);
