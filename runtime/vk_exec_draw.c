@@ -1583,7 +1583,8 @@ static void helpers_release(VkCtx *c);
 
 // Replay-thread cache of compute program upscaler eligibility keyed by prog->serial: verdict 2 rejects programs whose
 // compute pipeline bindings do not match the single tex@0 + single written img@1 upscaler shape, avoiding texture
-// lock acquisitions during pre_dlss_scan on non-upscale compute passes (particle, culling, post-FX, etc.).
+// lock acquisitions during pre_dlss_scan on non-upscale compute passes (particle, culling, post-FX, etc.). A serial is
+// never given to another program (nvn_api_core.c nvn_new_serial), so a released program's entry never matches again.
 #define CS_UP_CACHE_N 512u
 typedef struct { uint64_t serial; uint8_t verdict; } CsUpCache;
 static CsUpCache cs_up_cache[CS_UP_CACHE_N];
@@ -6500,12 +6501,6 @@ int vk_exec_draw_cs_upscaler_candidate(const prog_t *prog) {
     if (m->idx[NVN_STAGE_CS] < 0) return 0;
     const CsUpCache *e = &cs_up_cache[(prog->serial * 0x9E3779B97F4A7C15ull >> 55) & (CS_UP_CACHE_N - 1u)];
     return !(e->serial == prog->serial && e->verdict == 2);
-}
-
-void vk_program_release(const prog_t *p) {
-    if (!p || !p->serial) return;
-    CsUpCache *e = &cs_up_cache[(p->serial * 0x9E3779B97F4A7C15ull >> 55) & (CS_UP_CACHE_N - 1u)];
-    if (e->serial == p->serial) *e = (CsUpCache){0};
 }
 
 void vk_exec_draw_reset_dof2(void) {

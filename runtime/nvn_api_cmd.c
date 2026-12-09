@@ -1196,8 +1196,11 @@ uint64_t nvn_handle_bytes(uint64_t handle) {
 uint32_t nvn_handle_scan_flags(uint64_t handle) {
     if (!handle) return 0;
     const copy_prefix *pf = (const copy_prefix *)(uintptr_t)handle - 1;
-    if (pf->magic != COPY_MAGIC && pf->magic != CLONE_MAGIC) return NVN_SCAN_ALL;
-    return (pf->flags & COPY_SCAN_ALL) >> COPY_SCAN_SHIFT;
+    // A release on the game thread clears magic while the replay thread asks: either value gives a safe answer (the
+    // flags, or all of them), so one atomic load is enough
+    const uint64_t magic = __atomic_load_n(&pf->magic, __ATOMIC_RELAXED);
+    if (magic != COPY_MAGIC && magic != CLONE_MAGIC) return NVN_SCAN_ALL;
+    return (__atomic_load_n(&pf->flags, __ATOMIC_RELAXED) & COPY_SCAN_ALL) >> COPY_SCAN_SHIFT;
 }
 
 // Marks a live copy used by submission now; its size from OP_BEGIN to OP_END inclusive.
@@ -2257,7 +2260,6 @@ NVN_API(nvnCommandBufferSetRenderTargets) {
     }
     r->depth = tex_pin(dt);
     copy_view(&r->dview, &r->has_dview, dv);
-    rec_track_set_scan(o, COPY_SCAN_RT);
 }
 // void nvnCommandBufferClearColor(NVNcommandBuffer *cmd, int index, const float *rgba, int mask)
 NVN_API(nvnCommandBufferClearColor) {
