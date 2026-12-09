@@ -19,6 +19,14 @@ same number of refreshes. **Monitor refresh** on a 144 Hz monitor is held to the
 on a monitor without variable refresh (G-Sync, FreeSync). The menu shows the
 rate it gives. The idea is Super Odyssey's "Match display".
 
+Without the real-time step the game counts 60 Hz vsync ticks. When the
+monitor's rate divided by a whole number is within 0.5% of 60 (59.94 Hz,
+119.88 Hz), the ticks and the present pacer run at that rate instead
+(`gfx_window.c` `gfx_vsync_hz`, logged as `gfx: vsync at 59.940 Hz`): ticks at
+exactly 60 on a 59.94 Hz monitor made one frame more than it shows every
+16.7 s, which mailbox drops and FIFO queues as a frame of latency. The game
+then runs 0.1% slower. Monitors at 60.000, 144 Hz or with variable refresh keep 60.
+
 The host measures presentation intervals using a five-frame average.
 The Bananza controller receives a rounded FPS value, while seven clock producers
 receive the precise floating-point step. Their existing pause, time-scale and
