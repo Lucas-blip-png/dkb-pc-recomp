@@ -115,7 +115,7 @@
 // The calls below are the replay thread's alone.
 #define vk_mem_count(cls, use, bytes) (OFF_MAIN(dc) ? (void)0 : vk_mem_count(cls, use, bytes))   // the census is not atomic
 #undef VK_MEM_BOUND
-#define VK_MEM_BOUND(sp) do { if (!OFF_MAIN(dc) && (rt_trace & RT_TRACE_PERF) && (sp).pool) vk_mem_bound_note((sp).pool); } while (0)
+#define VK_MEM_BOUND(sp) do { if (!OFF_MAIN(dc) && (rt_trace & RT_TRACE_DIRTY) && (sp).pool) vk_mem_bound_note((sp).pool); } while (0)
 #define vk_sync_noting() (OFF_MAIN(dc) ? 0 : vk_sync_noting())   // the slow-part note is the replay thread's command buffer's
 // No helper part while a counter counts (vk_spec.c); a sliced pass's query began before the pass (vk_exec_oq_begin_outside).
 #define vk_exec_oq_draw(ex) (OFF_MAIN((ex)->draw) ? (void)0 : vk_exec_oq_draw(ex))
