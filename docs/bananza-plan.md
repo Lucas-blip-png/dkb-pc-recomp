@@ -174,6 +174,13 @@ DLSS on 3.2.0 at `dlss_mode = auto` and `ultra_performance`, which fell back to 
   each is still logged on its first call (#6, closed).
 - `upscaler = dlss` (docs/dkb-dlss.md) makes its own inputs, per-object motion vectors (`objmv`) and FSR 3.1 exist.
   Still missing: DLSS where the game renders at the output size and skips its upscaler.
+- Draw and shadow distance options, as Super Odyssey has (its sites are SMO's `al::ClippingJudge`,
+  `al::ModelLodCtrl` and `al::ShadowDirector`, none of them named in Bananza). Leads on 1.0.0: the shadow parameter
+  object built at main 1437xxx-14383xx (`resolutionMode`, `pcfWidth`, `is_useFarFade` and the dynamic and static
+  `ShadowFarFadeStart`/`End`, values at +0x240, +0x2c0, +0x380, +0x3a0 to +0x400) is read at main 1409c10 and main
+  1438fb0, but scaling the four fades by 0.02 to 4 left the Hilltop Layer's shadows unchanged, so shadow reach is set
+  elsewhere. The clipping parameters are named in rodata (`FarClipDistance`, `ExpandFarClipDistance`,
+  `FarClippingOffset`) and read at main 17ee394, 17ef1a4 and 763150. GTAO and XeSS would each be a new subsystem.
 
 ## Alongside
 
