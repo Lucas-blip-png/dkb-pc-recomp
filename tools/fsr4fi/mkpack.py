@@ -10,7 +10,14 @@ pack holds nothing but what that library produced and is never committed: it bel
 What the pack maker does to the recording, and what it refuses:
   - Shaders go through the three rewrites a driver without 8-bit float needs (fp8rewrite, i64tex_rewrite,
     halfimage_rewrite). When the recording also has the shaders its own run compiled (final-NNN.spv), each must be
-    byte-identical to ours, or the pack is refused.
+    byte-identical to ours, or the pack is refused: a recording made before a change to the rewrites must be made
+    again.
+  - weights.bin is the recorded weights followed by a 16-bit copy of them, the 8-bit float each byte holds as a 16-bit
+    float (fp8soft.reference_decode; 0x7F and 0xFF are +-480 there), and the plan sizes the buffer for both. The pack's
+    shaders are rewritten so that a pass loads its 8-bit float weight matrices from that copy, already decoded
+    (fp8rewrite.py), at the binding its dispatches bind `weights` to; the check against the recorded run uses the
+    rewrite without the copy, because AMD's library uploads its own weights. Weights that are not a whole number of
+    32-bit words, and a pipeline bound to them at two bindings, are refused: the copy is addressed by word.
   - The library's frames alternate between two operation lists (two pairs of images swap). Every recorded frame of the
     same parity must run the same list, the first frame's weights upload aside, or the pack is refused: the runtime
     replays the two lists for ever on that assumption.
@@ -31,6 +38,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fp8rewrite            # noqa: E402
+import fp8soft               # noqa: E402
 import halfimage_rewrite     # noqa: E402
 import i64tex_rewrite        # noqa: E402
 
@@ -62,8 +70,9 @@ def needs(data):
     return out
 
 
-def rewrite_shader(src, dst):
-    """Writes the module the runtime compiles. Returns the names of the rewrites applied."""
+def rewrite_shader(src, dst, weights_binding=None, copy_at=None):
+    """Writes the module the runtime compiles. Returns the names of the rewrites applied. With a weights binding and
+    the word the 16-bit copy of the weights starts at, its 8-bit float weight loads read that copy (fp8rewrite)."""
     data = open(src, "rb").read()
     applied = sorted(needs(data))
     with tempfile.TemporaryDirectory() as t:
@@ -71,7 +80,9 @@ def rewrite_shader(src, dst):
         for name, mod in (("fp8", fp8rewrite), ("i64", i64tex_rewrite)):
             if name in applied:
                 nxt = os.path.join(t, name + ".spv")
-                if mod.rewrite_file(cur, nxt) is None:
+                res = (fp8rewrite.rewrite_file(cur, nxt, weights_binding, copy_at) if name == "fp8"
+                       else mod.rewrite_file(cur, nxt))
+                if res is None:
                     raise PackError("%s: the %s rewrite found nothing to do" % (src, name))
                 cur = nxt
         data = open(cur, "rb").read()
@@ -81,6 +92,37 @@ def rewrite_shader(src, dst):
         applied.append("half")
     open(dst, "wb").write(data)
     return applied
+
+
+# The two bytes of the 16-bit float each byte decodes to, low and high: E4M3 values are all exact in 16 bits.
+_HALF = [struct.pack("<e", fp8soft.reference_decode(b)) for b in range(256)]
+_LOW, _HIGH = bytes(h[0] for h in _HALF), bytes(h[1] for h in _HALF)
+
+
+def decoded_copy(weights):
+    """The 16-bit copy that follows the recorded weights in weights.bin: byte k of the weights becomes the 16-bit
+    float at bytes 2k and 2k + 1 of the copy, which is where fp8rewrite's loads through the copy read it."""
+    out = bytearray(2 * len(weights))
+    out[0::2] = weights.translate(_LOW)
+    out[1::2] = weights.translate(_HIGH)
+    return bytes(out)
+
+
+def weights_bindings(lists):
+    """The binding each pipeline's dispatches bind the weights to. One per pipeline, or the pack is refused: the
+    rewrite redirects the loads of one variable."""
+    found = {}
+    for lst in lists:
+        for line in lst:
+            w = line.split()
+            if w[0] == "dispatch":
+                for b in w[5:]:
+                    if b.split("=")[1] == "weights":
+                        found.setdefault(int(w[1]), set()).add(int(b.split("=")[0]))
+    for n, b in found.items():
+        if len(b) != 1:
+            raise PackError("pipeline %d binds the weights at %d bindings (%s)" % (n, len(b), sorted(b)))
+    return {n: b.pop() for n, b in found.items()}
 
 
 def parse_trace(cap):
@@ -257,44 +299,55 @@ def make_pack(cap, out, hudless_cap=None):
     sizes = {tuple(l.split()[3:5]) for l in lists[0] if l.startswith(("copy Hpresent ", "copy Hscene "))}
     if len(sizes) != 1:
         raise PackError("the output size cannot be read from the copy of the shown picture")
+    weights = open(os.path.join(cap, "buf-2.raw"), "rb").read()
+    if len(weights) != buffers[2]:
+        raise PackError("the weights dump is not the size of the weights buffer")
+    if len(weights) % 4:
+        raise PackError("the weights are %d bytes, not a whole number of 32-bit words: the 16-bit copy after them is "
+                        "addressed by word" % len(weights))
+    copy_at = len(weights) // 4                     # the word the 16-bit copy starts at
+    bound = weights_bindings(lists)
     os.makedirs(out, exist_ok=True)
     plan = ["fsr4fi-pack %d" % VERSION, "size %s %s" % sizes.pop(),
             "sampler S0 %s %s %s" % next(iter(samplers.values()))]
     for k in sorted(images):
         plan.append("image I%d %d %d %d" % ((k,) + images[k]))
     plan.append("buffer scratch %d" % buffers[1])
-    plan.append("buffer weights %d weights.bin" % buffers[2])
+    plan.append("buffer weights %d weights.bin" % (3 * len(weights)))      # the bytes, then two bytes for each
     plan.append("imagedata I12 i12.bin")
     plan.append("const tensor tensor.bin")
     if any(" Hui" in l or "=Hui" in l for lst in lists for l in lst):
         plan.append(f"standin Hui {UI_STAND_IN}")
-    verified = 0
+    verified = copying = 0
     for n in sorted(pipelines):
         entry, subgroup, specs = pipelines[n]
         src = [f for f in os.listdir(cap) if f.startswith("pipe-%03d-" % n) and f.endswith(".spv")]
         if len(src) != 1:
             raise PackError("pipeline %d: %d recorded shaders" % (n, len(src)))
+        src = os.path.join(cap, src[0])
         dst = os.path.join(out, "p%03d.spv" % n)
-        rewrite_shader(os.path.join(cap, src[0]), dst)
+        # The recorded run compiled the rewrite without the copy: AMD's library binds its own weights, without one.
+        applied = rewrite_shader(src, dst)
         final = os.path.join(cap, "final-%03d.spv" % n)
         if os.path.exists(final):
             if open(final, "rb").read() != open(dst, "rb").read():
-                raise PackError("pipeline %d: our rewrite is not the shader the recorded run compiled" % n)
+                raise PackError("pipeline %d: our rewrite is not the shader the recorded run compiled; a recording "
+                                "made before a change to the rewrites must be made again (tools/fsr4fi/README.md)" % n)
             verified += 1
+        if "fp8" in applied and n in bound:
+            rewrite_shader(src, dst, bound[n], copy_at)
+            copying += 1
         specs = " ".join(re.sub(r":S\d+$", ":S0", s) for s in specs)
         plan.append("pipeline %d p%03d.spv %s %d %s" % (n, n, entry, subgroup, specs))
     for i in (0, 1):
         plan.append("list %d" % i)
         plan.extend(lists[i])
-    weights = open(os.path.join(cap, "buf-2.raw"), "rb").read()
-    if len(weights) != buffers[2]:
-        raise PackError("the weights dump is not the size of the weights buffer")
-    open(os.path.join(out, "weights.bin"), "wb").write(weights)
+    open(os.path.join(out, "weights.bin"), "wb").write(weights + decoded_copy(weights))
     open(os.path.join(out, "i12.bin"), "wb").write(open(os.path.join(cap, "buf-4.raw"), "rb").read())
     open(os.path.join(out, "tensor.bin"), "wb").write(next(iter(tensors)))
     open(os.path.join(out, "plan.txt"), "w").write("\n".join(plan) + "\n")
-    return {"pipelines": len(pipelines), "verified": verified, "operations": [len(l) for l in lists],
-            "hudless": hud is not None}
+    return {"pipelines": len(pipelines), "verified": verified, "copying": copying,
+            "operations": [len(l) for l in lists], "hudless": hud is not None}
 
 
 if __name__ == "__main__":
@@ -310,5 +363,5 @@ if __name__ == "__main__":
         r = make_pack(a[0], a[1], hudless)
     except (PackError, fp8rewrite.RewriteError, i64tex_rewrite.RewriteError, halfimage_rewrite.RewriteError) as x:
         sys.exit("mkpack: " + str(x))
-    print("mkpack: %(pipelines)d pipelines (%(verified)d checked against the recorded run), lists of %(operations)s "
-          "operations, HUD-less bindings marked: %(hudless)s" % r)
+    print("mkpack: %(pipelines)d pipelines (%(verified)d checked against the recorded run, %(copying)d loading the "
+          "decoded weights), lists of %(operations)s operations, HUD-less bindings marked: %(hudless)s" % r)
