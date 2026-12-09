@@ -179,7 +179,8 @@ DLSS on 3.2.0 at `dlss_mode = auto` and `ultra_performance`, which fell back to 
   object built at main 1437xxx-14383xx (`resolutionMode`, `pcfWidth`, `is_useFarFade` and the dynamic and static
   `ShadowFarFadeStart`/`End`, values at +0x240, +0x2c0, +0x380, +0x3a0 to +0x400) is read at main 1409c10 and main
   1438fb0, but scaling the four fades by 0.02 to 4 left the Hilltop Layer's shadows unchanged, so shadow reach is set
-  elsewhere. The clipping parameters are named in rodata (`FarClipDistance`, `ExpandFarClipDistance`,
+  elsewhere. Forcing the shadow mask renderer's `resolutionMode` (+0x240, eleven reads at main 1426054 to 1439ca8)
+  to 0, 1 or 2 changed neither the shadows nor the GPU time there (7.9 ms). The clipping parameters are named in rodata (`FarClipDistance`, `ExpandFarClipDistance`,
   `FarClippingOffset`) and read at main 17ee394, 17ef1a4 and 763150. GTAO and XeSS would each be a new subsystem.
 
 ## Alongside
