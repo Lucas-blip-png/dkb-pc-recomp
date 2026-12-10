@@ -179,13 +179,10 @@ DLSS on 3.2.0 at `dlss_mode = auto` and `ultra_performance`, which fell back to 
   (romfs.c draw_overlay); the clipping and model LOD parameters looked at before decide nothing. The sun's shadow map
   is sized at 1.0.0 main+0x71cbc from a base of 2048 times the dynamic resolution's ratio; `shadow_high` doubles the base
   (patch set shadowhi). The Env `.bgsdw` parameters are the cloud shadow's and the shadow pass costs 0.1 ms, so there is
-  no lower setting worth having. The shadow's reach has no knob yet: `depth_shadow_far_0` (350) in
-  `Shader/Project`'s `gsys.bgmsconf` and the two code paths that read it (1.0.0 main+0x1d1d14 and main+0x5727b4) change
-  nothing on screen even when forced to 1 m, nor does the first split (`depth_shadow_near_0_1`, 40) set to 2 m or
-  the Env `ShadowPrePass` fade (`dynamicShadowFarFadeStart/End`, 120 to 1200 on the Hilltop) set to 0.5 to 1 m: Donkey
-  Kong's own shadow stays, and so it does with the per-view split array's first and last entries forced to 1 m where
-  1.0.0 main+0x7e1b8/0x7e1c4 fill them. The cascade extents come from somewhere else in code; the Hilltop already shades
-  objects to the horizon. Still open: the far
+  no lower setting worth having. The reach is `shadow_far` (patch set shadowfar): the far end of each view's cascade
+  split list, filled from the settings' +0x1ae8 (350 m) in three functions, is doubled. Forcing that list's entries
+  showed it decides where shadows stop; the RomFS copies of the values (`gsys.bgmsconf`) and the Env `ShadowPrePass`
+  far fade do not. Still open: the far
   LOD of the voxel terrain itself. XeSS is in (`upscaler = xess`).
 
 ## Alongside

@@ -230,6 +230,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_DRAW_DISTANCE_DESC] = "How far grass, weeds, flowers and small rocks are drawn. Lower is lighter on the CPU and GPU (at half the distance, about 40 percent fewer draws), with decoration appearing nearer; higher shows it farther.\n\nApplies after a restart.",
     [UI_MENU_SHADOW_HIGH] = "High-resolution shadows",
     [UI_MENU_SHADOW_HIGH_DESC] = "Draws the sun's shadows into a shadow map twice as wide and tall (four times the detail): sharper shadow edges and less shimmering, for a little GPU time and about 50 MB more video memory.\n\nApplies after a restart.",
+    [UI_MENU_SHADOW_FAR] = "Far shadows",
+    [UI_MENU_SHADOW_FAR_DESC] = "Doubles the distance the sun's shadow map covers, from 350 to 700 metres. The same shadow map then covers twice the distance, so shadows past 40 metres get softer: pair it with high-resolution shadows.\n\nApplies after a restart.",
     [UI_MENU_CRT] = "CRT filter",
     [UI_MENU_CRT_DESC] = "Gives the finished picture, the game's HUD included, the look of a CRT screen. This menu and the overlay stay clean. "
                          "Changes at once.\n\n"
@@ -794,6 +796,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_DRAW_DISTANCE_DESC] = "Как далеко рисуются трава, сорняки, цветы и мелкие камни. Меньше — легче для CPU и GPU (на половине дальности примерно на 40 процентов меньше вызовов отрисовки), декорации появляются ближе; больше — видны дальше.\n\nПрименяется после перезапуска.",
     [UI_MENU_SHADOW_HIGH] = "Тени высокого разрешения",
     [UI_MENU_SHADOW_HIGH_DESC] = "Рисует тени от солнца в карту теней вдвое шире и выше (в четыре раза детальнее): чётче края теней и меньше мерцания, ценой небольшого времени GPU и примерно 50 МБ видеопамяти.\n\nПрименяется после перезапуска.",
+    [UI_MENU_SHADOW_FAR] = "Дальние тени",
+    [UI_MENU_SHADOW_FAR_DESC] = "Удваивает расстояние, которое покрывает карта теней от солнца, с 350 до 700 метров. Та же карта теней покрывает вдвое большее расстояние, поэтому тени дальше 40 метров становятся мягче: включайте вместе с тенями высокого разрешения.\n\nПрименяется после перезапуска.",
     [UI_MENU_CRT] = "Фильтр ЭЛТ",
     [UI_MENU_CRT_DESC] = "Придаёт готовой картинке вместе с интерфейсом игры вид экрана с кинескопом. Это меню и оверлей остаются "
                          "чистыми. Меняется сразу.\n\n"
@@ -1380,6 +1384,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_DRAW_DISTANCE_DESC] = "草、杂草、花和小石头绘制到多远。越低 CPU 和 GPU 负担越轻（一半距离时绘制调用约少四成），装饰物在更近处出现；越高则显示得更远。\n\n重启后生效。",
     [UI_MENU_SHADOW_HIGH] = "高分辨率阴影",
     [UI_MENU_SHADOW_HIGH_DESC] = "把太阳阴影画进宽高各两倍的阴影贴图（细节为四倍）：阴影边缘更清晰、闪烁更少，只多用一点 GPU 时间和约 50 MB 显存。\n\n重启后生效。",
+    [UI_MENU_SHADOW_FAR] = "远处阴影",
+    [UI_MENU_SHADOW_FAR_DESC] = "把太阳阴影贴图覆盖的距离加倍，从 350 米到 700 米。同一张阴影贴图要覆盖两倍的距离，所以 40 米以外的阴影会更柔和：建议同时开启高分辨率阴影。\n\n重启后生效。",
     [UI_MENU_CRT] = "CRT 滤镜",
     [UI_MENU_CRT_DESC] = "让成品画面（包括游戏 HUD）呈现 CRT 屏幕的观感。本菜单和浮层保持干净。立即生效。\n\n关：不增加额外通道和内存。Lottes 栅格式：Timothy Lottes 的 crt-lottes，"
         "平面栅格荫罩（类似 PVM 的观感，不是标定模型）。Lottes 家用电视：同一着色器，带弧面、荫罩和光束光晕。Hyllian Fast：Hyllian 的 crt-hyllian-fast，"
@@ -2082,6 +2088,8 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_DRAW_DISTANCE_DESC] = "Até onde grama, ervas, flores e pedrinhas são desenhadas. Menor alivia a CPU e a GPU (na metade da distância, cerca de 40 por cento menos chamadas de desenho), com as decorações surgindo mais perto; maior mostra mais longe.\n\nVale após reiniciar.",
     [UI_MENU_SHADOW_HIGH] = "Sombras em alta resolução",
     [UI_MENU_SHADOW_HIGH_DESC] = "Desenha as sombras do sol num mapa de sombra com o dobro de largura e altura (quatro vezes o detalhe): bordas de sombra mais nítidas e menos cintilação, por um pouco de tempo de GPU e cerca de 50 MB a mais de memória de vídeo.\n\nVale após reiniciar.",
+    [UI_MENU_SHADOW_FAR] = "Sombras distantes",
+    [UI_MENU_SHADOW_FAR_DESC] = "Dobra a distância que o mapa de sombra do sol cobre, de 350 para 700 metros. O mesmo mapa de sombra passa a cobrir o dobro da distância, então as sombras além de 40 metros ficam mais suaves: use junto com as sombras em alta resolução.\n\nVale depois de reiniciar.",
     [UI_MENU_CRT] = "Filtro CRT",
     [UI_MENU_CRT_DESC] = "Dá à imagem pronta, inclusive à HUD do jogo, o visual de uma tela CRT. Este menu e o painel continuam limpos. "
                          "Muda na hora.\n\n"
