@@ -297,3 +297,13 @@ set zstd     DKB_ZSTD_NATIVE    0
 site zstd   main 38c7bc 940000b9 94920ebd   # bl ZSTD_decompressContinue -> page+0x2b0  [1.0.0 3ce44c]
 site zstd   main 38c84c 94000095 94920e99   # bl ZSTD_decompressContinue -> page+0x2b0  [1.0.0 3ce4dc]
 site zstd   main 38ca78 944baa6e 94920e12   # bl ZSTD_decompressBegin_usingDDict -> page+0x2c0  [1.0.0 3ce708]
+
+# Shadow resolution (shadow_high, F1 Display; off by default). The sun's cascaded shadow map ("shadow_map_depth",
+# a 2-layer depth array) is sized each time it is made by main+0x71cbc (3.2.0 main+0x8186c): width and height = the
+# dynamic resolution's ratio times the shadow setting's base size (2048, ints at +0x1868/+0x1888 of the graphics
+# settings), at most that base size, at least 32, rounded up to 8, stored in the shadow parameters (+0x3d8/+0x3f8 of the
+# shadow object) that the texture, its viewports and the shadow lookups all read. The two loads of the base size are
+# followed by a shift that doubles it (4096 at a ratio of 1): four times the texels, a quarter of the shadow aliasing.
+set shadowhi DKB_SHADOW_HIGH 0
+site shadowhi main 818c8 b958690a b958690a 531f794a   # ldr w10, [x8, #0x1868]; lsl w10, w10, #1 (width)
+site shadowhi main 818cc b9588908 b9588908 531f7908   # ldr w8, [x8, #0x1888]; lsl w8, w8, #1 (height)
