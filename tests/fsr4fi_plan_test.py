@@ -7,6 +7,10 @@ with per-size plans that tools/fsr4fi/static.py makes from the recordings and th
 tests/fsr4fi_describe_test.py: the runtime's choice of plan (fsr4fi_plan_open) reads it at each of its sizes. Without
 spirv-as and spirv-dis that pack cannot be made, and that part is skipped and said so.
 
+The C side also checks fsr4fi_dll_hint, the path of AMD's DLL file the game names in its log when no plan fits: the
+fsr_dir folder before the executable's, an unset folder skipped, nothing named when neither has it or the path does
+not fit.
+
 Usage: python tests/fsr4fi_plan_test.py --cc <clang>
 """
 import argparse

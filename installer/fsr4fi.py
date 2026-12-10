@@ -7,19 +7,41 @@ accepts AMD's license, into setup's work folder, since nothing loads it.
 The pack is the folder fsr4fi-pack beside the game, which the game reads when the fsr4fi_pack setting is empty. Setup
 makes it only where it made the pack before or where there is none: a folder it did not make (a pack made by hand from
 a recording, tools/fsr4fi/mkpack.py) is never touched (owner()).
+
+A player who did not tick the box may put the DLL file in the fsr_dir folder or beside the game, as with the
+upscaler's library (docs/dkb-dlss.md). Before each play the launcher calls before_play() after the shader warm-up, and
+`--fsr4fi-pack` on the setup's command line runs the same: state() says what the folder holds, prepare() makes the pack
+when the file is the pinned one and the pack is missing or not the one its description gives. No license window: the
+player obtained the file. The game itself only names the file in its log (runtime/fsr4fi_plan.h fsr4fi_dll_hint).
 """
 import hashlib
 import importlib.util
 import json
 import os
 import shutil
+import stat
+import sys
 from pathlib import Path
 
 from . import fsr4
+from . import ini
+from . import state as statefile
 
 PACK = 'fsr4fi-pack'
 CACHE = 'pipelines.cache'   # the game's pipeline cache in the pack folder (runtime/vk_fsr4fi.c, CACHE_NAME)
 WORK = 'fsr4fi'             # the folder of the DLL file under setup's work folder
+STATE = 'dkb-install.json'  # installer/bananza.py STATE
+STEP = 'dkb_fsr4fi'         # the setup step whose record holds the fields below
+# The fields of the step's record that say who made the pack and from what. The setup step keeps them when it does
+# not make the pack itself: files ({name: size}, the pack setup made), made (made()'s value then), dll_cache (the
+# hash of the DLL file found beside the game or in fsr_dir, by path, size and modification time).
+KEPT = ('files', 'made', 'dll_cache')
+TOOLS = Path(__file__).resolve().parents[1] / 'tools'   # installer/ and tools/ sit side by side, in a release too
+
+
+def platform():
+    """Where the pack is made, by setup and before play: Linux, the only system it has been made and run on."""
+    return sys.platform.startswith('linux')
 
 _static = {}
 
@@ -87,6 +109,12 @@ def matches(tools, pack, desc):
         return False
 
 
+def made(tools):
+    """What a pack is made from: the pinned DLL file and the description, by its SHA-256. A pack setup made with another
+    is not current."""
+    return {'dll': fsr4.FG_FILE[3], 'description': description_digest(tools)}
+
+
 def place_license(work, dest):
     """Copies AMD's license (fsr4.LICENSE), fetched into work, beside the game: its MIT part asks that the notice go
     with copies, and the pack holds parts of the DLL file. Raises fsr4.FetchError."""
@@ -98,3 +126,204 @@ def place_license(work, dest):
     except OSError as e:
         part.unlink(missing_ok=True)
         raise fsr4.FetchError(name, str(e)) from e
+
+
+# ---- the DLL file put in by the player (Task 4b)
+
+def file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        while block := f.read(1 << 20):
+            h.update(block)
+    return h.hexdigest()
+
+
+def fsr_dir(dest, environ=None):
+    """The fsr_dir setting as the game reads it (runtime/vk_fsr4.c library_dir): DKB_FSR_DIR from the environment, else
+    dkb.ini's fsr_dir. A relative folder is the game folder's, where the launcher starts the game. None when unset."""
+    value = (os.environ if environ is None else environ).get('DKB_FSR_DIR')
+    if not value:
+        try:
+            value = ini.get_value((Path(dest) / 'dkb.ini').read_text(encoding='utf-8', errors='replace'), 'fsr_dir')
+        except OSError:
+            value = None
+    if not value:
+        return None
+    return Path(dest) / value if not Path(value).is_absolute() else Path(value)
+
+
+def load_record(dest):
+    """(the install's state, this step's record) of dest/dkb-install.json; (None, {}) when there is none or it cannot be
+    read."""
+    try:
+        state = statefile.load(Path(dest), STATE)
+    except (statefile.StateError, OSError, ValueError):
+        return None, {}
+    if not isinstance(state, dict) or not isinstance(state.get('steps'), dict):
+        return None, {}
+    record = state['steps'].get(STEP)
+    return state, record if isinstance(record, dict) else {}
+
+
+def pack_state(dest, record, tools):
+    """'none', 'hand' (owner()), 'current' (setup's, made from the pinned file and this description, every recorded
+    file of its recorded size) or 'differs' (setup's, otherwise). Sizes only, as the setup step's current."""
+    pack = Path(dest) / PACK
+    who = owner(pack, record)
+    if who != 'setup':
+        return who
+    try:
+        same = all((pack / name).stat().st_size == size for name, size in record['files'].items())
+    except (OSError, AttributeError, TypeError):
+        same = False
+    return 'current' if same and record.get('made') == made(tools) else 'differs'
+
+
+def find_dll(dest, fsr_dir, cache=None):
+    """The DLL file in fsr_dir, else beside the game: the first path where something has its name, as the game looks
+    for the upscaler's library. (path or None, kind, cache entry or None, detail): kind is missing, pinned, other
+    (another size, or the pinned size with another SHA-256), short (less than the pinned size: a copy not finished, or
+    another release; nothing is built either way) or unreadable. The file is read only when its size is the pinned
+    one, and not when cache (the record's dll_cache) has the same path, size and modification time: the assumption is
+    that a file of the same size and time is the same file (state(cache=False) reads it whatever the record says)."""
+    _, name, size, sha = fsr4.FG_FILE
+    folders = [Path(fsr_dir)] if fsr_dir else []
+    folders.append(Path(dest))
+    for folder in folders:
+        path = folder / name
+        if not os.path.lexists(path):
+            continue
+        try:
+            st = path.stat()
+        except OSError as e:
+            return path, 'unreadable', None, str(e)
+        if not stat.S_ISREG(st.st_mode):
+            return path, 'unreadable', None, 'not a file'
+        if st.st_size < size:
+            return path, 'short', None, f'{st.st_size} of {size} bytes'
+        if st.st_size != size:
+            return path, 'other', None, f'{st.st_size} bytes, not {size}'
+        entry = {'path': str(path), 'size': st.st_size, 'mtime_ns': st.st_mtime_ns}
+        if isinstance(cache, dict) and {k: cache.get(k) for k in entry} == entry and cache.get('sha256'):
+            entry['sha256'] = cache['sha256']
+        else:
+            try:
+                entry['sha256'] = file_sha256(path)
+            except OSError as e:
+                return path, 'unreadable', None, str(e)
+        if entry['sha256'] != sha:
+            return path, 'other', entry, f'SHA-256 {entry["sha256"]}'
+        return path, 'pinned', entry, ''
+    return None, 'missing', None, ''
+
+
+# What state() returns, by the DLL file found and the pack (the plan's table; a row each in
+# tests/installer_fsr4fi_test.py StateTest). Without the file nothing can be made, so a pack setup made that differs is
+# left as it is ('absent').
+KINDS = {('missing', 'none'): 'absent', ('missing', 'current'): 'ready', ('missing', 'hand'): 'foreign',
+         ('missing', 'differs'): 'absent', ('pinned', 'none'): 'build', ('pinned', 'current'): 'ready',
+         ('pinned', 'differs'): 'build', ('pinned', 'hand'): 'foreign'}
+
+
+def state(dest, fsr_dir, tools=None, cache=True):
+    """(kind, detail) of the folder dest: absent, ready, foreign, build, unknown-release or unreadable. Reads the folder
+    and its dkb-install.json, writes nothing. detail: dll (the path found, or ''), pack, why (for the two refusals),
+    cache (the hash entry to keep in the record, or None). cache=False reads the file whatever the record says."""
+    tools = Path(tools or TOOLS)
+    _, record = load_record(dest)
+    pack = pack_state(dest, record, tools)
+    path, found, entry, why = find_dll(dest, fsr_dir, record.get('dll_cache') if cache else None)
+    detail = {'dll': str(path) if path else '', 'pack': str(Path(dest) / PACK), 'why': why, 'cache': entry,
+              'release': fsr4.TAG}
+    if found in ('other',):
+        return 'unknown-release', detail
+    if found in ('short', 'unreadable'):
+        return 'unreadable', detail
+    return KINDS[found, pack], detail
+
+
+def prepare(dest, fsr_dir, on_progress=None, tools=None, bin_dir=None):
+    """Makes the pack when state() says build, and keeps the DLL file's hash in the record. (kind, detail): kind is
+    state()'s, made for a pack made now, or failed (detail['why'] says why; the old pack, if any, is as it was).
+    on_progress('fsr4fi') before the pack is made. bin_dir: where spirv-as and spirv-dis are looked for before PATH.
+    Writes dkb-install.json only when something changed, so a second call over a ready folder writes nothing."""
+    tools = Path(tools or TOOLS)
+    dest = Path(dest)
+    kind, detail = state(dest, fsr_dir, tools)
+    install, record = load_record(dest)
+    if kind == 'build':
+        if install is None:
+            return 'failed', dict(detail, why=f'{dest / STATE} is missing: not a folder setup installed')
+        desc = load_description(tools)
+        if desc is None:
+            return 'failed', dict(detail, why=f'no description of FidelityFX SDK {fsr4.TAG}\'s file at '
+                                              f'{description_path(tools)}')
+        if on_progress:
+            on_progress('fsr4fi')
+        st = static(tools)
+        try:
+            st.make(detail['dll'], desc, str(dest / PACK), tools=str(bin_dir) if bin_dir else None)
+        except st.Refused as e:
+            return 'failed', dict(detail, why=str(e))
+        files = {name: (dest / PACK / name).stat().st_size for name in desc['pack']}
+        record = dict(record, files=files, made=made(tools), dll_cache=detail['cache'])
+        kind = 'made'
+    elif install is None or not detail['cache'] or record.get('dll_cache') == detail['cache']:
+        return kind, detail
+    else:
+        record = dict(record, dll_cache=detail['cache'])
+    install['steps'][STEP] = record
+    statefile.save(dest, install, STATE)
+    return kind, detail
+
+
+def notice(kind, detail):
+    """What the launcher shows before play, as (text id, params), or None: only when the player put a DLL file in and
+    nothing could be made from it."""
+    params = {'dll': detail.get('dll', ''), 'pack': detail.get('pack', ''), 'release': fsr4.TAG,
+              'detail': detail.get('why', '')}
+    if kind == 'unknown-release':
+        return 'dkb.ui.fsr4fi_unknown_release', params
+    if kind == 'unreadable':
+        return 'dkb.ui.fsr4fi_unreadable', params
+    if kind == 'foreign' and params['dll']:
+        return 'dkb.ui.fsr4fi_foreign', params
+    if kind == 'failed':
+        return 'dkb.ui.fsr4fi_failed', params
+    return None
+
+
+def before_play(dest, layout, on_progress=None):
+    """The launcher's step before play, after the shader warm-up (installer/gui.py play and play_now): prepare() for the
+    game folder, never raising: a failure becomes the notice, and the game starts anyway. None on other systems."""
+    if not platform():
+        return None
+    try:
+        tools = layout.tools if layout is not None else TOOLS
+        bin_dir = Path(layout.root) / 'bin' if layout is not None else None
+        kind, detail = prepare(dest, fsr_dir(dest), on_progress, tools, bin_dir if bin_dir and bin_dir.is_dir() else
+                               None)
+    except Exception as e:   # the game starts whatever happens here
+        kind, detail = 'failed', {'why': f'{type(e).__name__}: {e}'}
+    return notice(kind, detail)
+
+
+def pack_main(args):
+    """--fsr4fi-pack: prepare() for --dest, one line of English on stdout. 0 when the pack is ready or made, or there is
+    nothing to make it from; 1 otherwise."""
+    from . import layout as layouts
+    from .events import load_catalog, render
+    layout = layouts.find(args.root)
+    dest = Path(args.dest).resolve()
+    bin_dir = Path(layout.root) / 'bin'
+    folder = fsr_dir(dest)
+    kind, detail = prepare(dest, folder, lambda phase: print(f'fsr4fi: making the pack in {dest / PACK}', flush=True),
+                           layout.tools, bin_dir if bin_dir.is_dir() else None)
+    if kind == 'foreign':   # with or without a DLL file: the folder is someone else's
+        shown = ('warn.dkb_fsr4fi_foreign', {'path': str(dest / PACK)})
+    else:
+        shown = notice(kind, detail) or (f'dkb.ui.fsr4fi_{kind}', {
+            'pack': str(dest / PACK), 'dll': detail.get('dll', ''),
+            'folders': ', '.join(str(f) for f in ([folder] if folder else []) + [dest])})
+    print(render(load_catalog(), shown[0], shown[1]), flush=True)
+    return 0 if kind in ('absent', 'ready', 'made') else 1

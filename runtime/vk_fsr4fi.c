@@ -425,6 +425,12 @@ static char *folder_read(void *ctx, const char *name, size_t *len) {
     *len = (size_t)size;
     return (char *)data;
 }
+// fsr4fi_dll_hint's exists.
+static int path_exists(void *ctx, const char *path) {
+    (void)ctx;
+    return plat_file_exists(path);
+}
+
 // Adds the size of a per-size plan's file name to the list in ctx (L.sizes).
 static int note_size(const char *name, void *ctx) {
     char *list = ctx;
@@ -453,6 +459,14 @@ static int load(void) {
         else
             rt_log("fsr4fi: no pack in %s: DKB's setup makes one (Linux), or tools/fsr4fi/mkpack.py; set fsr4fi_pack "
                    "for another folder (docs/dkb-framegen.md)", folder);
+        {   // AMD's DLL file put in by the player: setup makes the pack from it (installer/fsr4fi.py)
+            char exe[1024], dll[1400];
+            char *cut = plat_exe_path(exe, sizeof exe) ? plat_last_sep(exe) : NULL;
+            if (cut) *cut = 0;
+            if (fsr4fi_dll_hint(dll, sizeof dll, cfg_get("DKB_FSR_DIR"), cut ? exe : NULL, path_exists, NULL))
+                rt_log("fsr4fi: %s is there; the launcher makes the pack from it before play, or run DKB's setup with "
+                       "--fsr4fi-pack --dest %s", dll, cut ? exe : "<the game folder>");
+        }
         return 0;
     case FSR4FI_PLAN_UNREADABLE: return 0;   // pack_file said why
     case FSR4FI_PLAN_MISNAMED:

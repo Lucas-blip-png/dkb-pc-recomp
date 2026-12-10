@@ -160,6 +160,11 @@ def main(argv=None):
                          'work folder and make the FSR 4 frame generation pack fsr4fi-pack next to the game from it '
                          '(installer/fsr4fi.py), having read and accepted AMD\'s license of that release, '
                          f'{fsr4.PAGE}; off: stop making it (the pack stays)')
+    ap.add_argument('--fsr4fi-pack', action='store_true',
+                    help='Bananza: make the FSR 4 frame generation pack fsr4fi-pack in --dest from '
+                         'amd_fidelityfx_framegeneration_vk.dll put in the fsr_dir folder or beside the game, as the '
+                         'launcher does before play (installer/fsr4fi.py), and exit: 0 when the pack is ready or '
+                         'there is nothing to make it from')
     ap.add_argument('--dlss', choices=('accept', 'off'),
                     help='Bananza: accept: fetch NVIDIA DLSS (installer/dlss.py; Windows and Linux) next to the game, having '
                          f'read and accepted NVIDIA\'s license of that release, {dlss.PAGE}; off: stop fetching it')
@@ -212,6 +217,9 @@ def main(argv=None):
             ap.error(f'--{name}: separate update and DLC files go with a .nup, not with a folder of exefs/ and romfs/',
                      wrong_input=name)
 
+    if args.fsr4fi_pack:
+        from .fsr4fi import pack_main
+        return pack_main(args)
     if args.delete_saves and not args.uninstall:
         ap.error('--delete-saves needs --uninstall')
     if args.add_mod:

@@ -1543,9 +1543,8 @@ def fsr4_platform():
 
 
 def fsr4fi_platform():
-    """Where setup makes the FSR 4 frame generation pack (installer/fsr4fi.py): Linux, the only system the pack has been
-    made and run on (docs/dkb-framegen.md)."""
-    return sys.platform.startswith('linux')
+    """Where setup makes the FSR 4 frame generation pack: installer/fsr4fi.py platform()."""
+    return fsr4fi.platform()
 
 
 def fsr4fi_choice(state, choice, reporter):
@@ -1649,7 +1648,7 @@ class Fsr4fi(Step):
 
     def run(self, ctx):
         old = ctx.record(self.id) or {}
-        kept = {'files': old['files']} if isinstance(old.get('files'), dict) else {}   # who made the folder
+        kept = {k: old[k] for k in fsr4fi.KEPT if k in old}   # who made the folder, from what
         if not ctx.state.get('fsr4fi'):
             return {'pack': False, **kept}
         if not fsr4fi_platform():
@@ -1700,9 +1699,10 @@ class Fsr4fi(Step):
             fsr4fi.place_license(work, ctx.dest)
         except fsr4.FetchError as error:
             ctx.reporter.warning('warn.dkb_fsr4fi_fetch_failed', file=error.args[0], detail=error.args[1])
-            return {'pack': False, 'files': files}
+            return {**kept, 'pack': False, 'files': files, 'made': fsr4fi.made(tools)}
         ctx.reporter.log(f'fsr4fi: made {pack} for {" ".join(report["sizes"])}: {report["pipelines"]} pipelines')
-        return {'pack': True, 'tag': fsr4.TAG, 'dll': fsr4.FG_FILE[3], 'sizes': report['sizes'], 'files': files}
+        return {**kept, 'pack': True, 'tag': fsr4.TAG, 'dll': fsr4.FG_FILE[3], 'sizes': report['sizes'],
+                'files': files, 'made': fsr4fi.made(tools)}
 
 
 class Dlss(Step):

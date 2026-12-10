@@ -283,6 +283,13 @@ static long disk_size(const char *folder, const char *name) {
 
 // One row of the case table "which plan the game takes" (fsr4fi_plan.h): the folder's files, the output size, and
 // what fsr4fi_plan_open must give: its result, the file read, and the read plan's size.
+// fsr4fi_dll_hint's exists: ctx is a NULL-ended list of the paths that are there.
+static int path_in(void *ctx, const char *path) {
+    for (const char *const *p = ctx; *p; p++)
+        if (!strcmp(*p, path)) return 1;
+    return 0;
+}
+
 static int plan_row(const MemFile *files, int n, unsigned w, unsigned h, int want, const char *want_name,
                     unsigned want_w, unsigned want_h) {
     MemFolder mf = {files, n};
@@ -1118,6 +1125,26 @@ int main(int argc, char **argv) {
             CHECK(fsr4fi_plan_name(name, sizeof name, 1, 0, ww, hh) && fsr4fi_plan_name_size(name, &w, &h) &&
                   w == ww && h == hh);
         }
+    }
+
+    {   // fsr4fi_dll_hint: the fsr_dir folder first, then the executable's; an unset folder is skipped
+        char out[256];
+        static const char *const both[] = {"/amd/" FSR4FI_DLL_NAME, "/game/" FSR4FI_DLL_NAME, NULL};
+        static const char *const game[] = {"/game/" FSR4FI_DLL_NAME, NULL};
+        static const char *const amd[] = {"/amd/" FSR4FI_DLL_NAME, NULL};
+        static const char *const other[] = {"/amd/other.dll", "/game", "/amd", NULL};
+        CHECK(fsr4fi_dll_hint(out, sizeof out, "/amd", "/game", path_in, (void *)both) && !strcmp(out, both[0]));
+        CHECK(fsr4fi_dll_hint(out, sizeof out, "/amd", "/game", path_in, (void *)game) && !strcmp(out, game[0]));
+        CHECK(fsr4fi_dll_hint(out, sizeof out, "/amd", "/game", path_in, (void *)amd) && !strcmp(out, amd[0]));
+        CHECK(fsr4fi_dll_hint(out, sizeof out, NULL, "/game", path_in, (void *)both) && !strcmp(out, both[1]));
+        CHECK(fsr4fi_dll_hint(out, sizeof out, "", "/game", path_in, (void *)both) && !strcmp(out, both[1]));
+        CHECK(fsr4fi_dll_hint(out, sizeof out, "/amd", NULL, path_in, (void *)amd) && !strcmp(out, amd[0]));
+        CHECK(!fsr4fi_dll_hint(out, sizeof out, "/amd", "/game", path_in, (void *)other) && !out[0]);
+        CHECK(!fsr4fi_dll_hint(out, sizeof out, NULL, NULL, path_in, (void *)both) && !out[0]);
+        CHECK(!fsr4fi_dll_hint(out, sizeof out, "/amd", NULL, path_in, (void *)game) && !out[0]);
+        CHECK(!fsr4fi_dll_hint(out, 20, "/amd", "/game", path_in, (void *)both) && !out[0]);   // does not fit
+        static const char *const cut[] = {"/amd/amd_fidelityfx", NULL};   // the path cut to 19 characters
+        CHECK(!fsr4fi_dll_hint(out, 20, "/amd", NULL, path_in, (void *)cut) && !out[0]);
     }
 
     // ---- a pack tools/fsr4fi/static.py made (tests/fsr4fi_plan_test.py passes it): read at each of its sizes

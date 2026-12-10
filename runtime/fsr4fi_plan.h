@@ -653,6 +653,25 @@ static inline int fsr4fi_plan_open(const Fsr4fiFolder *f, unsigned w, unsigned h
     return FSR4FI_PLAN_READ;
 }
 
+// AMD's frame generation DLL file, where a player may put it for setup to make the pack from (installer/fsr4fi.py):
+// the fsr_dir folder, then the executable's, the folders runtime/vk_fsr4.c library_dir looks in for the upscaler's
+// library. When no plan fits, the game names the file found in its log, with how setup makes the pack; it only asks
+// whether the path is there and never opens it. fsr_dir: the setting (NULL or "" when unset); exe_dir: the executable's
+// folder (NULL when unknown); exists(ctx, path): whether something is at path. 1 with the path in out for the first
+// folder that has it; 0 with out empty when neither has it or a path does not fit in cap.
+#define FSR4FI_DLL_NAME "amd_fidelityfx_framegeneration_vk.dll"
+static inline int fsr4fi_dll_hint(char *out, size_t cap, const char *fsr_dir, const char *exe_dir,
+                                  int (*exists)(void *ctx, const char *path), void *ctx) {
+    const char *dirs[2] = {fsr_dir, exe_dir};
+    for (int i = 0; i < 2; i++) {
+        if (!dirs[i] || !dirs[i][0]) continue;
+        const int n = snprintf(out, cap, "%s/%s", dirs[i], FSR4FI_DLL_NAME);
+        if (n > 0 && (size_t)n < cap && exists(ctx, out)) return 1;
+    }
+    if (cap) out[0] = 0;
+    return 0;
+}
+
 // Whether a frame is one the pack's passes can be given. The pack is for one output size (w x h here against the
 // plan's). The passes scale the depth and the motion between the render size and the picture's, each axis by its own
 // ratio, so the 3D (rw x rh) must have the picture's shape: the two cross products, both in pixels squared, may differ

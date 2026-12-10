@@ -13,6 +13,14 @@ description refuses) is a warning, setup goes on, an old pack stays and the next
 is never touched, nor a folder setup made that now holds a file setup never wrote (fsr4fi.owner, row by row); nothing
 on Windows or macOS. Also: --fsr4fi in the window's command line and in the setup's help, every text in each language
 of the window, and the step's place after dkb_fsr4.
+
+A DLL file put in by the player (Task 4b): state() over the plan's table, row by row, with the file in fsr_dir or
+beside the game, and the file read only when its size is the pinned one and its hash not cached by path, size and
+time; the fsr_dir setting read as the game reads it; prepare() makes the pack, records it as setup's, and a second call
+writes nothing; another release put in its place is named and nothing is built; a pack that differs is made again; the
+launcher (play_now) warms the shaders, then prepares, then starts the game, also when prepare fails or raises; and
+--fsr4fi-pack. Not covered: the window's Play button (installer/gui.py play), which needs a display; it calls the same
+before_play.
 """
 import contextlib
 import copy
@@ -82,8 +90,8 @@ def files(folder):
     return {p.name: p.read_bytes() for p in sorted(Path(folder).iterdir())} if Path(folder).is_dir() else None
 
 
-@unittest.skipUnless(TOOLS, 'spirv-as and spirv-dis are not on PATH')
-class Fsr4fiStepTest(unittest.TestCase):
+class Base(unittest.TestCase):
+    """The synthetic DLL file, its description and the repository, pinned in place of AMD's for each test."""
     @classmethod
     def setUpClass(cls):
         cls.base = Path(tempfile.mkdtemp())
@@ -120,6 +128,9 @@ class Fsr4fiStepTest(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
+
+@unittest.skipUnless(TOOLS, 'spirv-as and spirv-dis are not on PATH')
+class Fsr4fiStepTest(Base):
     def setup(self, choice=None):
         """One setup run of the step: (result, events, the saved state)."""
         out = io.StringIO()
@@ -317,6 +328,304 @@ class Fsr4fiStepTest(unittest.TestCase):
         self.assertEqual(fsr4fi.owner(self.dir / 'f', rec), 'hand')
 
 
+NAME = 'amd_fidelityfx_framegeneration_vk.dll'
+
+
+class DropIn(Base):
+    """A folder setup installed (dkb-install.json), with the DLL file put in by hand; file_sha256 counted."""
+    def setUp(self):
+        super().setUp()
+        self.n = 0
+        self.fresh()
+        self.hashed = []
+        real = fsr4fi.file_sha256
+        p = mock.patch.object(fsr4fi, 'file_sha256', side_effect=lambda path: self.hashed.append(Path(path)) or
+                              real(path))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def fresh(self):
+        self.n += 1
+        self.dest, self.fsr = self.dir / f'game{self.n}', self.dir / f'fsr{self.n}'
+        self.dest.mkdir()
+        self.fsr.mkdir()
+        b.statefile.save(self.dest, b.statefile.empty('r1'), b.STATE)
+
+    def put(self, where, kind):
+        """The file named as AMD's in where: pinned, other (same size), longer, short, folder or dangling (a link)."""
+        path = where / NAME
+        data = {'pinned': self.dll_bytes, 'other': self.dll_bytes[:-1] + b'!', 'longer': self.dll_bytes + b'!',
+                'short': self.dll_bytes[:-100]}.get(kind)
+        if data is not None:
+            path.write_bytes(data)
+        elif kind == 'folder':
+            path.mkdir()
+        elif kind == 'dangling':
+            path.symlink_to(where / 'gone.dll')
+        return path
+
+    def record(self):
+        return b.statefile.load(self.dest, b.STATE)['steps'].get('dkb_fsr4fi', {})
+
+    def pack(self):
+        return files(self.dest / fsr4fi.PACK)
+
+
+@unittest.skipUnless(TOOLS, 'spirv-as and spirv-dis are not on PATH')
+class StateTest(DropIn):
+    """installer/fsr4fi.py state(), the plan's table row by row (Task 4b), over folders made here. The pack's files are
+    stand-ins of the recorded sizes: state() reads sizes and the record, never a pack file's bytes."""
+    def fake_pack(self, kind):
+        """none; setup (made by setup, current); differs (a recorded file now of another size); stale (made from
+        another description); hand (no record of setup's)."""
+        if kind == 'none':
+            return
+        folder = self.dest / fsr4fi.PACK
+        folder.mkdir()
+        sizes = {n: i + 1 for i, n in enumerate(sorted(self.desc['pack']))}
+        for n, size in sizes.items():
+            (folder / n).write_bytes(b'x' * size)
+        state = b.statefile.load(self.dest, b.STATE)
+        if kind != 'hand':
+            made = fsr4fi.made(ROOT / 'tools')
+            if kind == 'stale':
+                made = dict(made, description='0' * 64)
+            state['steps']['dkb_fsr4fi'] = {'files': sizes, 'made': made}
+        if kind == 'differs':
+            (folder / sorted(sizes)[0]).write_bytes(b'')
+        b.statefile.save(self.dest, state, b.STATE)
+
+    def kind(self, fsr_dir='fsr'):
+        return fsr4fi.state(self.dest, self.fsr if fsr_dir == 'fsr' else fsr_dir, ROOT / 'tools')
+
+    def test_table(self):
+        rows = [(None, 'none', 'absent'), (None, 'setup', 'ready'), (None, 'hand', 'foreign'),
+                (None, 'differs', 'absent'), (None, 'stale', 'absent'),
+                ('pinned', 'none', 'build'), ('pinned', 'setup', 'ready'), ('pinned', 'differs', 'build'),
+                ('pinned', 'stale', 'build'), ('pinned', 'hand', 'foreign')]
+        rows += [(dll, pack, 'unknown-release') for dll in ('other', 'longer') for pack in ('none', 'setup', 'hand')]
+        rows += [(dll, pack, 'unreadable') for dll in ('short', 'folder', 'dangling') for pack in ('none', 'setup')]
+        for dll, pack, want in rows:
+            for where in ('fsr', 'dest'):
+                with self.subTest(dll=dll, pack=pack, where=where):
+                    self.fresh()
+                    self.fake_pack(pack)
+                    path = self.put(self.fsr if where == 'fsr' else self.dest, dll) if dll else None
+                    self.hashed = []
+                    kind, detail = self.kind()
+                    self.assertEqual(kind, want)
+                    self.assertEqual(detail['dll'], str(path) if path else '')
+                    # hashed only when the size is the pinned one
+                    self.assertEqual(self.hashed, [path] if dll in ('pinned', 'other') else [])
+
+    def test_first_folder_wins(self):
+        self.put(self.fsr, 'pinned')
+        self.put(self.dest, 'other')
+        self.assertEqual(self.kind()[0], 'build')
+        self.assertEqual(self.kind(None)[0], 'unknown-release')          # no fsr_dir: beside the game only
+        self.fresh()
+        self.put(self.fsr, 'other')
+        self.put(self.dest, 'pinned')
+        self.assertEqual(self.kind(), ('unknown-release', self.kind()[1]))
+        self.assertEqual(self.kind(self.dir / 'missing')[0], 'build')    # an fsr_dir that does not exist
+
+    def test_hash_cache(self):
+        # The hash is kept by path, size and modification time (the assumption: same size and time, same file).
+        path = self.put(self.dest, 'pinned')
+        kind, detail = self.kind()
+        self.assertEqual((kind, len(self.hashed)), ('build', 1))
+        state = b.statefile.load(self.dest, b.STATE)
+        state['steps']['dkb_fsr4fi'] = {'dll_cache': detail['cache']}
+        b.statefile.save(self.dest, state, b.STATE)
+        self.assertEqual((self.kind()[0], len(self.hashed)), ('build', 1))   # cached: not read again
+        st = path.stat()
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+        self.assertEqual((self.kind()[0], len(self.hashed)), ('build', 2))   # another time: read again
+        path.write_bytes(self.dll_bytes[:-1] + b'!')
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        state['steps']['dkb_fsr4fi'] = {'dll_cache': dict(detail['cache'], mtime_ns=st.st_mtime_ns)}
+        b.statefile.save(self.dest, state, b.STATE)
+        self.assertEqual(self.kind()[0], 'build')    # same size and time: taken as the same file, as documented
+        self.assertEqual(fsr4fi.state(self.dest, self.fsr, ROOT / 'tools', cache=False)[0], 'unknown-release')
+
+    def test_fsr_dir_setting(self):
+        # runtime/cfg.c's reading of dkb.ini: case, an optional DKB_ prefix, quotes, the later line, an empty value
+        # (unset), comments; the environment first; a relative folder is the game folder's (the launcher starts the
+        # game there).
+        ini = self.dest / 'dkb.ini'
+        self.assertIsNone(fsr4fi.fsr_dir(self.dest, {}))
+        ini.write_text('[display]\n# fsr_dir = /no\nfsr_dir = amd\n')
+        self.assertEqual(fsr4fi.fsr_dir(self.dest, {}), self.dest / 'amd')
+        ini.write_text('﻿DKB_FSR_DIR = "/opt/amd lib"\nfsr_dir =\n; fsr_dir = /no\n')
+        self.assertEqual(fsr4fi.fsr_dir(self.dest, {}), Path('/opt/amd lib'))
+        ini.write_text('fsr_dir = /a\r\nFsr_Dir = /b\r\n')
+        self.assertEqual(fsr4fi.fsr_dir(self.dest, {}), Path('/b'))
+        self.assertEqual(fsr4fi.fsr_dir(self.dest, {'DKB_FSR_DIR': '/env'}), Path('/env'))
+        self.assertEqual(fsr4fi.fsr_dir(self.dest, {'DKB_FSR_DIR': ''}), Path('/b'))
+
+
+@unittest.skipUnless(TOOLS, 'spirv-as and spirv-dis are not on PATH')
+class PrepareTest(DropIn):
+    """prepare(): makes the pack when state() says build, records it as setup's, and writes nothing when it is ready."""
+    def prepare(self, fsr_dir=None):
+        return fsr4fi.prepare(self.dest, fsr_dir, tools=ROOT / 'tools')
+
+    def times(self):
+        paths = [self.dest / b.STATE, *(self.dest / fsr4fi.PACK).iterdir()]
+        return {p.name: p.stat().st_mtime_ns for p in paths}
+
+    def test_drop_in_then_ready(self):
+        self.put(self.dest, 'pinned')
+        seen = []
+        kind, detail = fsr4fi.prepare(self.dest, None, seen.append, tools=ROOT / 'tools')
+        self.assertEqual(kind, 'made', detail)
+        self.assertEqual(seen, ['fsr4fi'])
+        pack = self.pack()
+        self.assertEqual(set(pack), set(self.desc['pack']))
+        self.assertTrue(all(describe.pack_hash(n, d) == self.desc['pack'][n] for n, d in pack.items()))
+        rec = self.record()
+        self.assertEqual(rec['files'], {n: len(d) for n, d in pack.items()})
+        self.assertEqual(rec['made'], fsr4fi.made(ROOT / 'tools'))
+        self.assertEqual(rec['dll_cache']['sha256'], hashlib.sha256(self.dll_bytes).hexdigest())
+        self.assertIsNone(fsr4fi.notice(kind, detail))
+        # a second prepare: ready, nothing read again, nothing written
+        before, self.hashed = self.times(), []
+        self.assertEqual(self.prepare()[0], 'ready')
+        self.assertEqual((self.times(), self.hashed), (before, []))
+        # the DLL file replaced by another release: nothing built, the pack left, one notice naming the release
+        path = self.dest / NAME
+        path.write_bytes(self.dll_bytes[:-1] + b'!')
+        st = path.stat()
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
+        kind, detail = self.prepare()
+        self.assertEqual(kind, 'unknown-release')
+        self.assertEqual(self.pack(), pack)
+        id, params = fsr4fi.notice(kind, detail)
+        self.assertEqual((id, params['release'], params['dll']), ('dkb.ui.fsr4fi_unknown_release', fsr4.TAG,
+                                                                  str(path)))
+        # and back: the pack made before is current, so nothing is made
+        path.write_bytes(self.dll_bytes)
+        before = self.times()
+        self.assertEqual(self.prepare()[0], 'ready')
+        self.assertEqual({k: v for k, v in self.times().items() if k != b.STATE},
+                         {k: v for k, v in before.items() if k != b.STATE})
+
+    def test_made_again_when_it_differs(self):
+        self.put(self.fsr, 'pinned')
+        self.assertEqual(self.prepare(self.fsr)[0], 'made')
+        pack = self.pack()
+        (self.dest / fsr4fi.PACK / 'weights.bin').write_bytes(b'')
+        self.assertEqual(self.prepare(self.fsr)[0], 'made')
+        self.assertEqual(self.pack(), pack)
+
+    def test_hand_made_pack(self):
+        self.put(self.dest, 'pinned')
+        (self.dest / fsr4fi.PACK).mkdir()
+        (self.dest / fsr4fi.PACK / 'plan.txt').write_text('mine\n')
+        kind, detail = self.prepare()
+        self.assertEqual(kind, 'foreign')
+        self.assertEqual(self.pack(), {'plan.txt': b'mine\n'})
+        self.assertEqual(fsr4fi.notice(kind, detail)[0], 'dkb.ui.fsr4fi_foreign')
+        self.fresh()                       # a hand-made pack and no DLL file: nothing to say
+        (self.dest / fsr4fi.PACK).mkdir()
+        (self.dest / fsr4fi.PACK / 'plan.txt').write_text('mine\n')
+        kind, detail = self.prepare()
+        self.assertEqual(kind, 'foreign')
+        self.assertIsNone(fsr4fi.notice(kind, detail))
+
+    def test_failures(self):
+        self.put(self.dest, 'pinned')
+        empty = self.dir / 'empty'
+        empty.mkdir()
+        with mock.patch.dict(os.environ, {'PATH': str(empty)}):
+            kind, detail = self.prepare()
+        self.assertEqual(kind, 'failed')
+        self.assertIn('spirv-as', detail['why'])
+        self.assertEqual(fsr4fi.notice(kind, detail)[0], 'dkb.ui.fsr4fi_failed')
+        self.assertIsNone(self.pack())
+        self.assertNotIn('files', self.record())
+        self.description = self.dir / 'missing.json'
+        self.assertEqual(self.prepare()[0], 'failed')
+        self.description = self.desc_path
+        (self.dest / b.STATE).unlink()     # not a folder setup installed: nothing is made
+        self.assertEqual(self.prepare()[0], 'failed')
+        self.assertIsNone(self.pack())
+
+
+@unittest.skipUnless(TOOLS, 'spirv-as and spirv-dis are not on PATH')
+class LauncherTest(DropIn):
+    """The launcher's order before play (installer/gui.py play_now): the shader warm-up, then prepare, then the game; a
+    prepare that fails or raises still starts the game. And --fsr4fi-pack on the setup's command line."""
+    def play(self, prepare=None):
+        from installer import gui
+        calls = []
+        (self.dest / ('dkb' + b.EXE)).write_bytes(b'')
+        (self.dest / 'shader-prepared.bin').write_bytes(b'')
+        real = fsr4fi.prepare
+        patches = [mock.patch.object(gui, 'install_state', return_value='ready'),
+                   mock.patch.object(gui, '_run_precompile_proc', side_effect=lambda *a, **k: calls.append('warm')),
+                   mock.patch.object(gui.subprocess, 'call', side_effect=lambda *a, **k: calls.append('game') or 0),
+                   mock.patch.object(fsr4fi, 'prepare', side_effect=lambda *a, **k: calls.append('fsr4fi') or
+                                     (prepare or real)(*a, **k)),
+                   mock.patch.object(fsr4fi, 'platform', return_value=True)]
+        err = io.StringIO()
+        with contextlib.ExitStack() as stack:
+            for p in patches:
+                stack.enter_context(p)
+            stack.enter_context(contextlib.redirect_stderr(err))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            layout = SimpleNamespace(release='r1', tools=ROOT / 'tools', root=ROOT)
+            code = gui.play_now(str(self.dest), layout=layout)
+        return code, calls, err.getvalue()
+
+    def test_order(self):
+        self.put(self.dest, 'pinned')
+        code, calls, err = self.play()
+        self.assertEqual((code, calls), (0, ['warm', 'fsr4fi', 'game']))
+        self.assertNotIn('--play:', err)                       # made: nothing to say
+        self.assertEqual(set(self.pack()), set(self.desc['pack']))
+
+    def test_failing_prepare_still_plays(self):
+        def boom(*a, **k):
+            raise RuntimeError('broken')
+        code, calls, err = self.play(boom)
+        self.assertEqual((code, calls), (0, ['warm', 'fsr4fi', 'game']))
+        self.assertIn('broken', err)
+        self.put(self.dest, 'other')
+        code, calls, err = self.play()
+        self.assertEqual((code, calls), (0, ['warm', 'fsr4fi', 'game']))
+        self.assertIn(fsr4.TAG, err)
+
+    def test_not_on_other_systems(self):
+        called = []
+        with mock.patch.object(fsr4fi, 'platform', return_value=False), \
+                mock.patch.object(fsr4fi, 'prepare', side_effect=lambda *a, **k: called.append(1)):
+            self.assertIsNone(fsr4fi.before_play(self.dest, None))
+        self.assertEqual(called, [])
+        with mock.patch.object(fsr4fi.sys, 'platform', 'win32'):
+            self.assertFalse(fsr4fi.platform())
+
+    def test_command_line(self):
+        from installer import cli, gui
+        self.assertIn('--fsr4fi-pack', gui.CLI_OPTIONS)
+        def run():
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), mock.patch.object(fsr4fi, 'TOOLS', ROOT / 'tools'):
+                code = cli.main(['--dest', str(self.dest), '--fsr4fi-pack'])
+            return code, out.getvalue()
+        self.assertEqual(run()[0], 0)                                  # no DLL: nothing to do
+        self.put(self.dest, 'pinned')
+        code, out = run()
+        self.assertEqual(code, 0)
+        self.assertIn(str(self.dest / fsr4fi.PACK), out)
+        self.assertEqual(set(self.pack()), set(self.desc['pack']))
+        self.assertEqual(run()[0], 0)                                  # ready
+        self.put(self.dest, 'longer')
+        code, out = run()
+        self.assertEqual(code, 1)
+        self.assertIn(fsr4.TAG, out)
+
+
 class ChoiceTest(unittest.TestCase):
     def test_choice(self):
         self.assertIsNotNone(fsr4fi, 'installer/fsr4fi.py cannot be imported')
@@ -344,7 +653,10 @@ class ChoiceTest(unittest.TestCase):
         ids = ['step.dkb_fsr4fi', 'phase.dkb_fsr4fi.dkb_fetch', 'phase.dkb_fsr4fi.dkb_pack', 'dkb.ui.fsr4fi']
         ids += ['warn.dkb_fsr4fi_' + w for w in ('fetch_failed', 'tools', 'description', 'refused', 'foreign',
                                                   'new_release')]
-        ids += ['dkb.ui.fsr4fi_' + w for w in ('title', 'intro', 'loading', 'fetch_failed', 'accept', 'decline')]
+        ids += ['dkb.ui.fsr4fi_' + w for w in ('title', 'intro', 'loading', 'fetch_failed', 'accept', 'decline',
+                                                'unknown_release', 'unreadable', 'foreign', 'failed', 'absent',
+                                                'ready', 'made')]
+        ids += ['ui.precompile_fsr4fi']
         source = (ROOT / 'installer' / 'bananza.py').read_text(encoding='utf-8')
         for id in ids:
             if id.startswith('warn.'):

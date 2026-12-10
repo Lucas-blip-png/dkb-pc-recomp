@@ -36,6 +36,7 @@ from . import amiibo
 from . import bananza
 from . import dlss
 from . import fsr4
+from . import fsr4fi
 from . import ini
 from . import layout as layouts
 from . import update
@@ -684,7 +685,7 @@ class App:
         if hasattr(self, 'play_after'):
             self.play_after.state(flag)
 
-    def finish_precompile(self, status, detail):
+    def finish_precompile(self, status, detail, note=None):
         self.precompile_running = False
         if self.precompile_after:
             self.root.after_cancel(self.precompile_after)
@@ -695,6 +696,8 @@ class App:
             self.root.destroy()
             return
         if self.precompile_skip or status in ('ready', 'ok'):
+            if note:   # nothing made from the player's DLL file: said once, then the game starts
+                messagebox.showwarning(self.cat('ui.title'), self.cat(note[0], **note[1]))
             self.launch_game(self.precompile_dest)
             return
         if status == 'cancelled':
@@ -988,7 +991,14 @@ class App:
                 on_phase=lambda phase: self.later(self.enter_precompile_phase, phase),
                 on_progress=lambda done, total: self.later(self.update_precompile_progress, done, total),
                 cancelled=self.precompile_stop)
-            self.later(self.finish_precompile, status, detail)
+            note = None
+            if status in ('ready', 'ok') and not self.precompile_stop.is_set():
+                # after the warm-up: the frame generation pack from a DLL file the player put in (installer/fsr4fi.py)
+                note = fsr4fi.before_play(dest, self.layout,
+                                          lambda phase: self.later(self.enter_precompile_phase, phase))
+                if self.precompile_stop.is_set() and not self.precompile_skip:
+                    status = 'cancelled'   # Cancel while the pack was made (it cannot be stopped): back, no game
+            self.later(self.finish_precompile, status, detail, note)
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1699,6 +1709,10 @@ def play_now(dest, layout=None):
             _run_precompile_proc(warm_command(dest_path), dest_path, on_line=lambda line: print(line, end='', flush=True))
         except OSError as e:
             print(f'--play: {e}', file=sys.stderr)
+    note = fsr4fi.before_play(dest_path, layout)   # after the warm-up; never raises, the game starts anyway
+    if note:
+        from .events import load_catalog, render
+        print(f'--play: {render(load_catalog(), *note)}', file=sys.stderr)
     try:
         return subprocess.call(play_command(dest), cwd=dest, env=play_env(layout))
     except OSError as e:
@@ -1710,7 +1724,7 @@ def play_now(dest, layout=None):
 # arguments, so a frontend that passes one of these gets `python -m installer` (cli.py) with the whole command line
 # instead of a window that rejects it (#402).
 CLI_OPTIONS = ('--dest', '--source', '--prepare', '--nup', '--exefs', '--romfs', '--keys', '--update', '--dlc', '--verify', '--clean',
-               '--uninstall')
+               '--uninstall', '--fsr4fi-pack')
 
 
 def prefill_form(app, args):
