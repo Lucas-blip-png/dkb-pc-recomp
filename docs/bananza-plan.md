@@ -179,7 +179,10 @@ DLSS on 3.2.0 at `dlss_mode = auto` and `ultra_performance`, which fell back to 
   (romfs.c draw_overlay); the clipping and model LOD parameters looked at before decide nothing. The sun's shadow map
   is sized at 1.0.0 main+0x71cbc from a base of 2048 times the dynamic resolution's ratio; `shadow_high` doubles the base
   (patch set shadowhi). The Env `.bgsdw` parameters are the cloud shadow's and the shadow pass costs 0.1 ms, so there is
-  no lower setting worth having. Still open: the far LOD of the voxel terrain itself. XeSS is in (`upscaler = xess`).
+  no lower setting worth having. The shadow's reach has no knob yet: `depth_shadow_far_0` (350) in
+  `Shader/Project`'s `gsys.bgmsconf` and the two code paths that read it (1.0.0 main+0x1d1d14 and main+0x5727b4) change
+  nothing on screen even when forced to 1 m, and the Hilltop already shades objects to the horizon. Still open: the far
+  LOD of the voxel terrain itself. XeSS is in (`upscaler = xess`).
 
 ## Alongside
 
