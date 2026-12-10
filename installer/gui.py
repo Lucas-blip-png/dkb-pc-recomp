@@ -195,6 +195,8 @@ class App:
         self.vars['lang'] = tk.StringVar()
         self.fsr4_var = tk.BooleanVar(value=False)   # Bananza: AMD FSR 4 wanted
         self.fsr4_accepted = False                   # the license of fsr4.TAG was accepted in this window
+        self.fsr4fi_var = tk.BooleanVar(value=False)   # Bananza, Linux: the FSR 4 frame generation pack wanted
+        self.fsr4fi_accepted = False                 # as fsr4_accepted, for the pack's download
         self.dlss_var = tk.BooleanVar(value=False)   # Bananza: NVIDIA DLSS wanted
         self.renhdrum_var = tk.BooleanVar(value=True)   # Bananza: RenHDrum wanted (the default)
         self.renhdrum_touched = False                # ticked or cleared here: the install's record no longer sets it
@@ -426,6 +428,10 @@ class App:
             self.dlss_box = ttk.Checkbutton(f, variable=self.dlss_var, command=self.toggle_dlss)
             self.bind_text(self.dlss_box, 'text', 'dkb.ui.dlss')
             self.dlss_box.pack(anchor='w', pady=(8, 0))
+        if self.game == 'bananza' and bananza.fsr4fi_platform():   # the pack made from AMD's DLL file, on Linux
+            self.fsr4fi_box = ttk.Checkbutton(f, variable=self.fsr4fi_var, command=self.toggle_fsr4fi)
+            self.bind_text(self.fsr4fi_box, 'text', 'dkb.ui.fsr4fi')
+            self.fsr4fi_box.pack(anchor='w', pady=(8, 0))
         if self.game == 'bananza' and bananza.renhdrum_platform():
             self.renhdrum_box = ttk.Checkbutton(f, variable=self.renhdrum_var,
                                                 command=lambda: setattr(self, 'renhdrum_touched', True))
@@ -1000,7 +1006,8 @@ class App:
         return Form(base=self.vars['base'].get(), update=self.vars['update'].get(), keys=self.vars['keys'].get(),
                     lang=self.selected_lang(), dest=self.vars['dest'].get(), game=self.game,
                     exefs=self.vars['exefs'].get(), romfs=self.vars['romfs'].get(), package=self.vars['package'].get(),
-                    nup=self.vars['nup'].get(), fsr4=self.fsr4_choice(), dlss=self.dlss_choice(), renhdrum=self.renhdrum_choice(),
+                    nup=self.vars['nup'].get(), fsr4=self.fsr4_choice(), fsr4fi=self.fsr4fi_choice(),
+                    dlss=self.dlss_choice(), renhdrum=self.renhdrum_choice(),
                     wide_layouts=self.wide_layouts_var.get(), romfs_in_place=self.in_place_var.get())
 
     # AMD FSR 4 (installer/fsr4.py). Ticking the box shows AMD's license of the pinned release, fetched from AMD's
@@ -1015,6 +1022,19 @@ class App:
         if self.fsr4_var.get():
             return 'accept' if self.fsr4_accepted else ''
         return 'off' if self.fsr4_recorded() else ''
+
+    # The FSR 4 frame generation pack (installer/fsr4fi.py), on Linux: the same license window, for AMD's frame
+    # generation library of the same release.
+    def fsr4fi_recorded(self):
+        state = Form(dest=self.vars['dest'].get(), game=self.game).installed_state()
+        return bool(state) and state.get('fsr4fi') == fsr4.TAG
+
+    def fsr4fi_choice(self):
+        if self.game != 'bananza' or not bananza.fsr4fi_platform():
+            return ''
+        if self.fsr4fi_var.get():
+            return 'accept' if self.fsr4fi_accepted else ''
+        return 'off' if self.fsr4fi_recorded() else ''
 
     def dlss_recorded(self):
         state = Form(dest=self.vars['dest'].get(), game=self.game).installed_state()
@@ -1037,6 +1057,12 @@ class App:
             return
         self.fsr4_var.set(False)   # ticked only by "I accept"
         self.license_window(fsr4, 'fsr4', self.fsr4_var, 'fsr4_accepted')
+
+    def toggle_fsr4fi(self):
+        if not self.fsr4fi_var.get() or self.fsr4fi_accepted or self.fsr4fi_recorded():
+            return
+        self.fsr4fi_var.set(False)   # ticked only by "I accept"
+        self.license_window(fsr4, 'fsr4fi', self.fsr4fi_var, 'fsr4fi_accepted')
 
     def toggle_dlss(self):
         if not self.dlss_var.get() or self.dlss_accepted or self.dlss_recorded():
@@ -1107,6 +1133,8 @@ class App:
         state = form.installed_state()
         if self.game == 'bananza' and not self.fsr4_accepted:
             self.fsr4_var.set(bool(state) and state.get('fsr4') == fsr4.TAG)
+        if self.game == 'bananza' and not self.fsr4fi_accepted:
+            self.fsr4fi_var.set(bool(state) and state.get('fsr4fi') == fsr4.TAG)
         if self.game == 'bananza' and not self.dlss_accepted:
             self.dlss_var.set(bool(state) and state.get('dlss') == dlss.TAG)
         if self.game == 'bananza' and not self.renhdrum_touched:

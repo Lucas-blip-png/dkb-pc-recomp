@@ -155,6 +155,11 @@ def main(argv=None):
     ap.add_argument('--fsr4', choices=('accept', 'off'),
                     help='Bananza: accept: fetch AMD FSR 4 (FidelityFX SDK, installer/fsr4.py) next to dkb.exe, having '
                          f'read and accepted AMD\'s license of that release, {fsr4.PAGE}; off: stop fetching it')
+    ap.add_argument('--fsr4fi', choices=('accept', 'off'),
+                    help='Bananza, Linux: accept: fetch AMD\'s frame generation library (installer/fsr4.py) into the '
+                         'work folder and make the FSR 4 frame generation pack fsr4fi-pack next to the game from it '
+                         '(installer/fsr4fi.py), having read and accepted AMD\'s license of that release, '
+                         f'{fsr4.PAGE}; off: stop making it (the pack stays)')
     ap.add_argument('--dlss', choices=('accept', 'off'),
                     help='Bananza: accept: fetch NVIDIA DLSS (installer/dlss.py; Windows and Linux) next to the game, having '
                          f'read and accepted NVIDIA\'s license of that release, {dlss.PAGE}; off: stop fetching it')

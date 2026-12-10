@@ -102,7 +102,10 @@ def pinned(dll_path, desc):
     want = desc["dll"]
     try:
         size = os.path.getsize(dll_path)
-        data = open(dll_path, "rb").read() if size == want["size"] else b""
+        data = b""
+        if size == want["size"]:
+            with open(dll_path, "rb") as f:
+                data = f.read()
     except OSError as x:
         raise Refused("the DLL file cannot be read: %s" % x) from x
     sha = hashlib.sha256(data).hexdigest() if data else ""
