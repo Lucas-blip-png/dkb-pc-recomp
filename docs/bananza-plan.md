@@ -181,7 +181,10 @@ DLSS on 3.2.0 at `dlss_mode = auto` and `ultra_performance`, which fell back to 
   (patch set shadowhi). The Env `.bgsdw` parameters are the cloud shadow's and the shadow pass costs 0.1 ms, so there is
   no lower setting worth having. The shadow's reach has no knob yet: `depth_shadow_far_0` (350) in
   `Shader/Project`'s `gsys.bgmsconf` and the two code paths that read it (1.0.0 main+0x1d1d14 and main+0x5727b4) change
-  nothing on screen even when forced to 1 m, and the Hilltop already shades objects to the horizon. Still open: the far
+  nothing on screen even when forced to 1 m, nor does the first split (`depth_shadow_near_0_1`, 40) set to 2 m or
+  the Env `ShadowPrePass` fade (`dynamicShadowFarFadeStart/End`, 120 to 1200 on the Hilltop) set to 0.5 to 1 m: Donkey
+  Kong's own shadow stays. The cascade extents come from somewhere else, most likely code; the Hilltop already shades
+  objects to the horizon. Still open: the far
   LOD of the voxel terrain itself. XeSS is in (`upscaler = xess`).
 
 ## Alongside
