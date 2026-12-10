@@ -574,6 +574,85 @@ static inline int fsr4fi_device_covers(const Fsr4fiPlan *p, const Fsr4fiDevice *
     return 1;
 }
 
+// ---- which plan of a pack folder is read, for an output size
+//
+// A pack made by tools/fsr4fi/static.py has a plan for each output size it was made for, plan-<W>x<H>.txt (whose
+// `const tensor` line names tensor-<W>x<H>.bin); a pack made by tools/fsr4fi/mkpack.py from one recording has
+// plan.txt. The case table (tests/fsr4fi_plan_test.c checks each row):
+//   plan-<w>x<h>.txt there                 that plan. Its size line must say w x h, or the pack is refused
+//                                          (FSR4FI_PLAN_MISNAMED): the choice rests on a plan's name giving its size.
+//   no plan-<w>x<h>.txt, plan.txt there    plan.txt, whatever its size, as before per-size plans: fsr4fi_frame_fits
+//                                          then says whether the frames fit it
+//   neither                                none (FSR4FI_PLAN_NONE)
+// A plan-<w>x<h>.txt that is there but cannot be read or is malformed refuses the pack; plan.txt is not read instead.
+enum { FSR4FI_PLAN_READ = 0, FSR4FI_PLAN_NONE, FSR4FI_PLAN_UNREADABLE, FSR4FI_PLAN_BAD, FSR4FI_PLAN_MISNAMED };
+
+// The pack folder as fsr4fi_plan_open sees it: exists(ctx, name) whether it has the file, read(ctx, name, &len) the
+// file's bytes (malloc'd, freed by the caller; NULL when it cannot be read).
+typedef struct {
+    int (*exists)(void *ctx, const char *name);
+    char *(*read)(void *ctx, const char *name, size_t *len);
+    void *ctx;
+} Fsr4fiFolder;
+
+// The plan file to read: plan-<w>x<h>.txt when the folder has it (has_sized), else plan.txt when it has that
+// (has_plain). 1 with the name in out; 0, out empty, when neither, or when the name does not fit cap.
+static inline int fsr4fi_plan_name(char *out, size_t cap, int has_sized, int has_plain, unsigned w, unsigned h) {
+    int n = -1;
+    if (has_sized) n = snprintf(out, cap, "plan-%ux%u.txt", w, h);
+    else if (has_plain) n = snprintf(out, cap, "plan.txt");
+    if (n > 0 && (size_t)n < cap) return 1;
+    if (cap) out[0] = 0;
+    return 0;
+}
+
+// The size a per-size plan's name gives: 1 for plan-<W>x<H>.txt with W and H plain decimal numbers from 1 to 16384
+// (no sign, no leading zero), as fsr4fi_plan_name writes them.
+static inline int fsr4fi_plan_name_size(const char *name, unsigned *w, unsigned *h) {
+    uint64_t v[2];
+    char num[2][8];
+    const char *s = name;
+    if (strncmp(s, "plan-", 5)) return 0;
+    s += 5;
+    for (int k = 0; k < 2; k++) {
+        size_t n = 0;
+        while (s[n] >= '0' && s[n] <= '9' && n < sizeof num[k] - 1) num[k][n] = s[n], n++;
+        num[k][n] = 0;
+        if (!n || num[k][0] == '0' || !fsr4fi_num(num[k], 16384, &v[k])) return 0;
+        s += n;
+        if (*s++ != (k ? '.' : 'x')) return 0;
+    }
+    if (strcmp(s, "txt")) return 0;
+    *w = (unsigned)v[0], *h = (unsigned)v[1];
+    return 1;
+}
+
+// Reads the plan the case table above gives for an output size w x h into *p. name: the file read (empty for none);
+// err: why the plan was refused. FSR4FI_PLAN_READ, *p to be freed; else *p holds nothing to free.
+static inline int fsr4fi_plan_open(const Fsr4fiFolder *f, unsigned w, unsigned h, Fsr4fiPlan *p,
+                                   char name[FSR4FI_NAME], char err[160]) {
+    char sized[FSR4FI_NAME];
+    size_t len = 0;
+    memset(p, 0, sizeof *p);
+    err[0] = 0;
+    snprintf(sized, sizeof sized, "plan-%ux%u.txt", w, h);
+    const int has_sized = f->exists(f->ctx, sized);
+    if (!fsr4fi_plan_name(name, FSR4FI_NAME, has_sized, !has_sized && f->exists(f->ctx, "plan.txt"), w, h))
+        return FSR4FI_PLAN_NONE;
+    char *text = f->read(f->ctx, name, &len);
+    if (!text) return FSR4FI_PLAN_UNREADABLE;
+    const int parsed = fsr4fi_plan_parse(text, len, p, err);
+    free(text);
+    if (!parsed) return FSR4FI_PLAN_BAD;
+    if (has_sized && (p->out_w != w || p->out_h != h)) {
+        snprintf(err, 160, "its size line says %ux%u", p->out_w, p->out_h);
+        fsr4fi_plan_free(p);
+        memset(p, 0, sizeof *p);
+        return FSR4FI_PLAN_MISNAMED;
+    }
+    return FSR4FI_PLAN_READ;
+}
+
 // Whether a frame is one the pack's passes can be given. The pack is for one output size (w x h here against the
 // plan's). The passes scale the depth and the motion between the render size and the picture's, each axis by its own
 // ratio, so the 3D (rw x rh) must have the picture's shape: the two cross products, both in pixels squared, may differ

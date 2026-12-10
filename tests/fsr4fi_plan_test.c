@@ -235,11 +235,78 @@ static uint32_t rnd(uint32_t n) {   // a fixed sequence, so a failure repeats
     return (uint32_t)(seed >> 33) % n;
 }
 
+// A pack folder in memory for fsr4fi_plan_open: file names and their text (NULL text: there, but unreadable).
+typedef struct { const char *name, *text; } MemFile;
+typedef struct { const MemFile *files; int n; } MemFolder;
+static int mem_exists(void *ctx, const char *name) {
+    const MemFolder *f = ctx;
+    for (int i = 0; i < f->n; i++)
+        if (!strcmp(f->files[i].name, name)) return 1;
+    return 0;
+}
+static char *mem_read(void *ctx, const char *name, size_t *len) {
+    const MemFolder *f = ctx;
+    for (int i = 0; i < f->n; i++)
+        if (!strcmp(f->files[i].name, name) && f->files[i].text) {
+            *len = strlen(f->files[i].text);
+            char *t = malloc(*len + 1);
+            memcpy(t, f->files[i].text, *len + 1);
+            return t;
+        }
+    return NULL;
+}
+// A pack folder on disk (a pack tools/fsr4fi/static.py made, which tests/fsr4fi_plan_test.py passes).
+static FILE *disk_open(const char *folder, const char *name) {
+    char path[1200];
+    snprintf(path, sizeof path, "%s/%s", folder, name);
+    return fopen(path, "rb");
+}
+static int disk_exists(void *ctx, const char *name) {
+    FILE *f = disk_open(ctx, name);
+    if (f) fclose(f);
+    return f != NULL;
+}
+static char *disk_read(void *ctx, const char *name, size_t *len) {
+    FILE *f = disk_open(ctx, name);
+    char *t = f ? malloc(1 << 16) : NULL;
+    *len = t ? fread(t, 1, 1 << 16, f) : 0;
+    if (f) fclose(f);
+    return t;
+}
+static long disk_size(const char *folder, const char *name) {
+    FILE *f = disk_open(folder, name);
+    long n = -1;
+    if (f && !fseek(f, 0, SEEK_END)) n = ftell(f);
+    if (f) fclose(f);
+    return n;
+}
+
+// One row of the case table "which plan the game takes" (fsr4fi_plan.h): the folder's files, the output size, and
+// what fsr4fi_plan_open must give: its result, the file read, and the read plan's size.
+static int plan_row(const MemFile *files, int n, unsigned w, unsigned h, int want, const char *want_name,
+                    unsigned want_w, unsigned want_h) {
+    MemFolder mf = {files, n};
+    const Fsr4fiFolder f = {mem_exists, mem_read, &mf};
+    static Fsr4fiPlan p;
+    char name[FSR4FI_NAME] = "x", err[160];
+    const int got = fsr4fi_plan_open(&f, w, h, &p, name, err);
+    int ok = got == want;
+    if (want == FSR4FI_PLAN_READ) ok = ok && !strcmp(name, want_name) && p.out_w == want_w && p.out_h == want_h;
+    else ok = ok && p.list[0] == NULL && p.list[1] == NULL;
+    if (!ok) printf("  plan row at %ux%u: %d (%s, %s), expected %d (%s)\n", w, h, got, name, err, want,
+                    want_name ? want_name : "-");
+    if (got == FSR4FI_PLAN_READ) fsr4fi_plan_free(&p);
+    return ok;
+}
+
 int main(int argc, char **argv) {
     static Fsr4fiPlan p;
     char err[160];
     // ---- the plans the pack tool writes (tests/fsr4fi_plan_test.py passes them): each is read
-    for (int i = 1; i < argc; i++) {
+    int nplans = argc - 1;
+    for (int i = 1; i < argc; i++)
+        if (!strcmp(argv[i], "--pack")) nplans = i - 1;
+    for (int i = 1; i <= nplans; i++) {
         static char written[1 << 16];
         FILE *f = fopen(argv[i], "rb");
         const size_t n = f ? fread(written, 1, sizeof written, f) : 0;
@@ -989,6 +1056,95 @@ int main(int argc, char **argv) {
         CHECK(covered > 500 && refused_n > 500);   // both answers come up often enough to test
         printf("  device covers: 5000 random plans, %d covered, %d refused\n", covered, refused_n);
     }
-    printf("fsr4fi plan: %d checks, %d failures, %d written plans read\n", checks, fails, argc - 1);
+
+    // ---- which plan the game takes: the case table of fsr4fi_plan.h, one check per row
+    {
+        static char p2560[8192], p1920[8192], p24[8192], broken[8192];
+        plan(1, "size 2560 1440"), memcpy(p2560, text, sizeof text);
+        plan(1, "size 1920 1080"), memcpy(p1920, text, sizeof text);
+        plan(-1, NULL), memcpy(p24, text, sizeof text);
+        plan(2, NULL), memcpy(broken, text, sizeof text);            // no sampler line
+        const MemFile sized[] = {{"plan-2560x1440.txt", p2560}};
+        const MemFile both[] = {{"plan.txt", p1920}, {"plan-2560x1440.txt", p2560}};
+        const MemFile plain[] = {{"plan.txt", p24}};
+        const MemFile misnamed[] = {{"plan-2560x1440.txt", p1920}};
+        const MemFile unreadable[] = {{"plan-2560x1440.txt", NULL}, {"plan.txt", p1920}};
+        const MemFile bad[] = {{"plan-2560x1440.txt", broken}};
+        const MemFile other[] = {{"plan-2560x1440.txt.bak", p2560}, {"tensor-2560x1440.bin", "x"}};
+        CHECK(plan_row(sized, 1, 2560, 1440, FSR4FI_PLAN_READ, "plan-2560x1440.txt", 2560, 1440));
+        CHECK(plan_row(both, 2, 2560, 1440, FSR4FI_PLAN_READ, "plan-2560x1440.txt", 2560, 1440));
+        CHECK(plan_row(both, 2, 1920, 1080, FSR4FI_PLAN_READ, "plan.txt", 1920, 1080));
+        CHECK(plan_row(sized, 1, 1920, 1080, FSR4FI_PLAN_NONE, NULL, 0, 0));
+        CHECK(plan_row(plain, 1, 24, 12, FSR4FI_PLAN_READ, "plan.txt", 24, 12));
+        CHECK(plan_row(misnamed, 1, 2560, 1440, FSR4FI_PLAN_MISNAMED, NULL, 0, 0));
+        CHECK(plan_row(NULL, 0, 2560, 1440, FSR4FI_PLAN_NONE, NULL, 0, 0));
+        // beyond the table: plan.txt is read at any size (as before per-size plans) and fsr4fi_frame_fits then
+        // says the frames do not fit it; a sized plan that cannot be read or is malformed is not passed over for
+        // plan.txt; a file that only looks like a plan is not one
+        CHECK(plan_row(plain, 1, 2560, 1440, FSR4FI_PLAN_READ, "plan.txt", 24, 12));
+        CHECK(plan_row(unreadable, 2, 2560, 1440, FSR4FI_PLAN_UNREADABLE, NULL, 0, 0));
+        CHECK(plan_row(bad, 1, 2560, 1440, FSR4FI_PLAN_BAD, NULL, 0, 0));
+        CHECK(plan_row(other, 2, 2560, 1440, FSR4FI_PLAN_NONE, NULL, 0, 0));
+        {
+            MemFolder mf = {plain, 1};
+            const Fsr4fiFolder f = {mem_exists, mem_read, &mf};
+            char name[FSR4FI_NAME];
+            CHECK(fsr4fi_plan_open(&f, 2560, 1440, &p, name, err) == FSR4FI_PLAN_READ &&
+                  fsr4fi_frame_fits(&p, 2560, 1440, 1280, 720, 37) == FSR4FI_OTHER_SIZE &&
+                  fsr4fi_frame_fits(&p, 24, 12, 12, 6, 37) == FSR4FI_FITS);
+            fsr4fi_plan_free(&p);
+            mf.files = misnamed;
+            CHECK(fsr4fi_plan_open(&f, 2560, 1440, &p, name, err) == FSR4FI_PLAN_MISNAMED &&
+                  strstr(err, "1920x1080") && !strcmp(name, "plan-2560x1440.txt"));
+        }
+        // the names: what fsr4fi_plan_name gives, and the sizes fsr4fi_plan_name_size reads back from a folder
+        char name[FSR4FI_NAME];
+        unsigned w = 0, h = 0;
+        CHECK(fsr4fi_plan_name(name, sizeof name, 1, 1, 3840, 2160) && !strcmp(name, "plan-3840x2160.txt"));
+        CHECK(fsr4fi_plan_name(name, sizeof name, 0, 1, 3840, 2160) && !strcmp(name, "plan.txt"));
+        CHECK(!fsr4fi_plan_name(name, sizeof name, 0, 0, 3840, 2160) && !name[0]);
+        CHECK(!fsr4fi_plan_name(name, 8, 1, 0, 3840, 2160));                     // does not fit
+        CHECK(fsr4fi_plan_name_size("plan-2560x1440.txt", &w, &h) && w == 2560 && h == 1440);
+        CHECK(fsr4fi_plan_name_size("plan-3x3.txt", &w, &h) && w == 3 && h == 3);
+        static const char *const not_sizes[] = {"plan.txt", "plan-2560x1440.txt.bak", "plan-02560x1440.txt",
+                                                "plan-2560x.txt", "plan-x1440.txt", "plan-0x1440.txt",
+                                                "plan-99999x1440.txt", "plan-2560X1440.txt", "plan-2560x1440",
+                                                "xplan-2560x1440.txt", "plan-2560x1440x1.txt", "plan--2560x1440.txt"};
+        for (size_t i = 0; i < sizeof not_sizes / sizeof not_sizes[0]; i++)
+            CHECK(!fsr4fi_plan_name_size(not_sizes[i], &w, &h));
+        // every name fsr4fi_plan_name gives reads back as its size
+        for (unsigned i = 0; i < 2000; i++) {
+            const unsigned ww = 3 + (i * 7919u) % 16382, hh = 3 + (i * 104729u) % 16382;
+            CHECK(fsr4fi_plan_name(name, sizeof name, 1, 0, ww, hh) && fsr4fi_plan_name_size(name, &w, &h) &&
+                  w == ww && h == hh);
+        }
+    }
+
+    // ---- a pack tools/fsr4fi/static.py made (tests/fsr4fi_plan_test.py passes it): read at each of its sizes
+    // argv: the written plans, then --pack <folder> <W>x<H> ...
+    int sizes_read = 0;
+    const char *folder = nplans + 2 < argc ? argv[nplans + 2] : NULL;
+    for (int i = nplans + 3; folder && i < argc; i++) {
+        unsigned w = 0, h = 0;
+        char plan_name[FSR4FI_NAME], tensor[FSR4FI_NAME];
+        CHECK(sscanf(argv[i], "%ux%u", &w, &h) == 2);
+        const Fsr4fiFolder f = {disk_exists, disk_read, (void *)folder};
+        err[0] = 0;
+        const int got = fsr4fi_plan_open(&f, w, h, &p, plan_name, err);
+        snprintf(tensor, sizeof tensor, "tensor-%ux%u.bin", w, h);
+        CHECK(got == FSR4FI_PLAN_READ && p.out_w == w && p.out_h == h && p.nops[0] == 9 && p.nops[1] == 9);
+        CHECK(got == FSR4FI_PLAN_READ && !strcmp(p.tensor_file, tensor) &&
+              disk_size(folder, tensor) == FSR4FI_TENSOR_BYTES && p.ui_image == 13);
+        if (got != FSR4FI_PLAN_READ) printf("  %s at %s: %d %s\n", folder, argv[i], got, err);
+        else fsr4fi_plan_free(&p), sizes_read++;
+    }
+    CHECK(!folder || sizes_read == argc - nplans - 3);
+    if (folder) {   // a size the pack has no plan for, and that it has no plan.txt for either
+        const Fsr4fiFolder f = {disk_exists, disk_read, (void *)folder};
+        char plan_name[FSR4FI_NAME];
+        CHECK(fsr4fi_plan_open(&f, 1234, 567, &p, plan_name, err) == FSR4FI_PLAN_NONE);
+    }
+    printf("fsr4fi plan: %d checks, %d failures, %d written plans read, %d sizes of a static pack read\n", checks,
+           fails, nplans, sizes_read);
     return fails != 0;
 }
