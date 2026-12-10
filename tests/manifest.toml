@@ -126,6 +126,13 @@ area = "installer"
 cmd = ["{python}", "tests/installer_update_test.py"]
 
 [[test]]
+name = "release-fsr4fi"
+tier = 0
+area = "installer"
+cmd = ["{python}", "tests/release_fsr4fi_test.py"]
+paths = ["tools/fsr4fi/*", "tools/linux/Dockerfile"]
+
+[[test]]
 name = "installer-fsr4"
 tier = 0
 area = "installer"

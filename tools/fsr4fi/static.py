@@ -12,8 +12,8 @@ What it takes on trust, and what it checks instead:
     the description was made from: the file's size and SHA-256 are checked before anything else, and then each
     slice's SHA-256, which also catches a description whose offsets are wrong.
   - spirv-as and spirv-dis (SPIRV-Tools) do the text rewrites. They are looked for in --tools (the setup's own bin
-    folder, should a release carry them) first, then on PATH, where the source package's prerequisites put them (the
-    spirv-tools package, tools/release/setup.sh --check; the AppImage does not carry them yet). A spirv-as of another release writes its own
+    folder, where the Linux AppImage carries them) first, then on PATH, where the source package's prerequisites put
+    them (the spirv-tools package, tools/release/setup.sh --check). A spirv-as of another release writes its own
     generator word (word 2 of a module's header) and, as far as the pack is concerned, nothing else: every finished
     file is compared with the description's SHA-256 with that word zeroed (describe.pack_hash). Any other difference
     refuses the pack and names the spirv-as found.

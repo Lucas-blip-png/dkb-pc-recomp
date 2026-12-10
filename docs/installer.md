@@ -510,7 +510,8 @@ llvm/                 LLVM 23 (clang, lld, llvm-ar) and llvm/sysroot: the files 
                       game's compile and link read (about 130 files)
 runtime/              libdkbrt.a, headers, the install-side sources, totk.png; deps/ with the Vulkan headers, VMA and a
                       static zstd
-bin/                  dkb_xlate, hactool, ninja, libSDL3.so.0
+bin/                  dkb_xlate, hactool, ninja, libSDL3.so.0; Bananza: spirv-as, spirv-dis (SPIRV-Tools 2026.1, built
+                      from source here; they make the FSR 4 frame generation pack, installer/fsr4fi.py)
 ```
 
 - What we compile is built against the sniper sysroot (glibc 2.31): the game, hostcheck, hactool and the translator
