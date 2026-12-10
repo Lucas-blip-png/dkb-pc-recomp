@@ -1665,7 +1665,9 @@ class Fsr4fi(Step):
                                  path=str(fsr4fi.description_path(tools)))
             return {'pack': False, **kept}
         static = fsr4fi.static(tools)
-        bin_dir = ctx.layout.root / 'bin'   # the Linux release carries spirv-as and spirv-dis there; else PATH
+        # spirv-as and spirv-dis: the setup's own bin when it has them, else PATH. No release carries them; the
+        # Linux release asks for the spirv-tools package (tools/release/setup.sh --check).
+        bin_dir = ctx.layout.root / 'bin'
         bin_dir = str(bin_dir) if bin_dir.is_dir() else None
         try:   # before the download: without the tools the file is of no use
             static.find_tools(bin_dir)

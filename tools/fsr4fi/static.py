@@ -11,8 +11,9 @@ What it takes on trust, and what it checks instead:
   - The shaders and the weights are taken out of the DLL file by offset and length. That is right only for the file
     the description was made from: the file's size and SHA-256 are checked before anything else, and then each
     slice's SHA-256, which also catches a description whose offsets are wrong.
-  - spirv-as and spirv-dis (SPIRV-Tools) do the text rewrites. They are looked for in --tools (the setup's own folder,
-    where the Linux release carries them) first, then on PATH. A spirv-as of another release writes its own
+  - spirv-as and spirv-dis (SPIRV-Tools) do the text rewrites. They are looked for in --tools (the setup's own bin
+    folder, should a release carry them) first, then on PATH, where the Linux release's prerequisites put them (the
+    spirv-tools package, tools/release/setup.sh --check). A spirv-as of another release writes its own
     generator word (word 2 of a module's header) and, as far as the pack is concerned, nothing else: every finished
     file is compared with the description's SHA-256 with that word zeroed (describe.pack_hash). Any other difference
     refuses the pack and names the spirv-as found.
@@ -180,11 +181,29 @@ def swap(tmp, out):
     shutil.rmtree(old, ignore_errors=True)
 
 
+# What reading a description that is not one raises (a key missing, a number where a list goes): static.py reads the
+# description as describe.py writes it and checks no field's type on its own.
+MALFORMED = (KeyError, IndexError, TypeError, ValueError, AttributeError)
+
+
 def make(dll_path, desc, out, sizes=None, tools=None):
     """Makes the pack of `sizes` ((w, h) or "WxH"; every size of the description when None) at the folder out from
     the DLL file at dll_path and the description desc (a dict, describe.describe's or load()'s). tools: the folder
     to look for spirv-as and spirv-dis in before PATH. Raises Refused (ToolsMissing for the tools) with the old pack
-    left as it was; any other exception, an interruption included, also leaves it so, and no .tmp folder."""
+    left as it was; any other exception, an interruption included, also leaves it so, and no .tmp folder.
+
+    A description that is not one (a key missing, a value of another kind) is refused too: whatever reading it
+    raises becomes Refused, so setup warns and goes on. A description that reads well but is wrong cannot give a wrong
+    pack: every file made is compared with the description's own hashes, and the slices with theirs."""
+    try:
+        return _make(dll_path, desc, out, sizes, tools)
+    except describe.DescribeError as x:
+        raise Refused("the description: %s" % x) from x
+    except MALFORMED as x:
+        raise Refused("the description is not one static.py can read (%s: %s)" % (type(x).__name__, x)) from x
+
+
+def _make(dll_path, desc, out, sizes, tools):
     out = os.path.abspath(str(out))
     if desc.get("version") != describe.VERSION:
         raise Refused("description version %s; this static.py reads version %d" % (desc.get("version"),
@@ -198,10 +217,7 @@ def make(dll_path, desc, out, sizes=None, tools=None):
             raise Refused("output size %s is not in the description (it has %s)" % (
                 describe.size_name(s), " ".join(sorted(desc["sizes"], key=describe.parse_size))))
     found = find_tools(tools)
-    try:
-        mat = material(pinned(dll_path, desc), desc)
-    except describe.DescribeError as x:
-        raise Refused("the description: %s" % x) from x
+    mat = material(pinned(dll_path, desc), desc)
     tmp = out + ".tmp"
     try:
         if os.path.lexists(tmp):        # left by a run that was killed

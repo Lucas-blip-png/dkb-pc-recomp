@@ -164,6 +164,41 @@ def main():
         d = copy.deepcopy(desc)
         d['version'] = 99
         refused('a description of another version', 'description version 99', d=d)
+        # A description that is not one (a file cut short and mended by hand, another tool's JSON): refused like the
+        # rest, never another exception, which setup's step and --fsr4fi-pack would not catch.
+        for key in ('dll', 'weights', 'image', 'sampler', 'hudless', 'pipelines', 'lists', 'sizes', 'pack'):
+            d = copy.deepcopy(desc)
+            del d[key]
+            refused('a description without "%s"' % key, 'the description', d=d)
+        rng = random.Random(23)
+        wrong = (None, 7, 'x', [], {}, [1, 'x'], {'x': 1}, -1, 1 << 40, 'zz')
+        other, made = 0, 0
+        for _ in range(300):
+            d = copy.deepcopy(desc)
+            at = d
+            while True:   # a random place in the description: a key of a dict or an index of a list
+                keys = list(at) if isinstance(at, dict) else list(range(len(at)))
+                k = rng.choice(keys)
+                if not isinstance(at[k], (dict, list)) or not at[k] or rng.random() < 0.3:
+                    break
+                at = at[k]
+            if rng.random() < 0.4:
+                del at[k]
+            else:
+                at[k] = copy.deepcopy(rng.choice(wrong))
+            reset()
+            try:
+                static.make(str(dll), d, str(out))
+            except static.Refused:
+                other += not untouched()
+            except Exception as x:   # noqa: BLE001 (what the test is for)
+                other += 1
+                print('      %s: %s' % (type(x).__name__, x))
+            else:   # the change did not matter to the pack: it is then the pack of the whole description
+                made += 1
+                other += files(out) != got
+        check('300 spoiled descriptions: refused with the old pack as it was, or the same pack made', other == 0,
+              '%d otherwise (%d made)' % (other, made))
         # spirv-as and spirv-dis: beside the setup (tools=), then on PATH
         path = os.environ.get('PATH', '')
         empty = t / 'empty'
