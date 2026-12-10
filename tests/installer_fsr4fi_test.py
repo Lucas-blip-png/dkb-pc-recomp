@@ -56,6 +56,7 @@ except ImportError:          # before installer/fsr4fi.py exists: every test fai
     fsr4fi = None
 
 REAL_PLATFORM = b.fsr4fi_platform   # before any test replaces it
+REAL_DESCRIPTION_PATH = fsr4fi.description_path if fsr4fi else None
 SIZES = [(1920, 1080), (2560, 1440)]
 FG_PATH = 'Kits/FidelityFX/signedbin/fg.dll'
 LICENSE = b'Stand-in license: MIT for the listed files.\n' * 40
@@ -647,6 +648,33 @@ class ChoiceTest(unittest.TestCase):
         self.assertEqual(path, 'Kits/FidelityFX/signedbin/amd_fidelityfx_framegeneration_vk.dll')
         self.assertEqual((name, size), ('amd_fidelityfx_framegeneration_vk.dll', 36806928))
         self.assertEqual(sha, 'd002dabff8c5e71eaa715fc99438cd4dc81230262a7897b16bc402efec3498b4')
+
+    def test_committed_description(self):
+        """The description in the repository is of the pinned file, of this version, for the eleven output sizes, and
+        every size fills the one template: what setup makes a pack from on a player's machine."""
+        tools = ROOT / 'tools'
+        self.assertEqual(REAL_DESCRIPTION_PATH(tools).name, 'fg-d002dabff8c5.json')
+        desc = json.loads(REAL_DESCRIPTION_PATH(tools).read_text(encoding='utf-8'))
+        self.assertEqual(desc['version'], describe.VERSION)
+        self.assertEqual(desc['dll'], {'size': 36806928, 'sha256': fsr4.FG_FILE[3]})
+        self.assertEqual(sorted(desc['sizes'], key=describe.parse_size),
+                         ['1280x720', '1280x800', '1600x900', '1920x1080', '1920x1200', '2560x1080', '2560x1440',
+                          '2560x1600', '3440x1440', '3840x1600', '3840x2160'])
+        self.assertEqual(len(desc['pipelines']), 195)
+        end = 0
+        for part in list(desc['pipelines'].values()) + [desc['weights']]:
+            self.assertTrue(0 <= part['offset'] and part['offset'] + part['length'] <= desc['dll']['size'])
+            self.assertRegex(part['sha256'], '^[0-9a-f]{64}$')
+            end = max(end, part['offset'] + part['length'])
+        names = {'weights.bin', 'i12.bin'} | {'p%03d.spv' % int(n) for n in desc['pipelines']}
+        for size in desc['sizes']:
+            lists = describe.lists_for(desc, describe.parse_size(size))   # raises unless every slot has a value
+            self.assertEqual([len(x) for x in lists], [len(x) for x in desc['lists']])
+            names |= {'plan-%s.txt' % size, 'tensor-%s.bin' % size}
+        self.assertEqual(set(desc['pack']), names)
+        # nothing of AMD's code or weights: the longest value is a size's tensor-size block, a few kB of numbers
+        longest = max(len(v) for v in re.findall(r'"([^"]*)"', REAL_DESCRIPTION_PATH(tools).read_text(encoding='utf-8')))
+        self.assertLess(longest, 4096)
 
     def test_texts(self):
         # Every text the step and the window use, in each language of the window (installer/guilogic.py UI_LANGUAGES).
