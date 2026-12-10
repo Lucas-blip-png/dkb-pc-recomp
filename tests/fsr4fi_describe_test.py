@@ -20,6 +20,7 @@ Usage: python tests/fsr4fi_describe_test.py
 import hashlib
 import itertools
 import json
+import os
 import random
 import shutil
 import struct
@@ -270,6 +271,24 @@ def main():
             refused(kind, words, t / 'bad.dll', base)
         fake_dll(t / 'good.dll', base[0][0])
         refused('no recording', 'no recording', t / 'good.dll', [])
+        # A recording folder that lacks a file, or is not there: a refusal that names it, not a traceback.
+        (t / 'empty-rec').mkdir()
+        refused('an empty recording folder', 'empty-rec', t / 'good.dll', [str(t / 'empty-rec')])
+        refused('a recording folder that is not there', 'no-such-rec', t / 'good.dll', [str(t / 'no-such-rec')])
+        other = 0
+        for name in sorted(os.listdir(base[0][0])):   # each file of a recording gone in turn
+            cut = t / 'cut-rec'
+            shutil.rmtree(cut, ignore_errors=True)
+            shutil.copytree(base[0][0], cut)
+            os.remove(cut / name)
+            try:
+                describe.describe(str(t / 'good.dll'), [(str(cut), base[0][1])])
+            except describe.DescribeError as x:
+                other += 'cut-rec' not in str(x)
+            except Exception as x:   # noqa: BLE001 (what the test is for)
+                other += 1
+                print('      without %s: %s: %s' % (name, type(x).__name__, x))
+        check('a recording without one of its files: refused by name, or described without it', other == 0, other)
         refused('a size twice', 'output size 1920x1080 is given twice', t / 'good.dll',
                 [base[0], pair(t / 'twice', s1, seed=9)])
         for spoil, words in (('binding', 'differ in more than their grids and copy extents'),

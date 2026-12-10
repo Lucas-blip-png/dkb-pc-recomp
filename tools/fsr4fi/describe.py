@@ -129,7 +129,7 @@ def describe(dll_path, recordings):
         cap, hud = rec if isinstance(rec, (tuple, list)) else (rec, None)
         try:
             m = mkpack.material(cap, hud)
-        except mkpack.PackError as x:
+        except (mkpack.PackError, OSError) as x:   # OSError: a recording that lacks a file names it
             raise DescribeError("%s: %s" % (cap, x)) from x
         (size,) = m["sizes"]
         if size in seen:
