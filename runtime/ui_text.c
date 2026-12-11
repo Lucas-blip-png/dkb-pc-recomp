@@ -19,7 +19,7 @@ typedef struct { const char *lang; const char *const *text; } Row;
     [UI_MENU_LANGNAME_ZH_HANS] = "简体中文", [UI_MENU_LANGNAME_ZH_HANT] = "繁體中文", [UI_MENU_LANGNAME_KO] = "한국어", \
     [UI_MENU_LANGNAME_PT_BR] = "Português (Brasil)", [UI_MENU_LANGNAME_PL] = "Polski", \
     [UI_MENU_LANGNAME_EN_GB] = "English (UK)", [UI_MENU_LANGNAME_FR_CA] = "Français (Canada)", \
-    [UI_MENU_LANGNAME_ES_419] = "Español (Latinoamérica)"
+    [UI_MENU_LANGNAME_ES_419] = "Español (Latinoamérica)", [UI_MENU_LANGNAME_TH] = "ไทย"
 
 // SWKBD: TITLE, PROMPT, DEFAULT_NAME (at most 9 UTF-16 units, no '@' '%' '\'), OK, CANCEL, PAD_HINT.
 #define SWKBD(title, prompt, name, ok, cancel, hint) \
