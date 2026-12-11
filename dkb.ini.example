@@ -368,6 +368,9 @@
 # audio_period = 0
 # Volume in percent (0 to 100), on top of the game's own. Changes while the game runs take effect at once.
 # volume = 100
+# Music volume in percent (0 to 100), under the volume above: 0 turns the music off and keeps the effects and
+# voices. Bananza only, live.
+# music_volume = 100
 # Speakers: auto (5.1 when the default output device has six or more channels, stereo otherwise), stereo or 5.1. The
 # game is told the same channel count and mixes for it. Falls back to stereo if the device refuses 5.1. Takes effect
 # at the next start.
