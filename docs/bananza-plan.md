@@ -167,6 +167,18 @@ on ultrawide (#701), the Linux setup fix for paths with a space (#702), Quit gam
 DLSS on 3.2.0 at `dlss_mode = auto` and `ultra_performance`, which fell back to the game's upscaler in 0.6.0, the
 "Match monitor" frame rate limit and the vsync ticks held to 59.94 Hz monitors (both from Super Odyssey's notes).
 
+Reported or asked for since 0.6.0, to do in 0.7.0:
+
+- RomFS reads on the game's thread that wait 100 to 600 ms for a few KiB when the system is short of memory or the
+  drive is slow (#706, and the `romfs: slow read` lines in #709's logs): read ahead off that thread, or keep the small
+  files the game reads again and again (guide movies, ambient streams) in memory.
+- NVIDIA Reflex through `VK_NV_low_latency2`, beside AMD's Anti-Lag 2 (`vk_antilag.c`; asked on the Discord).
+- A HUD that shows only when it matters, or a switch for it (#704, asked on the Discord too).
+- Music on its own volume, apart from the effects and voices (asked on the Discord).
+- Linux setup from a checkout: `numpy` in the Python 3.14 requirements and `tk` for Arch (#712, #710).
+- Contributor pull requests: DLSS on Linux through NGX (#715, reviewed: merge after a Windows build and run), FSR 4
+  frame generation from the user's own pack (#713, changes asked) and its setup step (#714, waits for #713).
+
 ## Later
 
 - NVN 2 calls the host accepts and does not record (`runtime/nvn_api_nvn2.c`, `NVN2_NOT_RECORDED`): mesh shaders,
