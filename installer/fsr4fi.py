@@ -6,13 +6,17 @@ accepts AMD's license, into setup's work folder, since nothing loads it.
 
 The pack is the folder fsr4fi-pack beside the game, which the game reads when the fsr4fi_pack setting is empty. Setup
 makes it only where it made the pack before or where there is none: a folder it did not make (a pack made by hand from
-a recording, tools/fsr4fi/mkpack.py) is never touched (owner()).
+a recording, tools/fsr4fi/mkpack.py) is never touched (owner()). Who made the pack, and from what, is kept in the
+step's record in dkb-install.json (KEPT), or, in a game folder setup did not install, in the pack itself (MARK,
+setup-made.json), which a later setup into that folder goes by (record_for()).
 
 A player who did not tick the box may put the DLL file in the fsr_dir folder or beside the game, as with the
 upscaler's library (docs/dkb-dlss.md). Before each play the launcher calls before_play() after the shader warm-up, and
 `--fsr4fi-pack` on the setup's command line runs the same: state() says what the folder holds, prepare() makes the pack
-when the file is the pinned one and the pack is missing or not the one its description gives. No license window: the
-player obtained the file. The game itself only names the file in its log (runtime/fsr4fi_plan.h fsr4fi_dll_hint).
+when the file is the pinned one and the pack is missing or not the one its description gives. `--fsr4fi-pack` also
+works in a folder setup did not install (the game built another way, tools/build_game.py), when it holds the game
+(dkb). No license window: the player obtained the file. The game itself only names the file in its log
+(runtime/fsr4fi_plan.h fsr4fi_dll_hint).
 """
 import contextlib
 import hashlib

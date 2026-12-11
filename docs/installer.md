@@ -396,6 +396,13 @@ python -m installer --base FILE --update FILE --keys FILE --lang CODE --dest DIR
 ```
 
 - On a folder with `totk-install.json` only `--dest` is needed; the game files only when the extraction must run again.
+- Bananza: `--dest DIR --fsr4fi-pack` makes the FSR 4 frame generation pack `fsr4fi-pack` in DIR from
+  `amd_fidelityfx_framegeneration_vk.dll` in the `fsr_dir` folder or in DIR, as the launcher does before play
+  (`installer/fsr4fi.py` `pack_main`), prints the outcome in one line (after a line saying it makes the pack, when it
+  does) and exits: 0 when the pack is ready or made or there is no file to make it from, 1 otherwise. DIR is any folder holding the game (`dkb`): in one setup installed the record of the
+  pack goes into `dkb-install.json`, in another (the game built with `tools/build_game.py`) into the pack as
+  `setup-made.json`, which a later setup into DIR goes by. A folder without the game is refused. See
+  `docs/dkb-framegen.md`.
 - stdout: one JSON event per line, types `start`, `plan`, `step` (started, done, skipped), `progress` (step, phase,
   done/total/unit), `space` (bytes needed and free on the install disk and the temp disk), `warning`, `error`, `end` (`installer/events.py`). Messages are ids with parameters;
   `installer/text/en.json` holds their English text. The human-readable log goes to `<temp>/logs/`.
