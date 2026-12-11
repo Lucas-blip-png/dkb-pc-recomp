@@ -184,6 +184,12 @@ DLSS on 3.2.0 at `dlss_mode = auto` and `ultra_performance`, which fell back to 
   showed it decides where shadows stop; the RomFS copies of the values (`gsys.bgmsconf`) and the Env `ShadowPrePass`
   far fade do not. Still open: the far
   LOD of the voxel terrain itself. XeSS is in (`upscaler = xess`).
+- Read and adapt Longshot 4.0's Rust code (Team MagicBean, GPL-3.0, https://git.magicbean.dev/MagicBeanDev/Longshot,
+  released 6 December 2026). Its new builder, `longshot-builder`, lifts, compiles and packs the game files: a build after
+  a small change takes 5 to 10 s, fresh builds are 3.5x faster, and the output fell from 26 GB to 1.6 GB. Its game-side
+  core and mod API moved to Rust too, with TypeScript mods that reload while the game runs (experimental). Here,
+  regenerating one version's C takes about 100 s before the compile. First step: a `refs/` checkout and a reading of
+  how the builder makes rebuilds incremental; whether what we take stays Rust or becomes C and Python is decided after.
 
 ## Alongside
 
