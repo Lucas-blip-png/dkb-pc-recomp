@@ -150,7 +150,13 @@ static struct {
 // without it. The display thread reads a set only between its queueing and its busy flag going down, and takes neither
 // this lock nor S.
 static PlatMutex fgl = PLAT_MUTEX_INIT;
-// The one flip vk_fg_show may owe (fg_pace.h FgOwed). The present thread's alone.
+// The one flip vk_fg_show may owe (fg_pace.h FgOwed). The present thread sets, reads and takes it without a lock;
+// vk_fg_release, on the exiting thread, clears it under the present lock and fgl. The two can overlap: the present
+// thread lowers `busy` before vk_fg_show (vk_backend.c present_main), so vk_present_drain can return and the release
+// run while vk_fg_show is still pacing. Either result is harmless, because owing a flip only ever leads to
+// vk_present_flip, and vk_present.c flip_locked presents nothing unless g_flip_on is set and the window is not
+// exiting, both read under the present lock: the release clears g_flip_on, so a flip owed across it finds nothing to
+// present, and one the release cleared belonged to a swapchain that goes away unpresented.
 static FgOwed g_owed;
 // Parts of the FSR 4 passes were dropped unsubmitted (free_images): a DKB_FG_DUMP copy recorded behind them never ran.
 static int g_parts_dropped;
@@ -1175,7 +1181,8 @@ void vk_fg_show(int (*pending)(void), uint64_t frame, uint64_t antilag) {
 }
 
 // The flip vk_fg_show owes, now: before the present thread presents anything that is not a made frame of the next job
-// (vk_backend.c present_main), so no frame is left out.
+// (vk_backend.c present_main), so no frame is left out. It reads g_owed without the present lock; the comment at
+// g_owed says why a release running beside it does no harm.
 void vk_fg_owed_flip(void) {
     if (fg_owed_take(&g_owed, 0, 1)) vk_present_flip();
 }
