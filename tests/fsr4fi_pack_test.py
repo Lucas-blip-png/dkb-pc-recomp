@@ -16,8 +16,8 @@ A pack folder inside the repository but outside build/ is refused before anythin
 on a made-up repository root (mkpack.pack_folder_allowed), and make_pack itself into this repository's tools/fsr4fi.
 
 A pack carries AMD-LICENSE.txt: two lines of ours, then AMD's notice exactly as mkpack.AMD_NOTICE holds it, which
-must equal the copy written out here (AMD_NOTICE_COPY), so that an accidental edit of either fails. A refused pack
-has no such file.
+must equal the copy written out here (AMD_NOTICE_COPY), so that an accidental edit of either fails. It is written
+before any shader: a recording refused part-way leaves no file of the recording without it, and no plan.txt.
 
 The plan lists what the shaders need (capability, matrix and muladd lines, mkpack.module_needs). Pipeline 193 is a
 small multiply that declares the 8-bit float capability and extension without an 8-bit float type, as 62 of AMD's
@@ -286,7 +286,10 @@ def main():
                 mkpack.make_pack(cap, out, hud)
             except mkpack.PackError as x:
                 check(name, words in str(x), '(refused, but with: %s)' % x)
-                check(name + ': no AMD-LICENSE.txt', not os.path.exists(os.path.join(out, 'AMD-LICENSE.txt')))
+                left = os.listdir(out)
+                check(name + ': nothing of the recording left without AMD-LICENSE.txt',
+                      not left or 'AMD-LICENSE.txt' in left, '(left: %s)' % sorted(left)[:4])
+                check(name + ': no plan.txt, so the folder is not a pack', 'plan.txt' not in left)
             else:
                 check(name, False, '(packed, expected a refusal)')
 

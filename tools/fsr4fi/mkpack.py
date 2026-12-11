@@ -37,8 +37,8 @@ What the pack maker does to the recording, and what it refuses:
     the two recordings refuses the pack.
   - AMD-LICENSE.txt is AMD's copyright and MIT notice (AMD_NOTICE), after two lines saying what in the folder it is
     for: the licence file of AMD's FidelityFX SDK (docs/license.md) lists the signed frame generation libraries under
-    that notice. It is written with weights.bin and the files after it, once every check has passed, so a refused pack
-    has none.
+    that notice. It is the first file written into the folder, before any shader, so a recording refused part-way
+    leaves the shaders it had written with the notice beside them. A folder refused for where it is gets nothing.
 """
 import os
 import re
@@ -56,7 +56,7 @@ import i64tex_rewrite        # noqa: E402
 VERSION = 2              # 2: plan.txt lists what the shaders need (runtime/fsr4fi_plan.h FSR4FI_PACK_VERSION)
 # The repository this file is in: tools/fsr4fi/mkpack.py, two folders above the one holding it.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-BLOCK ={(191, 80): "dilate", (193, 144): "fwdmv"}        # by pipeline and size; 192 is the three splatting blocks
+BLOCK = {(191, 80): "dilate", (193, 144): "fwdmv"}        # by pipeline and size; 192 is the three splatting blocks
 UI_STAND_IN = "I13"     # the library's own 1x1 image, bound where the picture with the HUD goes when there is none
 # AMD's copyright and MIT notice, byte for byte as the FidelityFX SDK's docs/license.md gives it after the list of files
 # it covers, which includes the signed frame generation libraries (its quotation marks are U+201C and U+201D).
@@ -440,6 +440,9 @@ def make_pack(cap, out, hudless_cap=None):
     copy_at = len(weights) // 4                     # the word the 16-bit copy starts at
     bound = weights_bindings(lists)
     os.makedirs(out, exist_ok=True)
+    # The notice first: from here on AMD's shaders are written into the folder, and a recording refused part-way leaves
+    # those it had written, so no file of AMD's is ever there without it.
+    open(os.path.join(out, "AMD-LICENSE.txt"), "wb").write((AMD_NOTICE_HEAD + "\n" + AMD_NOTICE + "\n").encode())
     plan = ["fsr4fi-pack %d" % VERSION, "size %s %s" % sizes.pop(),
             "sampler S0 %s %s %s" % next(iter(samplers.values()))]
     for k in sorted(images):
@@ -481,7 +484,6 @@ def make_pack(cap, out, hudless_cap=None):
     open(os.path.join(out, "weights.bin"), "wb").write(weights + decoded_copy(weights))
     open(os.path.join(out, "i12.bin"), "wb").write(open(os.path.join(cap, "buf-4.raw"), "rb").read())
     open(os.path.join(out, "tensor.bin"), "wb").write(next(iter(tensors)))
-    open(os.path.join(out, "AMD-LICENSE.txt"), "wb").write((AMD_NOTICE_HEAD + "\n" + AMD_NOTICE + "\n").encode())
     open(os.path.join(out, "plan.txt"), "w").write("\n".join(plan) + "\n")
     return {"pipelines": len(pipelines), "verified": verified, "copying": copying,
             "operations": [len(l) for l in lists], "hudless": hud is not None}
