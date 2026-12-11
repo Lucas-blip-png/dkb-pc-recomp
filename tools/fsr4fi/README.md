@@ -107,8 +107,11 @@ The `capability`, `matrix` and `muladd` lines list, once each, what the pack's s
 scope as SPIR-V numbers it, 3 for a subgroup, and the use `a`, `b` or `acc`) and every `OpCooperativeMatrixMulAddKHR`
 (its four component types, its sizes and scope, and its operand flags as a number). `runtime/vk_fsr4fi.c` refuses a
 pack whose needs the device does not cover (`fsr4fi_device_covers` in `runtime/fsr4fi_plan.h`, whose comment says
-what it checks and what it does not), and refuses a pack of version 1, which does not list them: make it again from
-the same recording.
+what it checks and what it does not): on every driver but RADV each matrix type must be in the driver's list in the
+role of its use, and a pack that lists `CooperativeMatrixConversionsNV` is refused, since the plan does not record the
+conversions; on RADV, the one driver the passes have been run on, a type may be in any role and conversions are not
+judged. It also refuses a pack of version 1, which does not list what its shaders need: make it again from the same
+recording.
 
 A pack is code for the GPU. Use only a pack you made yourself.
 

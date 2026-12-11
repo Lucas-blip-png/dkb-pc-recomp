@@ -146,20 +146,29 @@ variable for itself, before it makes its Vulkan instance, when `fsr4` is the set
 not set (`fsr4fi_sets_radv_option` in `runtime/fsr4fi_plan.h`; the log says so, and other drivers do not read it).
 Set to `false` by hand it is kept, the pack is refused and the log says why. NVIDIA, Intel and Windows are untested.
 
-What the check does not cover. A cooperative matrix type is matched against the driver's list in any role (A, B or
-accumulator), not by its use as the specification's rule (VUID 10163) says: our 8-bit float decode declares 32-bit
-matrices in the B use, which no RADV entry lists there, and AMD's own shaders convert B-use matrices to accumulator
-ones, which the text of `SPV_NV_cooperative_matrix2` does not allow (spirv-val refuses 45 of the 195 shaders AMD's
-library recorded). The check does not judge those conversions at all. RADV on the RX 7900 XTX compiled and ran the
-passes with frames identical to AMD's library (the measurements below).
+Which drivers. On every driver but RADV the check follows the specification: each cooperative matrix type must be in
+the driver's list in the role of its use (A, B or accumulator, VUID 10163), and a pack that lists
+`CooperativeMatrixConversionsNV` is refused, because the plan does not record the pack's conversions, so they cannot be
+judged. Every pack made from AMD's 4.0.2 library lists it, so on NVIDIA, Intel and any other driver but RADV `fsr4`
+gives the built-in interpolation, with a log line saying why; the menu still offers it there (off Windows). On RADV
+the check departs from the specification on purpose: a matrix type is matched in any role, whatever its use, and
+conversions are not judged at all. Our 8-bit float decode declares 32-bit matrices in the B use, which no RADV entry
+lists there, and AMD's own shaders convert B-use matrices to accumulator ones, which the text of
+`SPV_NV_cooperative_matrix2` does not allow (spirv-val refuses 45 of the 195 shaders AMD's library recorded). RADV on
+the RX 7900 XTX with Mesa 26.3.1 compiled and ran the passes, their frames compared with AMD's library's (the
+measurements below); other AMD chips and Mesa versions are not checked. Which rule applies comes from the driver's id
+(`device_needs` in `runtime/vk_fsr4fi.c`), never from the pack.
 
 Log lines: `fsr4fi: the pack in <folder> is ready: N pipelines in S s, for a WxH picture`, `fsr4fi: making the 2x frames at WxH from RWxRH depth and motion`, and one line the first time frames are left to the built-in interpolation for a reason (`the pack's pipelines are being built`, another picture size, another shape). A pack that cannot be used gives its reason (`plan.txt` line and what is wrong with it, a file of the wrong size, a pipeline the driver refused) and `fsr4fi: AMD's frame generation is off for this run`. When some frames that had depth and motion were not generated, `fsr4fi: of the last 600 frames with depth and motion N were generated; the others: ...` counts them by reason every 600 frames, and the `fg:` statistics line counts the frames that had no depth and motion at all (`without depth and motion N`: the title screen, loading). With `frame_gen` at Auto or 3x and above, one `fg: frame_gen_by = ...` line says the built-in interpolation makes the frames.
 
 A pack the device does not cover gives `fsr4fi: <folder>: ` and what is missing (`the pack needs <capability>, and
-the device was made without <feature>`, `the device has no cooperative matrix of ...` or `the device cannot multiply
-...`), on RADV one more line naming `radv_cooperative_matrix2_nv=true` when the conversions are what is missing, then
-the line that it is off for this run. A pack made before packs listed what they need is refused with `made before
-packs listed what they need: make it again`: `mkpack.py` makes it again from the same recording.
+the device was made without <feature>`, `the device has no cooperative matrix of ...` with `in any role` on RADV and
+`as an A matrix`, `as a B matrix` or `as an accumulator matrix` elsewhere, `the device cannot multiply ...`, or off
+RADV `the pack converts between cooperative matrix types, ...`); on RADV one more line naming
+`radv_cooperative_matrix2_nv=true` when the conversions are what is missing, and off RADV one more line saying the
+passes have been run on RADV only; then the line that it is off for this run. A pack made before packs listed what
+they need is refused with `made before packs listed what they need: make it again`: `mkpack.py` makes it again from
+the same recording.
 
 What is tested where: the pack tools, the pack reader, the rule for which frames restart and the constant blocks have CPU tests (`fsr4fi-pack`, `fsr4fi-rewrite`, `fsr4fi-plan`, `fsr4fi-consts` in `tests/manifest.toml`), and so do the description, the static pack maker, the choice of plan by size and setup's step and preparation before play (`fsr4fi-describe`, `fsr4fi-static`, `fsr4fi-plan`, `installer-fsr4fi`), on a stand-in DLL file the tests write. The Vulkan side has no automated test: which frames fit a pack, which of the caller's images a name is and the camera step kept between frames are in the two headers and tested there; making the images and pipelines and replaying the list is only run by the game.
 

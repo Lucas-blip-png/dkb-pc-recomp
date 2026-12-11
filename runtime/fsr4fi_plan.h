@@ -444,21 +444,37 @@ fail:
 // (-10166), the operands may instead match "one of the supported VkCooperativeMatrixFlexibleDimensionsPropertiesNV" in
 // the same way, with each size a multiple of the entry's granularity for it.
 //
-// Matrix types do not follow the specification's rule in full, on purpose. VUID-RuntimeSpirv-OpTypeCooperativeMatrixKHR
-// -10163 matches a type by its use as well: an A matrix against AType and MSize x KSize, a B matrix against BType and
-// KSize x NSize, an accumulator against CType or ResultType and MSize x NSize. Here a type is covered when some entry
-// has a matrix of its component type, scope, rows and columns in any of those three roles; the use the plan records is
-// not compared. Our 8-bit float decode (tools/fsr4fi/fp8soft.py) declares u32 and f32 matrices in the B use, which no
-// RADV entry lists as BType, and AMD's own shaders convert B-use matrices to accumulator ones under
-// CooperativeMatrixConversionsNV, which the text of SPV_NV_cooperative_matrix2 does not allow (spirv-val refuses 45 of
-// the 195 shaders AMD's library recorded for it). A check by use would refuse the passes on the one driver they were
-// tested on, RADV on an RX 7900 XTX, which compiled and ran them with frames identical to AMD's library. This check
-// does not judge conversions at all.
-//
-// With cooperativeMatrixFlexibleDimensions enabled a type may also match a flexible entry in any role, its rows and
-// columns multiples of that role's granularities (-10165), and every dimension must be at most
+// Matrix types follow the specification's rule on every driver but RADV (strict: Fsr4fiDevice.loose 0).
+// VUID-RuntimeSpirv-OpTypeCooperativeMatrixKHR-10163 matches a type by its use: an A matrix against AType and MSize x
+// KSize, a B matrix against BType and KSize x NSize, an accumulator against CType or ResultType and MSize x NSize, all
+// at the entry's scope. With cooperativeMatrixFlexibleDimensions enabled a type may also match a flexible entry in the
+// same way, its rows and columns multiples of its use's granularities (-10165), and every dimension must be at most
 // cooperativeMatrixFlexibleDimensionsMaxDimension (-10167). A flexible entry of workgroup scope is never used: it
 // also needs the workgroup's invocation count, which the plan does not carry, so what only it would cover is refused.
+//
+// Conversions between matrix types (CooperativeMatrixConversionsNV) are not recorded in the plan, so this check cannot
+// judge them: strict, a plan that lists the capability is refused outright, after every capability line has passed.
+// Refusing is always safe: the built-in interpolation makes the frames instead, and the log says why.
+//
+// On RADV (loose 1) the check departs from 10163 on purpose: a type is covered when some entry has a matrix of its
+// component type, scope, rows and columns in any of the three roles, whatever use the plan records, and conversions
+// are not judged at all. Our 8-bit float decode (tools/fsr4fi/fp8soft.py) declares u32 and f32 matrices in the B use,
+// which no RADV entry lists as BType, and AMD's own shaders convert B-use matrices to accumulator ones under
+// CooperativeMatrixConversionsNV, which the text of SPV_NV_cooperative_matrix2 does not allow (spirv-val refuses 45 of
+// the 195 shaders AMD's library recorded for it). What makes this right: RADV compiles and runs these modules
+// correctly although they break those rules. That rests on one driver build, RADV on an RX 7900 XTX (NAVI31) with Mesa
+// 26.3.1, which compiled and ran the passes, their frames compared with AMD's library's (docs/dkb-framegen.md); other
+// AMD chips and Mesa versions have not been checked. loose comes from the driver's id (runtime/vk_fsr4fi.c
+// device_needs), never from the pack, so nothing a pack says can turn it on.
+//
+// The case table for matrix types and conversions (tests/fsr4fi_plan_test.c checks each row, strict and loose):
+//   a type in the role of its own use, fixed or flexible     covered
+//   a type only in another role, fixed or flexible           strict: refused, naming the use; loose: covered
+//   an accumulator through CType or through ResultType       covered
+//   only a flexible entry of workgroup scope has it          refused
+//   CooperativeMatrixConversionsNV, its feature enabled      strict: refused; loose: covered
+//   CooperativeMatrixConversionsNV, its feature not enabled  refused by the capability line, which comes first
+//   nothing needed                                           covered
 
 // The device's features a capability can need (Fsr4fiDevice.feature).
 enum {
@@ -478,6 +494,8 @@ typedef struct {
     uint8_t feature[FSR4FI_FEATURES];   // 1: enabled when the device was made
     int flexible;                       // cooperativeMatrixFlexibleDimensions enabled
     uint32_t max_dimension;             // cooperativeMatrixFlexibleDimensionsMaxDimension, read with flexible
+    int loose;                          // 1 on RADV only, from the driver's id: matrix types in any role, conversions
+                                        // not judged (the comment above says why)
     int nentries, nflex;                // vkGetPhysicalDeviceCooperativeMatrix{Properties,FlexibleDimensions...}
     Fsr4fiEntry entry[FSR4FI_MAX_ENTRIES], flex[FSR4FI_MAX_ENTRIES];
 } Fsr4fiDevice;
@@ -515,13 +533,17 @@ static inline int fsr4fi_signed(uint32_t comp) { return comp >= 3 && comp <= 6; 
 static inline int fsr4fi_dim(uint32_t want, uint32_t have, int flexible) {
     return flexible ? have && want % have == 0 : want == have;
 }
-// Whether an entry has the plan's matrix type in any of its roles (the comment above says why not by use).
-static inline int fsr4fi_entry_has_matrix(const Fsr4fiEntry *e, int flexible, const Fsr4fiMatrix *x) {
+// Whether an entry has the plan's matrix type: strict, in the role of the use the plan records (A: AType, M x K; B:
+// BType, K x N; accumulator: CType or ResultType, M x N), and loose (RADV) in any of the three, whatever the use (the
+// comment above says why). A use the SPIR-V rule does not know has no role, so strict it is never covered.
+static inline int fsr4fi_entry_has_matrix(const Fsr4fiEntry *e, int flexible, const Fsr4fiMatrix *x, int loose) {
     if (e->scope != x->scope || (flexible && x->scope == FSR4FI_SCOPE_WORKGROUP)) return 0;
-    return (e->a == x->comp && fsr4fi_dim(x->rows, e->m, flexible) && fsr4fi_dim(x->cols, e->k, flexible)) ||
-           (e->b == x->comp && fsr4fi_dim(x->rows, e->k, flexible) && fsr4fi_dim(x->cols, e->n, flexible)) ||
-           ((e->c == x->comp || e->r == x->comp) && fsr4fi_dim(x->rows, e->m, flexible) &&
-            fsr4fi_dim(x->cols, e->n, flexible));
+    const int a = e->a == x->comp && fsr4fi_dim(x->rows, e->m, flexible) && fsr4fi_dim(x->cols, e->k, flexible);
+    const int b = e->b == x->comp && fsr4fi_dim(x->rows, e->k, flexible) && fsr4fi_dim(x->cols, e->n, flexible);
+    const int acc = (e->c == x->comp || e->r == x->comp) && fsr4fi_dim(x->rows, e->m, flexible) &&
+                    fsr4fi_dim(x->cols, e->n, flexible);
+    if (loose) return a || b || acc;
+    return x->use == 0 ? a : x->use == 1 ? b : x->use == 2 && acc;
 }
 // Whether an entry has the plan's multiply: the four types, the sizes, the scope, and exactly the operands the entry
 // asks for (a signedness bit for each signed type, the saturation bit when it saturates, nothing else).
@@ -548,15 +570,23 @@ static inline int fsr4fi_device_covers(const Fsr4fiPlan *p, const Fsr4fiDevice *
         if (any && !(any & have))
             return snprintf(err, 160, "the pack needs %s, and the device was made without %s", p->cap[i], needs), 0;
     }
+    // strict: the plan does not record its conversions, so a pack that converts cannot be judged and is refused (the
+    // comment above); after the loop, so a capability the device lacks is named first
+    for (int i = 0; !d->loose && i < p->ncaps; i++)
+        if (!strcmp(p->cap[i], "CooperativeMatrixConversionsNV"))
+            return snprintf(err, 160, "the pack converts between cooperative matrix types, which this build does not "
+                                      "judge and accepts on RADV only"), 0;
+    static const char *const as_use[] = {"as an A matrix", "as a B matrix", "as an accumulator matrix"};
     for (int i = 0; i < p->nmatrices; i++) {
         const Fsr4fiMatrix *x = &p->matrix[i];
         int ok = !d->flexible || (x->rows <= d->max_dimension && x->cols <= d->max_dimension);
         int found = 0;
-        for (int k = 0; ok && !found && k < nk; k++) found = fsr4fi_entry_has_matrix(&d->entry[k], 0, x);
-        for (int k = 0; ok && !found && k < nf; k++) found = fsr4fi_entry_has_matrix(&d->flex[k], 1, x);
+        for (int k = 0; ok && !found && k < nk; k++) found = fsr4fi_entry_has_matrix(&d->entry[k], 0, x, d->loose);
+        for (int k = 0; ok && !found && k < nf; k++) found = fsr4fi_entry_has_matrix(&d->flex[k], 1, x, d->loose);
         if (!found)
-            return snprintf(err, 160, "the device has no cooperative matrix of %s, %ux%u, scope %u, in any role%s",
+            return snprintf(err, 160, "the device has no cooperative matrix of %s, %ux%u, scope %u, %s%s",
                             fsr4fi_component_name(x->comp), x->rows, x->cols, x->scope,
+                            d->loose ? "in any role" : x->use <= 2 ? as_use[x->use] : "of an unknown use",
                             ok ? "" : ", or none that large"), 0;
     }
     for (int i = 0; i < p->nmuladds; i++) {

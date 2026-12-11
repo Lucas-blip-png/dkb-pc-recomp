@@ -359,9 +359,12 @@ static void cache_close(const char *folder, VkPipelineCache cache) {
 
 // What the device was made with, for fsr4fi_device_covers: the features (vk_device.c fills VkCtx.fsr4fi_has) and the
 // cooperative matrix property entries the driver lists. Entries past FSR4FI_MAX_ENTRIES are left out, which can only
-// refuse a pack, never pass one.
+// refuse a pack, never pass one. loose (matrix types in any role, conversions not judged) is the driver's id alone:
+// RADV is the one driver the passes were run on (fsr4fi_plan.h, above fsr4fi_device_covers), and nothing in a pack
+// can set it.
 static void device_needs(const VkCtx *c, Fsr4fiDevice *d) {
     memset(d, 0, sizeof *d);
+    d->loose = vk_caps.radv;
     d->feature[FSR4FI_F_MEMORY_MODEL] = c->fsr4fi_has.vulkan_memory_model;
     d->feature[FSR4FI_F_FLOAT16] = c->fsr4fi_has.float16;
     d->feature[FSR4FI_F_INT8] = c->fsr4fi_has.int8;
@@ -486,6 +489,10 @@ static int load(void) {
             rt_log("fsr4fi: RADV lists VK_NV_cooperative_matrix2, which has cooperativeMatrixConversions, only "
                    "when the game starts with radv_cooperative_matrix2_nv=true in its environment "
                    "(docs/dkb-framegen.md)");
+        if (!dev.loose)
+            rt_log("fsr4fi: AMD's passes have been run on RADV only: on this driver a pack's cooperative matrices "
+                   "must follow the Vulkan specification's rules, and a pack whose shaders convert between matrix "
+                   "types is refused (docs/dkb-framegen.md)");
         return 0;
     }
 

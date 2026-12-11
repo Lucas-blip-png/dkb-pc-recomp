@@ -5,7 +5,8 @@
 // The frame rule: every row of its case table, then random runs of frames against a reference that keeps the whole
 // history and decides each frame by looking back at it. What the shaders need against a device (fsr4fi_device_covers):
 // its case table, against RADV's entries on an RX 7900 XTX written out by hand, then random plans and devices against
-// a reference that loops over every entry and role, written plainly.
+// a reference that loops over every entry and role, written plainly; each both strict (matrix types by use and
+// conversions refused, as on every driver but RADV) and loose (as on RADV).
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -115,9 +116,11 @@ enum { F16 = 0, F32 = 1, S8 = 3, S16 = 4, S32 = 5, U8 = 7, U32 = 9, SUB = 3, WG 
 // every 8-bit integer A and B with a 32-bit integer accumulator (the saturating ones only with a signed accumulator),
 // then f16 x f16 + f16 and f16 x f16 + f32, all 16x16x16 at subgroup scope. nv: started with
 // radv_cooperative_matrix2_nv=true, which adds VK_NV_cooperative_matrix2: its conversions, and the same types as
-// flexible entries of granularity 16 up to 1024. No 8-bit float matrices on GFX11.
+// flexible entries of granularity 16 up to 1024. No 8-bit float matrices on GFX11. loose is 1, as
+// runtime/vk_fsr4fi.c device_needs sets it on RADV; a strict row sets it to 0 after this.
 static void radv(Fsr4fiDevice *d, int nv) {
     memset(d, 0, sizeof *d);
+    d->loose = 1;
     for (int f = 0; f < FSR4FI_FEATURES; f++) d->feature[f] = f != FSR4FI_F_FLOAT8_COOP;
     d->feature[FSR4FI_F_COOP_CONVERSIONS] = (uint8_t)nv;
     for (int as = 0; as < 2; as++)
@@ -158,7 +161,9 @@ static int verdict(const Fsr4fiPlan *p, const Fsr4fiDevice *d, const char *refus
 }
 
 // The reference: the Vulkan specification's capability table (vk.xml spirvcapability) written out again, and every
-// entry tried in every role, plainly.
+// entry tried in every role, plainly. Strict (loose 0), a role counts only for the use VUID 10163 gives it: AType and
+// MSize x KSize for the A use (0), BType and KSize x NSize for the B use (1), CType or ResultType and MSize x NSize for
+// the accumulator use (2); and a plan that lists CooperativeMatrixConversionsNV is refused whatever else it holds.
 static int ref_cap(const char *name, const Fsr4fiDevice *d) {
     static const struct { const char *name; int f[3]; } t[] = {
         {"Shader", {-2, -1, -1}}, {"ImageQuery", {-2, -1, -1}}, {"StorageImageExtendedFormats", {-2, -1, -1}},
@@ -188,9 +193,11 @@ static int ref_fits(uint32_t rows, uint32_t cols, uint32_t entry_rows, uint32_t 
     return entry_rows != 0 && entry_cols != 0 && rows % entry_rows == 0 && cols % entry_cols == 0;
 }
 static int ref_signed(uint32_t t) { return t == S8 || t == S16 || t == S32 || t == 6; }
-static int ref_covers(const Fsr4fiPlan *p, const Fsr4fiDevice *d) {
+static int ref_covers(const Fsr4fiPlan *p, const Fsr4fiDevice *d, int loose) {
     for (int i = 0; i < p->ncaps; i++)
         if (!ref_cap(p->cap[i], d)) return 0;
+    for (int i = 0; i < p->ncaps; i++)
+        if (!loose && !strcmp(p->cap[i], "CooperativeMatrixConversionsNV")) return 0;
     for (int i = 0; i < p->nmatrices; i++) {
         const Fsr4fiMatrix *x = &p->matrix[i];
         int found = 0;
@@ -199,10 +206,11 @@ static int ref_covers(const Fsr4fiPlan *p, const Fsr4fiDevice *d) {
             for (int k = 0; k < (list ? d->nflex : d->nentries); k++) {
                 const Fsr4fiEntry *e = list ? &d->flex[k] : &d->entry[k];
                 if (e->scope != x->scope || (list && x->scope == WG)) continue;
-                if (x->comp == e->a && ref_fits(x->rows, x->cols, e->m, e->k, list)) found = 1;   // role A
-                if (x->comp == e->b && ref_fits(x->rows, x->cols, e->k, e->n, list)) found = 1;   // role B
-                if (x->comp == e->c && ref_fits(x->rows, x->cols, e->m, e->n, list)) found = 1;   // role C
-                if (x->comp == e->r && ref_fits(x->rows, x->cols, e->m, e->n, list)) found = 1;   // the result
+                const int as_a = loose || x->use == 0, as_b = loose || x->use == 1, as_acc = loose || x->use == 2;
+                if (as_a && x->comp == e->a && ref_fits(x->rows, x->cols, e->m, e->k, list)) found = 1;     // A
+                if (as_b && x->comp == e->b && ref_fits(x->rows, x->cols, e->k, e->n, list)) found = 1;     // B
+                if (as_acc && x->comp == e->c && ref_fits(x->rows, x->cols, e->m, e->n, list)) found = 1;   // C
+                if (as_acc && x->comp == e->r && ref_fits(x->rows, x->cols, e->m, e->n, list)) found = 1;   // result
             }
         if (!found) return 0;
     }
@@ -849,11 +857,25 @@ int main(int argc, char **argv) {
             m += (size_t)snprintf(tested + m, sizeof tested - m, "%s\n", TESTED[i]);
         CHECK(fsr4fi_plan_parse(tested, m, &p, err) && p.ncaps == 14 && p.nmatrices == 7 && p.nmuladds == 1);
         radv(&d, 1);
-        NAMED(verdict(&p, &d, NULL), "the tested pack against RADV with radv_cooperative_matrix2_nv: covered");
-        radv(&d, 0);
-        NAMED(verdict(&p, &d, "needs CooperativeMatrixConversionsNV, and the device was made without "
-                              "cooperativeMatrixConversions of VK_NV_cooperative_matrix2"),
-              "the tested pack against RADV without radv_cooperative_matrix2_nv: refused, naming the conversions");
+        NAMED(verdict(&p, &d, NULL), "row 14: the tested pack against RADV with radv_cooperative_matrix2_nv: covered");
+        for (int loose = 0; loose < 2; loose++) {   // row 11: the capability line comes first, strict or loose
+            radv(&d, 0), d.loose = loose;
+            NAMED(verdict(&p, &d, "needs CooperativeMatrixConversionsNV, and the device was made without "
+                                  "cooperativeMatrixConversions of VK_NV_cooperative_matrix2"),
+                  "row 11: the tested pack against RADV without radv_cooperative_matrix2_nv: refused, naming it");
+        }
+        // row 13: the same pack and entries held to the specification's rules (every driver but RADV): refused for
+        // its conversions; and without them still refused, for its f32 B matrix, which no RADV entry has as BType
+        radv(&d, 1), d.loose = 0;
+        NAMED(verdict(&p, &d, "converts between cooperative matrix types"), "row 13: the tested pack, strict: refused");
+        for (int i = 0; i < p.ncaps; i++)
+            if (!strcmp(p.cap[i], "CooperativeMatrixConversionsNV")) strcpy(p.cap[i], p.cap[--p.ncaps]);
+        CHECK(p.ncaps == 13);
+        NAMED(verdict(&p, &d, "of f32, 16x16, scope 3, as a B matrix"),
+              "row 13: the tested pack without its conversions, strict: refused for its f32 B matrix");
+        d.loose = 1;
+        NAMED(verdict(&p, &d, NULL), "row 14: the tested pack without its conversions, loose: covered");
+        strcpy(p.cap[p.ncaps++], "CooperativeMatrixConversionsNV");
         // each capability's features off in turn (Int64Atomics has three, and the image one is also Int64ImageEXT's)
         static const struct { int off[3]; const char *name; } caps_off[] = {
             {{FSR4FI_F_MEMORY_MODEL, -1, -1}, "needs VulkanMemoryModel, and the device was made without "
@@ -894,15 +916,90 @@ int main(int argc, char **argv) {
         strcpy(need.cap[need.ncaps++], "SomethingNew");
         NAMED(verdict(&need, &d, "needs SomethingNew, which this build does not know"), "an unknown capability");
 
-        // The departure from VUID 10163 (fsr4fi_plan.h, above fsr4fi_device_covers): a matrix type is matched in any
-        // role, not by its use. Our 8-bit float decode's u32 and f32 matrices of the B use are covered because RADV
-        // lists u32 and f32 16x16 as accumulators.
-        radv(&d, 0);
-        need_reset("Shader"), need_matrix(U32, SUB, 16, 16, 1);
-        NAMED(verdict(&need, &d, NULL), "departure from 10163: matrix u32 3 16 16 b covered (u32 is an accumulator)");
-        need_reset("Shader"), need_matrix(F32, SUB, 16, 16, 1);
-        NAMED(verdict(&need, &d, NULL), "departure from 10163: matrix f32 3 16 16 b covered (f32 is an accumulator)");
+        // ---- matrix types and conversions, strict (loose 0: every driver but RADV) and loose (RADV): the case table
+        // above fsr4fi_device_covers in fsr4fi_plan.h, each row one check or more, named by its number.
+        static const char *const AS[] = {"as an A matrix", "as a B matrix", "as an accumulator matrix"};
+        // Rows 1 to 4: an entry whose three roles differ in type and in size (A u8 16x64, B s8 64x32, accumulator s32
+        // 16x32), then one with f16 in every role at those sizes, where the sizes alone tell the roles apart. A matrix
+        // declared with each use, of the type and size of each role: loose, covered in any role; strict, only in its
+        // own use's role, and the refusal names the use.
+        static const uint32_t SHAPE[3][2] = {{16, 64}, {64, 32}, {16, 32}};   // A: M x K, B: K x N, acc: M x N
+        static const uint32_t TYPE[3] = {U8, S8, S32};
+        for (int same = 0; same < 2; same++)
+            for (int loose = 0; loose < 2; loose++)
+                for (uint32_t use = 0; use < 3; use++)
+                    for (uint32_t role = 0; role < 3; role++) {
+                        memset(&d, 0, sizeof d);
+                        d.loose = loose;
+                        d.entry[d.nentries++] = same ? (Fsr4fiEntry){16, 32, 64, F16, F16, F16, F16, SUB, 0}
+                                                     : (Fsr4fiEntry){16, 32, 64, U8, S8, S32, S32, SUB, 0};
+                        need_reset(NULL);
+                        need_matrix(same ? F16 : TYPE[role], SUB, SHAPE[role][0], SHAPE[role][1], use);
+                        char name[120];
+                        snprintf(name, sizeof name, "row %d: %s, use %u, the %s and size of role %u",
+                                 loose ? (role == use ? 1 : 2) : (role == use ? 3 : 4), loose ? "loose" : "strict",
+                                 use, same ? "f16" : "type", role);
+                        NAMED(verdict(&need, &d, loose || role == use ? NULL : AS[use]), name);
+                    }
+        // Rows 3 and 5: an accumulator through CType, its ResultType another type, and through ResultType, its CType
+        // another type; a type in no role at all is refused either way
+        for (int loose = 0; loose < 2; loose++) {
+            memset(&d, 0, sizeof d);
+            d.loose = loose;
+            d.entry[d.nentries++] = (Fsr4fiEntry){16, 16, 16, U8, S8, S32, U32, SUB, 0};
+            need_reset(NULL), need_matrix(S32, SUB, 16, 16, 2);
+            NAMED(verdict(&need, &d, NULL), "row 5: an s32 accumulator through CType (ResultType u32): covered");
+            need_reset(NULL), need_matrix(U32, SUB, 16, 16, 2);
+            NAMED(verdict(&need, &d, NULL), "row 5: a u32 accumulator through ResultType (CType s32): covered");
+            need_reset(NULL), need_matrix(S16, SUB, 16, 16, 2);
+            NAMED(verdict(&need, &d, loose ? "of s16, 16x16, scope 3, in any role"
+                                           : "of s16, 16x16, scope 3, as an accumulator matrix"),
+                  "an s16 accumulator, in no role: refused, the message as strict or loose");
+        }
+        // Rows 6 and 7: a flexible entry only (granularities M 16, N 32, K 64; A u8, B s8, accumulator s32), a matrix
+        // of each role's type at twice its granularities: strict, covered only in its own use's role
+        for (int loose = 0; loose < 2; loose++)
+            for (uint32_t use = 0; use < 3; use++)
+                for (uint32_t role = 0; role < 3; role++) {
+                    memset(&d, 0, sizeof d);
+                    d.loose = loose, d.flexible = 1, d.max_dimension = 1024;
+                    d.flex[d.nflex++] = (Fsr4fiEntry){16, 32, 64, U8, S8, S32, S32, SUB, 0};
+                    need_reset(NULL), need_matrix(TYPE[role], SUB, 2 * SHAPE[role][0], 2 * SHAPE[role][1], use);
+                    char name[120];
+                    snprintf(name, sizeof name, "row %s: flexible, %s, use %u, the type and multiples of role %u",
+                             loose ? "6/7 loose" : role == use ? "6" : "7", loose ? "loose" : "strict", use, role);
+                    NAMED(verdict(&need, &d, loose || role == use ? NULL : AS[use]), name);
+                }
+        // and f16 in every role of the flexible entry: the multiples alone decide
+        memset(&d, 0, sizeof d);
+        d.flexible = 1, d.max_dimension = 1024;
+        d.flex[d.nflex++] = (Fsr4fiEntry){16, 32, 64, F16, F16, F16, F16, SUB, 0};
+        need_reset(NULL), need_matrix(F16, SUB, 32, 64, 0);
+        NAMED(verdict(&need, &d, NULL), "row 6: an f16 A matrix at multiples of M and K: covered");
+        need_reset(NULL), need_matrix(F16, SUB, 128, 32, 1);
+        NAMED(verdict(&need, &d, NULL), "row 6: an f16 B matrix at multiples of K and N: covered");
+        need_reset(NULL), need_matrix(F16, SUB, 16, 32, 0);
+        NAMED(verdict(&need, &d, "of f16, 16x32, scope 3, as an A matrix"),
+              "row 7: an f16 A matrix at multiples of the accumulator's granularities only: refused");
+        need_reset(NULL), need_matrix(F16, SUB, 16, 64, 1);
+        NAMED(verdict(&need, &d, "of f16, 16x64, scope 3, as a B matrix"),
+              "row 7: an f16 B matrix at multiples of the A granularities only: refused");
+        d.loose = 1;
+        NAMED(verdict(&need, &d, NULL), "loose: an f16 B matrix at multiples of the A granularities: covered");
+
+        // RADV's own entries (row 2 and row 4): our 8-bit float decode's u32 and f32 matrices of the B use are
+        // covered loose because RADV lists u32 and f32 16x16 as accumulators, and refused strict
+        for (int loose = 0; loose < 2; loose++) {
+            radv(&d, 0), d.loose = loose;
+            need_reset("Shader"), need_matrix(U32, SUB, 16, 16, 1);
+            NAMED(verdict(&need, &d, loose ? NULL : "of u32, 16x16, scope 3, as a B matrix"),
+                  "matrix u32 3 16 16 b against RADV: loose covered (u32 is an accumulator), strict refused");
+            need_reset("Shader"), need_matrix(F32, SUB, 16, 16, 1);
+            NAMED(verdict(&need, &d, loose ? NULL : "of f32, 16x16, scope 3, as a B matrix"),
+                  "matrix f32 3 16 16 b against RADV: loose covered (f32 is an accumulator), strict refused");
+        }
         // a component type in no role, and the right component at a size in no role
+        radv(&d, 0);
         need_reset("Shader"), need_matrix(S16, SUB, 16, 16, 2);
         NAMED(verdict(&need, &d, "no cooperative matrix of s16, 16x16, scope 3, in any role"), "s16 in no role");
         need_reset("Shader"), need_matrix(F16, SUB, 16, 32, 0);
@@ -911,32 +1008,67 @@ int main(int argc, char **argv) {
         NAMED(verdict(&need, &d, "of f16, 8x8"), "8x8 against 16-only entries: refused");
         radv(&d, 1);
         NAMED(verdict(&need, &d, "of f16, 8x8"), "8x8 against granularity 16: refused");
-        // f16 as an accumulator: in any role, the f16 x f16 + f32 entry has f16 16x16 (as A and B)
-        memset(&d, 0, sizeof d);
-        d.entry[d.nentries++] = (Fsr4fiEntry){16, 16, 16, F16, F16, F32, F32, SUB, 0};
-        need_reset(NULL), need_matrix(F16, SUB, 16, 16, 2);
-        NAMED(verdict(&need, &d, NULL), "departure from 10163: f16 acc with only f16 x f16 + f32: covered (as A)");
-        need_reset(NULL), need_matrix(F32, SUB, 16, 16, 0);
-        NAMED(verdict(&need, &d, NULL), "departure from 10163: f32 a with only f16 x f16 + f32: covered (as C)");
-        d.entry[0] = (Fsr4fiEntry){16, 16, 16, F16, F16, F16, F16, SUB, 0};
-        need_reset(NULL), need_matrix(F16, SUB, 16, 16, 2);
-        CHECK(verdict(&need, &d, NULL));
-        need_reset(NULL), need_matrix(F32, SUB, 16, 16, 0);
-        NAMED(verdict(&need, &d, "of f32, 16x16"), "f32 with only f16 x f16 + f16: refused");
+        // f16 as an accumulator and f32 as an A matrix against only f16 x f16 + f32: loose, covered in another role
+        // (row 2); strict, refused (row 4). Against only f16 x f16 + f16, f32 is in no role.
+        for (int loose = 0; loose < 2; loose++) {
+            memset(&d, 0, sizeof d);
+            d.loose = loose;
+            d.entry[d.nentries++] = (Fsr4fiEntry){16, 16, 16, F16, F16, F32, F32, SUB, 0};
+            need_reset(NULL), need_matrix(F16, SUB, 16, 16, 2);
+            NAMED(verdict(&need, &d, loose ? NULL : "of f16, 16x16, scope 3, as an accumulator matrix"),
+                  "an f16 accumulator with only f16 x f16 + f32: covered loose (as A), refused strict");
+            need_reset(NULL), need_matrix(F32, SUB, 16, 16, 0);
+            NAMED(verdict(&need, &d, loose ? NULL : "of f32, 16x16, scope 3, as an A matrix"),
+                  "an f32 A matrix with only f16 x f16 + f32: covered loose (as C), refused strict");
+            d.entry[0] = (Fsr4fiEntry){16, 16, 16, F16, F16, F16, F16, SUB, 0};
+            need_reset(NULL), need_matrix(F16, SUB, 16, 16, 2);
+            CHECK(verdict(&need, &d, NULL));
+            need_reset(NULL), need_matrix(F32, SUB, 16, 16, 0);
+            NAMED(verdict(&need, &d, "of f32, 16x16"), "f32 with only f16 x f16 + f16: refused");
+        }
         // scope: a subgroup-only device refuses workgroup; a fixed workgroup entry covers it, a flexible one never
         radv(&d, 1);
         need_reset(NULL), need_matrix(F16, WG, 16, 16, 0);
         NAMED(verdict(&need, &d, "scope 2"), "workgroup scope against subgroup entries: refused");
-        need_reset(NULL), need_muladd(F16, F16, F32, F32, 16, 16, 16, WG, 0);
-        NAMED(verdict(&need, &d, "scope 2"), "a workgroup multiply against subgroup entries: refused");
-        memset(&d, 0, sizeof d);
-        d.entry[d.nentries++] = (Fsr4fiEntry){16, 16, 16, F16, F16, F32, F32, WG, 0};
-        CHECK(verdict(&need, &d, NULL));
-        need_reset(NULL), need_matrix(F16, WG, 16, 16, 0);
-        CHECK(verdict(&need, &d, NULL));
-        d.nentries = 0, d.flexible = 1, d.max_dimension = 1024;
-        d.flex[d.nflex++] = (Fsr4fiEntry){16, 16, 16, F16, F16, F32, F32, WG, 0};
-        NAMED(verdict(&need, &d, "scope 2"), "a flexible workgroup entry (its invocation count unknown): refused");
+        for (int loose = 0; loose < 2; loose++) {
+            radv(&d, 1), d.loose = loose;
+            need_reset(NULL), need_muladd(F16, F16, F32, F32, 16, 16, 16, WG, 0);
+            NAMED(verdict(&need, &d, "scope 2"), "a workgroup multiply against subgroup entries: refused");
+            memset(&d, 0, sizeof d);
+            d.loose = loose;
+            d.entry[d.nentries++] = (Fsr4fiEntry){16, 16, 16, F16, F16, F32, F32, WG, 0};
+            CHECK(verdict(&need, &d, NULL));
+            need_reset(NULL), need_matrix(F16, WG, 16, 16, 0);
+            CHECK(verdict(&need, &d, NULL));
+            d.nentries = 0, d.flexible = 1, d.max_dimension = 1024;
+            d.flex[d.nflex++] = (Fsr4fiEntry){16, 16, 16, F16, F16, F32, F32, WG, 0};
+            NAMED(verdict(&need, &d, "scope 2"),
+                  "row 8: a flexible workgroup entry only (its invocation count unknown): refused, strict or loose");
+        }
+        // Rows 9 to 12: conversions, and a plan that needs nothing
+        for (int loose = 0; loose < 2; loose++) {
+            radv(&d, 1), d.loose = loose;
+            need_reset("CooperativeMatrixConversionsNV"), need_matrix(F16, SUB, 16, 16, 0);
+            NAMED(verdict(&need, &d, loose ? NULL : "converts between cooperative matrix types"),
+                  loose ? "row 10: conversions, loose, the feature on: covered"
+                        : "row 9: conversions, strict, the feature on, every type there by use: refused");
+            need_reset("CooperativeMatrixConversionsNV");   // the capability alone
+            NAMED(verdict(&need, &d, loose ? NULL : "converts between cooperative matrix types"),
+                  loose ? "row 10: the conversions capability alone, loose: covered"
+                        : "row 9: the conversions capability alone, strict: refused");
+            strcpy(need.cap[need.ncaps++], "Float8CooperativeMatrixEXT");   // GFX11 has no 8-bit float matrices
+            NAMED(verdict(&need, &d, "needs Float8CooperativeMatrixEXT, and the device was made without"),
+                  "every capability line comes before the conversions refusal");
+            radv(&d, 0), d.loose = loose;
+            need_reset("CooperativeMatrixConversionsNV"), need_matrix(F16, SUB, 16, 16, 0);
+            NAMED(verdict(&need, &d, "needs CooperativeMatrixConversionsNV, and the device was made without"),
+                  "row 11: conversions with the feature off: refused by the capability line, strict or loose");
+            need_reset(NULL);
+            NAMED(verdict(&need, &d, NULL), "row 12: a plan that needs nothing, against RADV: covered");
+            memset(&d, 0, sizeof d);
+            d.loose = loose;
+            NAMED(verdict(&need, &d, NULL), "row 12: a plan that needs nothing, against a device without any: covered");
+        }
         // the multiplies: types, signedness operands, saturation, scope
         radv(&d, 0);
         need_reset(NULL), need_muladd(U8, U8, S32, S32, 16, 16, 16, SUB, 4 | 8);
@@ -1008,7 +1140,7 @@ int main(int argc, char **argv) {
             "Float8EXT", "Unknown"};
         static const uint32_t COMPS[] = {F16, F32, S8, S16, S32, U8, U32};
         static const uint32_t SIZES[] = {8, 16, 24, 32, 64, 2048};
-        int agree = 0, covered = 0, refused_n = 0;
+        int agree = 0, disagree = 0, covered[2] = {0, 0}, refused_n[2] = {0, 0};
         for (int run = 0; run < 5000; run++) {
             memset(&d, 0, sizeof d);
             for (int f = 0; f < FSR4FI_FEATURES; f++) d.feature[f] = rnd(10) < 9;
@@ -1036,12 +1168,13 @@ int main(int argc, char **argv) {
                 const int from = d.nentries + d.nflex > 0 && rnd(4);
                 const Fsr4fiEntry *e = !from ? NULL : rnd(2) && d.nflex ? &d.flex[rnd((uint32_t)d.nflex)]
                                        : d.nentries ? &d.entry[rnd((uint32_t)d.nentries)] : &d.flex[0];
-                if (e) {   // one of an entry's roles, its sizes now and then doubled
-                    const uint32_t role = rnd(4), x = rnd(3) ? 1 : 2;
+                if (e) {   // one of an entry's roles, its sizes now and then doubled, mostly declared with its own use
+                    const uint32_t role = rnd(4), x = rnd(3) ? 1 : 2, own = role < 2 ? role : 2;
                     const uint32_t comp = role == 0 ? e->a : role == 1 ? e->b : role == 2 ? e->c : e->r;
                     const uint32_t rows = (role == 1 ? e->k : e->m) * x, cols = (role == 0 ? e->k : e->n) * x;
+                    const uint32_t use = rnd(3) ? own : rnd(3);
                     need_matrix(comp, rnd(8) ? e->scope : SUB + WG - e->scope, rows ? rows : 16, cols ? cols : 16,
-                                rnd(3));
+                                use);
                 } else {
                     need_matrix(COMPS[rnd(7)], rnd(4) ? SUB : WG, SIZES[rnd(6)], SIZES[rnd(6)], rnd(3));
                 }
@@ -1063,14 +1196,21 @@ int main(int argc, char **argv) {
                                 SIZES[rnd(6)], SIZES[rnd(6)], rnd(4) ? SUB : WG, rnd(32));
                 }
             }
-            char e2[160];
-            const int got = fsr4fi_device_covers(&need, &d, e2), want = ref_covers(&need, &d);
-            agree += got == want, covered += want, refused_n += !want;
-            if (got != want && run - agree < 5) printf("  random %d: %d, the reference %d (%s)\n", run, got, want, e2);
+            for (int loose = 0; loose < 2; loose++) {   // the same plan and device, strict and loose
+                char e2[160];
+                d.loose = loose;
+                const int got = fsr4fi_device_covers(&need, &d, e2), want = ref_covers(&need, &d, loose);
+                agree += got == want, covered[loose] += want, refused_n[loose] += !want;
+                if (got != want && disagree++ < 5)
+                    printf("  random %d, loose %d: %d, the reference %d (%s)\n", run, loose, got, want, e2);
+            }
         }
-        CHECK(agree == 5000);
-        CHECK(covered > 500 && refused_n > 500);   // both answers come up often enough to test
-        printf("  device covers: 5000 random plans, %d covered, %d refused\n", covered, refused_n);
+        CHECK(agree == 10000);
+        for (int loose = 0; loose < 2; loose++)   // both answers come up often enough to test, strict and loose
+            NAMED(covered[loose] > 500 && refused_n[loose] > 500,
+                  loose ? "random, loose: both answers often" : "random, strict: both answers often");
+        printf("  device covers: 5000 random plans, strict %d covered and %d refused, loose %d and %d\n", covered[0],
+               refused_n[0], covered[1], refused_n[1]);
     }
 
     // ---- which plan the game takes: the case table of fsr4fi_plan.h, one check per row
