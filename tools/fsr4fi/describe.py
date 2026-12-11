@@ -34,7 +34,10 @@ import halfimage_rewrite     # noqa: E402
 import i64tex_rewrite        # noqa: E402
 import mkpack                # noqa: E402
 
-VERSION = 1
+# 2: the pack has AMD-LICENSE.txt, plans of version 2 (mkpack.VERSION) and shaders without the unused 8-bit float
+# declaration, so a description's pack hashes from before do not fit. Raise it with every change to what mkpack's
+# writer puts in a pack: static.py then refuses an older description by its version, not by a file's hash.
+VERSION = 2
 # The words of a list line that may differ between output sizes, by its first word: a dispatch's grid, a copy's extent.
 SLOTS = {"dispatch": (2, 3, 4), "copy": (3, 4)}
 REWRITE_ERRORS = (mkpack.PackError, fp8rewrite.RewriteError, i64tex_rewrite.RewriteError,

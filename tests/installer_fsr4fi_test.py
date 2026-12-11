@@ -1075,7 +1075,7 @@ class ChoiceTest(unittest.TestCase):
             self.assertTrue(0 <= part['offset'] and part['offset'] + part['length'] <= desc['dll']['size'])
             self.assertRegex(part['sha256'], '^[0-9a-f]{64}$')
             end = max(end, part['offset'] + part['length'])
-        names = {'weights.bin', 'i12.bin'} | {'p%03d.spv' % int(n) for n in desc['pipelines']}
+        names = {'weights.bin', 'i12.bin', 'AMD-LICENSE.txt'} | {'p%03d.spv' % int(n) for n in desc['pipelines']}
         for size in desc['sizes']:
             lists = describe.lists_for(desc, describe.parse_size(size))   # raises unless every slot has a value
             self.assertEqual([len(x) for x in lists], [len(x) for x in desc['lists']])

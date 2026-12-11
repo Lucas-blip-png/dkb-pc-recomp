@@ -112,6 +112,9 @@ def main():
             one = t / ('one%dx%d' % s)
             static.make(str(dll), desc, str(one), sizes=[s])
             check('%dx%d alone: the recording\'s pack exactly' % s, files(one) == want, sorted(files(one)))
+        # AMD's notice (mkpack.AMD_NOTICE) goes with the parts of AMD's file, as in a pack made from a recording
+        check('static pack: AMD-LICENSE.txt with AMD\'s notice',
+              got.get('AMD-LICENSE.txt', b'').decode('utf-8').endswith(fx.pack_test.mkpack.AMD_NOTICE + '\n'))
         check('static pack: shared files once, a plan and a tensor block per size', set(got) == set(shared) | {
             n for s in sizes for n in mkpack.sized_names(s)}, sorted(got))
         check('sizes as text', files(t / 'one1920x1080') == (static.make(str(dll), desc, str(t / 'text'),

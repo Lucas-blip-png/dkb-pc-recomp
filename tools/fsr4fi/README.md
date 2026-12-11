@@ -2,9 +2,9 @@
 
 `runtime/vk_fsr4fi.c` makes the in-between frame with the passes of AMD's ML frame generation (Frame Generation
 4.0.2). Nothing of AMD's is in this repository: the passes, their weights and their order come from a **pack** made on
-your own machine from your own copy of AMD's library, and the pack stays under `build/`. `frame_gen_by = fsr4` is
-developer-only, in neither the menu nor `dkb.ini.example`: the host that records AMD's library is not in this
-repository, so nobody can make a pack from the repository alone yet, and a pack someone else made must never be used.
+your own machine from your own copy of AMD's library, and the pack stays under `build/`. The game's menu offers
+`frame_gen_by = fsr4` off Windows, where DKB's setup makes the pack from AMD's DLL file with `static.py` (below). A pack
+is code for the GPU: never use one someone else made.
 
 - `mkpack.py <recording> <pack folder> [--hudless <recording>] [--sized]` makes the pack from a recording of the
   library at one output size. It refuses a recording that breaks what the runtime assumes (see its header). `--sized`
@@ -42,8 +42,8 @@ The description of AMD's FidelityFX SDK v2.4.0 file (`desc/fg-d002dabff8c5.json`
 SHA-256) is in this repository, made from recordings at the eleven output sizes setup offers (1280x720,
 1280x800, 1600x900, 1920x1080, 1920x1200, 2560x1080, 2560x1440, 2560x1600, 3440x1440, 3840x1600, 3840x2160). At each
 of them the pack `static.py` made from the DLL file was byte for byte the pack `mkpack.py --sized` made from the
-recording at that size (199 files), and at 2560x1440 equal to the pack made before this change but for the names of
-the plan and the tensor block and the plan's tensor line.
+recording at that size (200 files; checked again after the pack gained `AMD-LICENSE.txt` and the lists of what its
+shaders need, for which the description was written again).
 
 ## The recording
 
