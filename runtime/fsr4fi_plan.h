@@ -505,4 +505,23 @@ static inline Fsr4fiStep fsr4fi_step(Fsr4fiSeq *s, int ready, int size_ok, int u
     return r;
 }
 
+// ---- the staging buffers of the weights and the image data
+//
+// The weights and the one image with content wait in two mapped buffers until the first recorded frame copies them in
+// (vk_fsr4fi.c upload). They are freed when the next frame is recorded, the copy being done by then: the assumption is
+// that vk_framegen.c record waits for the fence of everything it submitted (finish_parts, then the wait on S.fence)
+// before it records a frame again, and that the command buffer holding the copy is never dropped unsubmitted (it is
+// part 0, record's own S.cb, submitted at once; free_images drops only the later parts, and a failed submit turns
+// frame generation off for the run). `dropped` is for a caller that can drop that command buffer: the copy did not
+// happen, so it waits again, and a frame recorded in the same step records the copy anew (the drop is taken first).
+// Waiting: the copy is to be recorded; in flight: recorded, maybe not done; freed: done and the buffers gone, for good.
+// tests/fsr4fi_plan_test.c runs every (state, recording, dropped).
+enum { FSR4FI_STAGE_WAITING, FSR4FI_STAGE_IN_FLIGHT, FSR4FI_STAGE_FREED };
+static inline int fsr4fi_stage_next(int state, int recording, int dropped) {
+    if (dropped && state == FSR4FI_STAGE_IN_FLIGHT) state = FSR4FI_STAGE_WAITING;
+    if (recording && state != FSR4FI_STAGE_FREED)
+        state = state == FSR4FI_STAGE_WAITING ? FSR4FI_STAGE_IN_FLIGHT : FSR4FI_STAGE_FREED;
+    return state;
+}
+
 #endif

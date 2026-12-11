@@ -500,6 +500,35 @@ int main(int argc, char **argv) {
         }
         fsr4fi_plan_free(&p);
     }
+    {   // the staging buffers (fsr4fi_stage_next): every (state, recording, dropped), one row each
+        enum { W = FSR4FI_STAGE_WAITING, F = FSR4FI_STAGE_IN_FLIGHT, X = FSR4FI_STAGE_FREED };
+        static const int rows[][4] = {   // state, recording, dropped -> next
+            {W, 0, 0, W}, {W, 0, 1, W},   // nothing recorded: the copy still waits; nothing in flight to drop
+            {W, 1, 0, F}, {W, 1, 1, F},   // a frame recorded: the copy goes into it
+            {F, 0, 0, F},                 // no frame: the copy may not be done, so the buffers stay
+            {F, 0, 1, W},                 // the buffer with the copy was dropped: it waits for the next frame
+            {F, 1, 0, X},                 // the next frame: the copy is done, the buffers go
+            {F, 1, 1, F},                 // dropped, then a frame in the same step: the copy is recorded anew
+            {X, 0, 0, X}, {X, 0, 1, X}, {X, 1, 0, X}, {X, 1, 1, X},   // freed for good
+        };
+        for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+            const int got = fsr4fi_stage_next(rows[i][0], rows[i][1], rows[i][2]);
+            CHECK(got == rows[i][3]);
+            if (got != rows[i][3])
+                printf("  stage %d, recording %d, dropped %d: %d, expected %d\n", rows[i][0], rows[i][1], rows[i][2],
+                       got, rows[i][3]);
+        }
+        // as vk_fsr4fi_generate runs it (recording, never dropped): the copy is recorded in the first frame only, and
+        // the buffers are freed at the second and never touched again
+        int state = W, copies = 0, frees = 0;
+        for (int frame = 0; frame < 5; frame++) {
+            const int next = fsr4fi_stage_next(state, 1, 0);
+            copies += state == W, frees += next == X && state == F;
+            CHECK(frame == 0 ? next == F : next == X);
+            state = next;
+        }
+        CHECK(copies == 1 && frees == 1);
+    }
     printf("fsr4fi plan: %d checks, %d failures, %d written plans read\n", checks, fails, argc - 1);
     return fails != 0;
 }

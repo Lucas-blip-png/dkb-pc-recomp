@@ -64,7 +64,9 @@ static struct {
     int cancel;                 // atomic: the device is going, the worker stops between pipelines
     PlatThread *worker;
     PFN_vkCmdPushDescriptorSetKHR push;
-    int uploaded;               // the images are in GENERAL and cleared, the weights and the image data copied in
+    // FSR4FI_STAGE_*: whether the images are in GENERAL and cleared and the weights and the image data copied in from
+    // their staging buffers (upload), and whether those buffers were freed (fsr4fi_plan.h fsr4fi_stage_next)
+    int stage;
     Fsr4fiSeq seq;
     Fsr4fiCam cam;              // the camera step of the frame recorded before, for the passes' second matrix
     unsigned said;              // one log line per reason a frame was left to the built-in interpolation
@@ -405,7 +407,8 @@ static int load(void) {
         if (p->image[i].present && p->image[i].picture)
             L.have_pq = make_image(&L.image_pq[i], (VkFormat)FSR4FI_PICTURE_FORMAT_PQ, p->image[i].w, p->image[i].h);
 
-    // The weights and the one image with content wait in mapped buffers; the first recorded frame copies them in.
+    // The weights and the one image with content wait in mapped buffers; the first recorded frame copies them in, and
+    // the next one frees them (vk_fsr4fi_generate, fsr4fi_stage_next).
     const VkBufferUsageFlags work = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     if (!make_buffer(&L.scratch, p->scratch_bytes, work, 0) || !make_buffer(&L.weights, p->weights_bytes, work, 0) ||
         !make_buffer(&L.weights_stage, p->weights_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, 1))
@@ -481,8 +484,8 @@ static void full_barrier(VkCommandBuffer cb) {
     vkCmdPipelineBarrier2(cb, &di);
 }
 
-// The plan's images to GENERAL and zero, the scratch buffer zero, the weights and the image data copied in: once,
-// in the first recorded frame's command buffer.
+// The plan's images to GENERAL and zero, the scratch buffer zero, the weights and the image data copied in from their
+// staging buffers: once, in the first recorded frame's command buffer (fsr4fi_stage_next says when).
 static void upload(VkCommandBuffer cb) {
     const Fsr4fiPlan *p = &L.plan;
     const VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -710,10 +713,20 @@ int vk_fsr4fi_generate(VkCommandBuffer cb, const VkFiInputs *in, VkFormat pictur
     if (!step.record) return 0;
 
     const Fsr4fiPlan *p = &L.plan;
-    if (!G.uploaded) {
-        G.uploaded = 1;
-        upload(cb);
+    // The copy from the staging buffers goes into the first recorded frame; at the next one it is done, since
+    // vk_framegen.c record waited for the fence of everything it submitted before calling here, and the two buffers
+    // go. dropped is 0: the command buffer the copy is in (cb, record's S.cb) is always submitted (fsr4fi_stage_next).
+    const int stage = fsr4fi_stage_next(G.stage, 1, 0);
+    if (G.stage == FSR4FI_STAGE_WAITING) upload(cb);
+    if (stage == FSR4FI_STAGE_FREED && G.stage == FSR4FI_STAGE_IN_FLIGHT) {
+        VkCtx *c = vk_ctx();
+        Buf *const stages[] = {&L.weights_stage, &L.data_stage};
+        for (int i = 0; i < 2; i++) {
+            if (stages[i]->buffer) vmaDestroyBuffer(c->vma, stages[i]->buffer, stages[i]->alloc);
+            memset(stages[i], 0, sizeof *stages[i]);   // destroy_loaded skips a null buffer
+        }
     }
+    G.stage = stage;
     const Fsr4fiFrame f = {.render_w = in->render_width, .render_h = in->render_height, .out_w = width, .out_h = height,
                            .reset = step.reset, .has_hudless = hudless != VK_NULL_HANDLE,
                            .count = (uint32_t)step.count,
