@@ -200,7 +200,8 @@
 # dlss, fsr3 and fsr4 below replace it. bilinear is also the older spelling of window_filter = linear, honoured only
 # while window_filter is not set. Changes while the game runs take effect at once.
 # upscaler = dlss (experimental, NVIDIA RTX only, read at start) also replaces the game's own upscaler with NVIDIA DLSS
-# and leaves the window to window_filter; it needs nvngx_dlss.dll next to dkb.exe (docs/dkb-dlss.md) and falls back to the
+# and leaves the window to window_filter; it needs the DLSS model next to the game (nvngx_dlss.dll on Windows,
+# libnvidia-ngx-dlss.so.<version> on Linux, docs/dkb-dlss.md) and falls back to the
 # game's upscaler, with a "dlss:" line in the log, when anything is missing.
 # upscaler = fsr3 (experimental, any GPU with push descriptors and extended storage formats, read each frame) does the same
 # with AMD FSR 3.1's temporal upscaler, from the same jitter, scene depth and camera motion DLSS gets; frames without a scene

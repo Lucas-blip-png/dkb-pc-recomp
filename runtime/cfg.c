@@ -21,6 +21,11 @@
 extern char **environ;
 #define ENV_LIST environ
 #endif
+#ifdef __linux__
+#include <dlfcn.h>
+
+#include "ngx_model.h"
+#endif
 
 #define PREFIX "DKB_"
 #define PREFIX_LEN 4
@@ -459,8 +464,9 @@ int vk_driver_env_apply(void) { return 0; }
 // A NULL cell leaves the key at the built-in default. On Bananza OUTPUT_RES is the game's virtual display (built-in
 // 2880x1620); the game draws its 3D smaller and upscales it unless SCENE_RES = full (level 4: DLAA with DLSS). No
 // frame limit here: below or above 60 it needs the experimental real-time step (frame_rate.c frame_limit_live).
-// "dlss|fsr3" is DLSS in the Windows build on an NVIDIA GPU with nvngx_dlss.dll next to dkb.exe, FSR 3.1
-// otherwise (cfg_preset_resolve). Not applied under a device profile, which has its own table.
+// "dlss|fsr3" is DLSS in the Windows and Linux builds on an NVIDIA GPU with its model next to the executable
+// (nvngx_dlss.dll, libnvidia-ngx-dlss.so.<version>), FSR 3.1 otherwise (cfg_preset_resolve). Not applied under a
+// device profile, which has its own table.
 static const struct { const char *key, *level[5]; } PRESETS[] = {
     {"OUTPUT_RES", {"1280x720", "1920x1080", NULL, "2560x1440", "3840x2160"}},
     {"SCENE_RES", {"auto", "auto", "auto", "full", "auto"}},
@@ -504,7 +510,8 @@ void cfg_preset_resolve(void) {
     if (probe) vk_driver_env_apply();
     if (probe) ok = vk_hw_probe(&vram, &integrated, &nvidia);   // the Vulkan device is not up yet here
     preset_nvidia = CFG_HAS_DLSS && nvidia;
-    if (preset_nvidia) {   // DLSS only with its model next to dkb.exe, where vk_dlss.c init looks for it
+    if (preset_nvidia) {   // DLSS only with its model next to the executable, where vk_dlss.c init looks for it
+#ifdef _WIN32
         char path[1024] = "";
         char *cut = plat_exe_path(path, sizeof path - 16) ? strrchr(path, '\\') : NULL;
         if (!cut) cut = strrchr(path, '/');
@@ -512,6 +519,14 @@ void cfg_preset_resolve(void) {
         if (cut) strcpy(cut + 1, "nvngx_dlss.dll"), f = fopen(path, "rb");
         if (f) fclose(f);
         else preset_nvidia = 0;
+#elif defined(__linux__)
+        // and with the NGX core of the proprietary driver: NVK and nouveau report an NVIDIA GPU too, but have none,
+        // and there DLSS would leave the game's own upscaler running where FSR 3.1 could.
+        char path[PLAT_PATH_MAX + 64];
+        void *core = ngx_model_path("dlss", path, sizeof path) ? dlopen("libnvidia-ngx.so.1", RTLD_LAZY | RTLD_LOCAL) : NULL;
+        if (core) dlclose(core);
+        else preset_nvidia = 0;
+#endif
     }
     if (recommended) {
         float used, total, proc;
