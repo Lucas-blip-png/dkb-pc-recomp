@@ -688,7 +688,7 @@ uint32_t vk_texture_epoch(void);                    // the write-watch snapshot 
 VkSampler vk_sampler_by_id(const dpool_ref *pool, int id);
 VkSampler vk_sampler_for(const samp_par *s);        // cached by content
 int vk_sampler_params(const dpool_ref *pool, int id, samp_par *out);
-// DLSS in place of the game's upscaler (vk_dlss.c, upscaler = dlss, experimental, NVIDIA on Windows). vk_dlss_wanted:
+// DLSS in place of the game's upscaler (vk_dlss.c, upscaler = dlss, experimental, NVIDIA on Windows and Linux). vk_dlss_wanted:
 // the setting asks for it and nothing has failed yet. vk_dlss_instance_exts / vk_dlss_device_exts: the extensions NVIDIA
 // NGX asks for (at most max into out; the instance call loads the NGX core first). vk_dlss_record: DLSS of in (sampled,
 // GENERAL) into out (storage, GENERAL), recorded into cb, the replay's command buffer, behind the caller's full barrier;

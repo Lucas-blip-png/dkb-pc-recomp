@@ -457,7 +457,7 @@ evolis-game's low-spec fork) is a table of its own for an integrated GPU, see [d
 
 On Bananza `output_res` is the game's virtual display (built-in 2880x1620); under `scene_res = auto` the game draws the
 3D smaller and upscales it (at the built-in output on update 3.2.0, `dkb.log` says `dlss: Quality 1280x720 -> 1920x1080`).
-The Windows build picks DLSS on an NVIDIA GPU with `nvngx_dlss.dll` next to `dkb.exe`. Other configurations use FSR 3.1.
+The Windows build picks DLSS on an NVIDIA GPU with `nvngx_dlss.dll` next to `dkb.exe`, the Linux build on an NVIDIA GPU with the proprietary driver and `libnvidia-ngx-dlss.so.<version>` next to `dkb` ([dkb-dlss.md](dkb-dlss.md)). Other configurations use FSR 3.1.
 
 | Level | Output | Scene | Upscaler | ASTC to BC3 | Frame generation | Aimed at |
 | - | - | - | - | - | - | - |
@@ -478,8 +478,9 @@ switches it. `game_upscaler` (`vk_exec_draw.c`) keeps its rule that the output i
 equal-size dispatch of the same shape is also any post-process pass; only while the set is on does it take an
 equal-size dispatch, and only one issued from the wrapper main f_7000325f30 (the return address 0x7000325fc4 on 3.2.0,
 `dkb_wide.c` `dkb_native_aa_issued_by`). The three upscalers accept equal sizes: `vk_fsr3.c` and `vk_fsr4.c` check only
-that the input is not larger than the output, and `vk_dlss.c` names a scale under 1.1 DLAA. FSR 4 and DLSS are
-Windows only, and FSR 3.1 runs elsewhere. The default upscaler (`fsr`, the game's own) and `bilinear` leave `full` as
+that the input is not larger than the output, and `vk_dlss.c` names a scale under 1.1 DLAA. DLSS runs on
+an NVIDIA GPU on Windows and Linux, FSR 4 where AMD's library is (Windows) or a Vulkan FSR 4 build (Linux,
+[dkb-dlss.md](dkb-dlss.md), "FSR 4"), and FSR 3.1 runs anywhere. The default upscaler (`fsr`, the game's own) and `bilinear` leave `full` as
 it was, and 1.0.0 has no `dkbnative` set (no addresses for it yet), so `full` stays as before there. A run with it
 has `Bananza resolution: native anti-aliasing on (fsr4 with the 3D at the output size: ...)` in `dkb.log`, then
 `upscaler: compute shader ... is taken for the game's upscaler by its images (WxH -> WxH: the same size, native
