@@ -814,6 +814,89 @@ class BareFolderTest(DropIn):
         self.assertTrue(all(describe.pack_hash(n, d) == self.desc['pack'][n] for n, d in made.items()))
         self.assertEqual(self.prepare()[0], 'foreign')                 # as the message says: left alone from now on
 
+    def install(self, record=None):
+        """Sets the folder up after the pack was made: a dkb-install.json with another step's record and this step's
+        record (without files unless given), as a setup with the box unticked leaves it."""
+        state = b.statefile.empty('r1')
+        state['steps']['other'] = {'key': 'o', 'release': 'r1'}
+        state['steps']['dkb_fsr4fi'] = record if record is not None else {'key': 'k', 'release': 'r1', 'pack': False}
+        b.statefile.save(self.dest, state, b.STATE)
+        return state
+
+    def test_row_11_record_moves_into_the_install(self):
+        self.made()
+        mark = self.mark()
+        state = self.install()
+        pack = {k: v for k, v in self.tree().items() if not k.endswith(fsr4fi.MARK) and k != b.STATE}
+        self.assertEqual(self.prepare()[0], 'ready')
+        saved = b.statefile.load(self.dest, b.STATE)
+        self.assertEqual(saved['steps']['dkb_fsr4fi'], {'key': 'k', 'release': 'r1', 'pack': False, **mark})
+        self.assertEqual(saved['steps']['other'], state['steps']['other'])
+        self.assertFalse(os.path.lexists(self.mark_path()))           # one place holds the record
+        self.assertEqual({k: v for k, v in self.tree().items() if k != b.STATE}, pack)
+        before, self.hashed = self.tree(), []
+        self.assertEqual(self.prepare()[0], 'ready')                    # a second call: nothing written
+        self.assertEqual((self.tree(), self.hashed), (before, []))
+
+    def test_row_12_made_again_into_the_install(self):
+        self.made()
+        pack = {k: v for k, v in self.pack().items() if k != fsr4fi.MARK}
+        self.install()
+        weights = self.dest / fsr4fi.PACK / 'weights.bin'
+        weights.write_bytes(weights.read_bytes() + b'!')
+        self.assertEqual(self.prepare()[0], 'made')
+        self.assertEqual(self.pack(), pack)                             # no mark in the new folder
+        rec = b.statefile.load(self.dest, b.STATE)['steps']['dkb_fsr4fi']
+        self.assertEqual((rec['key'], rec['pack'], rec['files']), ('k', False, {n: len(d) for n, d in pack.items()}))
+        self.assertEqual(rec['made'], fsr4fi.made(ROOT / 'tools'))
+
+    def test_row_13_the_install_record_wins(self):
+        self.made()
+        mark = self.mark()
+        self.install(dict(mark, key='k', pack=False))
+        other = dict(mark, files={n: size + 1 for n, size in mark['files'].items()})
+        self.mark_path().write_text(json.dumps(other))
+        calls, before = self.make_calls(), self.tree()
+        self.assertEqual(fsr4fi.read_mark(self.dest), other)
+        self.assertEqual(self.prepare()[0], 'ready')                    # the mark's sizes would make it again
+        self.assertEqual((self.tree(), calls), (before, []))
+
+    def step(self, choice):
+        """A setup run of the step through the installer's runner (Fsr4fiStepTest.setup): (result, warnings, state)."""
+        result, events, state = Fsr4fiStepTest.setup(self, choice)
+        return result, Fsr4fiStepTest.warnings(self, events), state
+
+    def test_row_14_setup_takes_the_pack_as_its_own(self):
+        for first in ('accept', 'off'):
+            with self.subTest(first=first):
+                self.made()
+                mark = self.mark()
+                self.install()
+                if first == 'off':    # unticked: the step keeps the mark's record in dkb-install.json
+                    before = self.tree()
+                    result, warnings, state = self.step('off')
+                    self.assertEqual((result, warnings), ('ok', []))
+                    self.assertEqual({k: state['steps']['dkb_fsr4fi'][k] for k in fsr4fi.KEPT}, mark)
+                    self.assertEqual({k: v for k, v in self.tree().items() if k != b.STATE},
+                                     {k: v for k, v in before.items() if k != b.STATE})
+                result, warnings, state = self.step('accept')
+                self.assertEqual((result, warnings), ('ok', []))
+                rec = state['steps']['dkb_fsr4fi']
+                self.assertTrue(rec['pack'])
+                self.assertEqual(set(self.pack()), set(self.desc['pack']))   # made again: no mark in it
+                self.assertEqual(rec['files'], {n: len(d) for n, d in self.pack().items()})
+
+    def test_row_15_setup_leaves_a_hand_made_pack(self):
+        self.bare()
+        self.install()
+        (self.dest / fsr4fi.PACK).mkdir()
+        (self.dest / fsr4fi.PACK / 'plan.txt').write_text('a pack made from a recording\n')
+        before = self.pack()
+        result, warnings, state = self.step('accept')
+        self.assertEqual((result, warnings), ('ok', ['warn.dkb_fsr4fi_foreign']))
+        self.assertEqual(self.pack(), before)
+        self.assertNotIn('files', state['steps']['dkb_fsr4fi'])
+
     def test_unreadable_install_is_not_replaced_by_a_mark(self):
         # A dkb-install.json that cannot be read (a newer setup's, or damaged) is an install all the same: no pack is
         # made, as before this change, and no mark is written beside a record setup cannot read.

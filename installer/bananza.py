@@ -1615,7 +1615,10 @@ class Fsr4fi(Step):
     folder as setup's own again. Each failure (the download, spirv-as or spirv-dis missing, no description, a pack the
     description refuses, a folder setup did not make) is a warning of its own and setup goes on: the game then uses its
     built-in interpolation, and the step is not current, so the next setup tries again. A refused pack leaves the old
-    one as it was (static.py writes beside it and renames)."""
+    one as it was (static.py writes beside it and renames).
+
+    A pack --fsr4fi-pack made before setup installed the folder carries its record in the pack (fsr4fi.MARK): the step
+    goes by it when its own record lists no files (fsr4fi.record_for), so it takes that pack as its own."""
     id = 'dkb_fsr4fi'
 
     def key(self, ctx):
@@ -1647,7 +1650,7 @@ class Fsr4fi(Step):
                 and fsr4fi.matches(ctx.layout.tools, ctx.dest / fsr4fi.PACK, desc))
 
     def run(self, ctx):
-        old = ctx.record(self.id) or {}
+        old = fsr4fi.record_for(ctx.dest, ctx.record(self.id) or {})   # with no files of its own: the mark's
         kept = {k: old[k] for k in fsr4fi.KEPT if k in old}   # who made the folder, from what
         if not ctx.state.get('fsr4fi'):
             return {'pack': False, **kept}

@@ -350,6 +350,11 @@ def prepare(dest, fsr_dir, on_progress=None, tools=None, bin_dir=None):
         return kind, detail   # no record of a pack anywhere: no hash entry to keep
     elif in_mark and owner(dest / PACK, record) != 'setup':
         return kind, detail   # a mark in a folder holding another file: someone else's, never written to
+    elif install is not None and in_mark:
+        # The folder was set up after the pack was made: the record moves into dkb-install.json (below), so one place
+        # holds it, whether or not the hash entry changed.
+        if detail['cache']:
+            record = dict(record, dll_cache=detail['cache'])
     elif not detail['cache'] or record.get('dll_cache') == detail['cache']:
         return kind, detail
     else:
@@ -359,6 +364,11 @@ def prepare(dest, fsr_dir, on_progress=None, tools=None, bin_dir=None):
         return kind, detail
     install['steps'][STEP] = record
     statefile.save(dest, install, STATE)
+    if in_mark:
+        # Deleted after the save, since until then the mark is the only record. A mark that cannot be deleted is
+        # harmless: the install's record, now with files, wins (record_for).
+        with contextlib.suppress(OSError):
+            (dest / PACK / MARK).unlink()
     return kind, detail
 
 
