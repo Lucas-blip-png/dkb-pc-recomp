@@ -150,23 +150,19 @@ int vk_fsr4fi_wanted(void) {
 
 // ---- loading (the worker thread)
 
-// The pack folder: fsr4fi_pack ("~" expands), else fsr4fi-pack beside the executable. 0 when neither can be formed.
+// The pack folder: fsr4fi_pack ("~" expands), else fsr4fi-pack beside the executable (fsr4fi_plan.h fsr4fi_pack_path
+// has the rule). 0 when neither can be formed.
 static int pack_folder(char *out, size_t cap) {
-    const char *want = cfg_value("DKB_FSR4FI_PACK");
-    char home[1024];
-    int n;
-    if (want[0] == '~' && (!want[1] || want[1] == '/') && plat_getenv("HOME", home, sizeof home))
-        n = snprintf(out, cap, "%s%s", home, want + 1);
-    else if (want[0])
-        n = snprintf(out, cap, "%s", want);
-    else {
-        char exe[1024];
-        char *cut = plat_exe_path(exe, sizeof exe) ? plat_last_sep(exe) : NULL;
-        if (!cut) return 0;
-        *cut = 0;
-        n = snprintf(out, cap, "%s/fsr4fi-pack", exe);
-    }
-    return n > 0 && (size_t)n < cap;
+#ifdef _WIN32
+    const char *home_var = "USERPROFILE";   // the home folder as runtime/report.c picks it
+#else
+    const char *home_var = "HOME";
+#endif
+    char home[1024], exe[1024];
+    if (!plat_getenv(home_var, home, sizeof home)) home[0] = 0;
+    char *cut = plat_exe_path(exe, sizeof exe) ? plat_last_sep(exe) : NULL;
+    if (cut) *cut = 0;
+    return fsr4fi_pack_path(cfg_value("DKB_FSR4FI_PACK"), home, cut ? exe : NULL, out, cap);
 }
 
 // One of the pack's files, whole. want: the size it must have, 0 for any up to max. NULL with a log line otherwise.

@@ -2,8 +2,8 @@
 // DKB's own inputs. No Vulkan here, so tests/fsr4fi_consts_test.c runs it on the CPU.
 //
 // The layouts and field names are the shaders' own. What each field holds was found by rebuilding every block of
-// recorded runs of AMD's 4.0.2 library from the inputs its host gave it and comparing the bytes (the vault's
-// nx2-emulation notes of 2026-12-08). The values below are those the library writes for a host that, like DKB,
+// recorded runs of AMD's 4.0.2 library (December 2026) from the inputs its host gave it and comparing the bytes. The
+// values below are those the library writes for a host that, like DKB,
 //   - hands over motion vectors in render pixels with the jitter already taken off (motion vector scale 1, no jitter
 //     cancellation),
 //   - uses a depth that grows with distance (depthInverted 0),
@@ -32,8 +32,10 @@ static inline void fsr4fi_put(uint8_t *out, size_t at, const void *v, size_t n) 
 static inline void fsr4fi_u32(uint8_t *out, size_t at, uint32_t v) { fsr4fi_put(out, at, &v, 4); }
 static inline void fsr4fi_f32(uint8_t *out, size_t at, float v) { fsr4fi_put(out, at, &v, 4); }
 
-// The passes work on a grid a third of the output size, rounded down (2560x1440 gives 853x480). The pack's images are
-// that size, so vk_fsr4fi.c checks the pack against this.
+// The passes work on a grid a third of the output size, rounded down (2560x1440 gives 853x480). The pack's images were
+// recorded at that size for the pack's output size, and a frame is replayed only when its picture has that output size
+// (fsr4fi_plan.h fsr4fi_frame_fits compares it with the plan's size line), so the two agree; nothing compares the
+// images' own sizes with this.
 static inline uint32_t fsr4fi_third(uint32_t v) { return v / 3; }
 
 // CsFrameInterpolation, read by the ML passes that take a picture: renderSize, displaySize, reset,

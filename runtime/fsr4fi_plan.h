@@ -505,6 +505,27 @@ static inline Fsr4fiStep fsr4fi_step(Fsr4fiSeq *s, int ready, int size_ok, int u
     return r;
 }
 
+// ---- the pack folder
+//
+// Where vk_fsr4fi.c pack_folder looks for the pack: want is the fsr4fi_pack setting, home the user's home folder
+// (USERPROFILE on Windows, HOME elsewhere, as runtime/report.c picks it; NULL or empty when unknown) and exe_dir the
+// executable's folder (NULL or empty when unknown). "~" alone or followed by / or \ is the home folder; with no home
+// it is taken as written, and so is "~user/..." (no other user's folder is looked up). Empty: fsr4fi-pack in exe_dir.
+// 0 when no path can be formed or the path does not fit in cap bytes with its terminating zero.
+static inline int fsr4fi_pack_path(const char *want, const char *home, const char *exe_dir, char *out, size_t cap) {
+    int n;
+    if (!want) want = "";
+    if (want[0] == '~' && (!want[1] || want[1] == '/' || want[1] == '\\') && home && home[0])
+        n = snprintf(out, cap, "%s%s", home, want + 1);
+    else if (want[0])
+        n = snprintf(out, cap, "%s", want);
+    else if (exe_dir && exe_dir[0])
+        n = snprintf(out, cap, "%s/fsr4fi-pack", exe_dir);
+    else
+        return 0;
+    return n > 0 && (size_t)n < cap;
+}
+
 // ---- the staging buffers of the weights and the image data
 //
 // The weights and the one image with content wait in two mapped buffers until the first recorded frame copies them in

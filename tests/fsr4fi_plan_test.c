@@ -500,6 +500,40 @@ int main(int argc, char **argv) {
         }
         fsr4fi_plan_free(&p);
     }
+    {   // the pack folder (fsr4fi_pack_path): want, home, executable's folder, cap -> the path, or NULL for 0
+        static const struct { const char *want, *home, *exe; size_t cap; const char *path; } rows[] = {
+            {"~", "/h", "/e", 64, "/h"},
+            {"~/x", "/h", "/e", 64, "/h/x"},
+            {"~\\x", "C:\\Users\\u", "/e", 64, "C:\\Users\\u\\x"},   // Windows' separator after ~ expands too
+            {"~", NULL, "/e", 64, "~"},                               // no home: the text as written
+            {"~", "", "/e", 64, "~"},
+            {"~/x", NULL, NULL, 64, "~/x"},
+            {"~user/x", "/h", "/e", 64, "~user/x"},                   // another user's folder is not looked up
+            {"~x", "/h", "/e", 64, "~x"},
+            {"/p/q", "/h", "/e", 64, "/p/q"},                         // a plain path
+            {"p/~/q", "/h", "/e", 64, "p/~/q"},
+            {"", "/h", "/e", 64, "/e/fsr4fi-pack"},                   // empty: beside the executable
+            {NULL, "/h", "/e", 64, "/e/fsr4fi-pack"},
+            {"", "/h", NULL, 64, NULL},                               // ... which is not known
+            {"", "/h", "", 64, NULL},
+            {"~/x", "/h", "/e", 5, "/h/x"},                           // exactly fits: 4 characters and the zero
+            {"~/x", "/h", "/e", 4, NULL},                             // one byte too short
+            {"", "/h", "/e", 15, "/e/fsr4fi-pack"},
+            {"", "/h", "/e", 14, NULL},
+            {"/p/q", "/h", "/e", 4, NULL},
+            {"/p/q", "/h", "/e", 0, NULL},
+        };
+        for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+            char out[64] = "unchanged";
+            const int ok = fsr4fi_pack_path(rows[i].want, rows[i].home, rows[i].exe, out, rows[i].cap);
+            const int good = rows[i].path ? ok && !strcmp(out, rows[i].path) : !ok;
+            CHECK(good);
+            if (!good)
+                printf("  pack path row %zu (\"%s\", cap %zu): %d \"%s\", expected %s\n", i,
+                       rows[i].want ? rows[i].want : "(null)", rows[i].cap, ok, ok ? out : "",
+                       rows[i].path ? rows[i].path : "0");
+        }
+    }
     {   // the staging buffers (fsr4fi_stage_next): every (state, recording, dropped), one row each
         enum { W = FSR4FI_STAGE_WAITING, F = FSR4FI_STAGE_IN_FLIGHT, X = FSR4FI_STAGE_FREED };
         static const int rows[][4] = {   // state, recording, dropped -> next

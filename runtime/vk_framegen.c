@@ -945,7 +945,8 @@ static int record(VkImage src, VkFormat fmt, int w, int h, const int crop[4], co
     const int fsr4 = !dlss && vk_fsr4fi_wanted();
     // AMD FSR 3.1's and NVIDIA's passes take an SDR picture here, so with them a PQ history (the game's own HDR
     // picture) goes to the built-in interpolation. The FSR 4 passes take it as it is (fsr4fi_consts.h, the frame
-    // block), for now as shown: the picture before the HUD is made for the SDR picture only.
+    // block), and the picture before the HUD below is made for it too, in its own encoding (fg_hudless.comp repeats
+    // the game's HDR final pass: fg_hudless.h fg_hudless_pq_rows).
     S.hudless_ok[cur] = 0;   // set below when this frame's picture without its HUD is made
     VkCommandBuffer open_part = VK_NULL_HANDLE;   // the last of the FSR 4 passes' parts, still open (below)
     if (!frames && any_made && (!pq || fsr4) && (dlss || fsr4 || vk_fsr3fi_wanted())) {
