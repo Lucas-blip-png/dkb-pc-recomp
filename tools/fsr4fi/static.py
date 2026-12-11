@@ -186,24 +186,29 @@ def swap(tmp, out):
 MALFORMED = (KeyError, IndexError, TypeError, ValueError, AttributeError)
 
 
-def make(dll_path, desc, out, sizes=None, tools=None):
+def make(dll_path, desc, out, sizes=None, tools=None, before_place=None):
     """Makes the pack of `sizes` ((w, h) or "WxH"; every size of the description when None) at the folder out from
     the DLL file at dll_path and the description desc (a dict, describe.describe's or load()'s). tools: the folder
     to look for spirv-as and spirv-dis in before PATH. Raises Refused (ToolsMissing for the tools) with the old pack
     left as it was; any other exception, an interruption included, also leaves it so, and no .tmp folder.
 
+    before_place(folder): called with the folder the pack was written and checked in, just before that folder is put
+    at out, for a caller that keeps a file of its own in the pack (installer/fsr4fi.py: the record of who made it), so
+    the pack and that file appear together or not at all. What it raises is treated as any failure here: an OSError
+    is Refused, and the old pack stays.
+
     A description that is not one (a key missing, a value of another kind) is refused too: whatever reading it
     raises becomes Refused, so setup warns and goes on. A description that reads well but is wrong cannot give a wrong
     pack: every file made is compared with the description's own hashes, and the slices with theirs."""
     try:
-        return _make(dll_path, desc, out, sizes, tools)
+        return _make(dll_path, desc, out, sizes, tools, before_place)
     except describe.DescribeError as x:
         raise Refused("the description: %s" % x) from x
     except MALFORMED as x:
         raise Refused("the description is not one static.py can read (%s: %s)" % (type(x).__name__, x)) from x
 
 
-def _make(dll_path, desc, out, sizes, tools):
+def _make(dll_path, desc, out, sizes, tools, before_place=None):
     out = os.path.abspath(str(out))
     if desc.get("version") != describe.VERSION:
         raise Refused("description version %s; this static.py reads version %d" % (desc.get("version"),
@@ -225,6 +230,8 @@ def _make(dll_path, desc, out, sizes, tools):
         with tools_first(tools):
             report = mkpack.write_pack(mat, tmp, chosen)
         check_files(tmp, desc, chosen, found["spirv-as"])
+        if before_place is not None:    # after the check: the caller's file is not one of the description's
+            before_place(tmp)
         swap(tmp, out)
     except BaseException as x:
         shutil.rmtree(tmp, ignore_errors=True)

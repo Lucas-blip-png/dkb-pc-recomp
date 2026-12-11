@@ -792,27 +792,51 @@ class BareFolderTest(DropIn):
         self.assertEqual(self.tree(), before)
 
     def test_row_16_mark_cannot_be_written(self):
+        """The record cannot be written: it is written in the folder the pack is made in, before that is put in place
+        (static.make before_place), so nothing is made, the old pack (or none) is as it was, and the next call makes
+        the pack. Never a pack in place without its record."""
+        real = fsr4fi.write_mark
+
+        def fails(pack, record):   # as a full disk: the part is begun, then the write fails
+            Path(pack, fsr4fi.MARK + '.part').write_text('{')
+            raise PermissionError(13, 'Permission denied', str(Path(pack) / (fsr4fi.MARK + '.part')))
+        for old_pack in (False, True):
+            with self.subTest(old_pack=old_pack):
+                if old_pack:           # a pack setup made here before, one file of it changed since
+                    self.made()
+                    (self.dest / fsr4fi.PACK / 'weights.bin').write_bytes(b'changed')
+                else:
+                    self.bare()
+                    self.put(self.dest, 'pinned')
+                before = self.tree()
+                with mock.patch.object(fsr4fi, 'write_mark', side_effect=fails):
+                    kind, detail = self.prepare()
+                self.assertEqual(kind, 'failed')
+                self.assertIn(fsr4fi.MARK, detail['why'])
+                self.assertIn('Permission denied', detail['why'])
+                self.assertEqual(self.tree(), before)                       # no pack, or the old one byte for byte
+                self.assertEqual((self.dest / fsr4fi.PACK).exists(), old_pack)
+                self.assertFalse(Path(str(self.dest / fsr4fi.PACK) + '.tmp').exists())
+                self.assertIs(fsr4fi.write_mark, real)
+                self.assertEqual(self.prepare()[0], 'made')                 # not "foreign": the next call makes it
+                pack = self.pack()
+                self.assertEqual(set(pack), set(self.desc['pack']) | {fsr4fi.MARK})
+                self.assertEqual(self.mark()['files'], {n: len(d) for n, d in pack.items() if n != fsr4fi.MARK})
+                self.assertEqual(self.prepare()[0], 'ready')
+
+    def test_mark_and_pack_appear_together(self):
+        """The mark is in the folder before static.make puts it in place: at no moment is there a pack without it."""
         self.bare()
         self.put(self.dest, 'pinned')
         st = fsr4fi.static(ROOT / 'tools')
-        real = st.make
-        pack = self.dest / fsr4fi.PACK
+        real, seen = st.swap, []
 
-        def make_then_lock(*a, **k):   # the pack is made, then its folder cannot be written to
-            report = real(*a, **k)
-            pack.chmod(0o555)
-            return report
-        self.addCleanup(lambda: pack.exists() and pack.chmod(0o755))
-        with mock.patch.object(st, 'make', side_effect=make_then_lock):
-            kind, detail = self.prepare()
-        self.assertEqual(kind, 'failed')
-        self.assertIn(str(pack / fsr4fi.MARK), detail['why'])
-        self.assertIn('Permission denied', detail['why'])
-        pack.chmod(0o755)
-        made = self.pack()
-        self.assertEqual(set(made), set(self.desc['pack']))            # complete, and no mark or part of one
-        self.assertTrue(all(describe.pack_hash(n, d) == self.desc['pack'][n] for n, d in made.items()))
-        self.assertEqual(self.prepare()[0], 'foreign')                 # as the message says: left alone from now on
+        def swap(tmp, out):
+            seen.append((Path(tmp, fsr4fi.MARK).is_file(), Path(out).exists()))
+            return real(tmp, out)
+        with mock.patch.object(st, 'swap', side_effect=swap):
+            self.assertEqual(self.prepare()[0], 'made')
+        self.assertEqual(seen, [(True, False)])
 
     def test_hash_entry_that_cannot_be_written(self):
         """The DLL file touched, the pack folder read-only: the new hash entry cannot be kept. It only saves reading

@@ -287,6 +287,42 @@ def main():
         check('a .tmp left by a killed run is replaced', files(fresh) == got and not stale.exists())
         check('an old pack is replaced whole', files(out) != got and (static.make(str(dll), desc, str(out)) and
                                                                       files(out) == got))
+
+        # before_place: called with the folder the pack was written and checked in, just before it is put in place.
+        seen = []
+
+        def add_file(folder):
+            seen.append((sorted(files(folder)) == sorted(got), Path(folder).name, files(out) == old))
+            Path(folder, 'extra.json').write_text('{}')
+        reset()
+        static.make(str(dll), desc, str(out), before_place=add_file)
+        check('before_place: given the checked pack in the .tmp folder, the old pack still in place',
+              seen == [(True, out.name + '.tmp', True)], seen)
+        check('before_place: what it wrote goes into place with the pack',
+              files(out) == dict(got, **{'extra.json': b'{}'}) and not Path(str(out) + '.tmp').exists(),
+              sorted(set(files(out)) ^ set(got)))
+        for exc in (PermissionError(13, 'Permission denied', 'extra.json'), KeyboardInterrupt()):
+            def fails(folder, exc=exc):
+                Path(folder, 'extra.json.part').write_text('{')
+                raise exc
+            reset()
+            try:
+                static.make(str(dll), desc, str(out), before_place=fails)
+                check('before_place raising %s: raised' % type(exc).__name__, False)
+            except static.Refused as x:
+                check('before_place raising an OSError: refused, naming it',
+                      isinstance(exc, OSError) and 'Permission denied' in str(x) and 'extra.json' in str(x), str(x))
+            except KeyboardInterrupt:
+                check('before_place interrupted: the interruption goes up', isinstance(exc, KeyboardInterrupt))
+            check('before_place raising %s: the old pack as it was, no .tmp' % type(exc).__name__, untouched(),
+                  sorted(files(out)))
+        shutil.rmtree(fresh)
+        try:
+            static.make(str(dll), desc, str(fresh), before_place=fails)
+        except KeyboardInterrupt:
+            pass
+        check('before_place failing with no old pack: none made', not fresh.exists()
+              and not Path(str(fresh) + '.tmp').exists())
     print('fsr4fi static: %d failures' % bad)
     return 1 if bad else 0
 

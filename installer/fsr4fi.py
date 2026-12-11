@@ -212,10 +212,10 @@ def load_record(dest):
     return install, record_for(dest, record)
 
 
-def write_mark(dest, record):
-    """Writes record's KEPT fields as the mark in dest/fsr4fi-pack: into setup-made.json.part, then renamed over the
-    mark, so a reader finds the old mark or the new one, never half of one. Raises OSError (no .part left)."""
-    pack = Path(dest) / PACK
+def write_mark(pack, record):
+    """Writes record's KEPT fields as the mark in the pack folder pack: into setup-made.json.part, then renamed over
+    the mark, so a reader finds the old mark or the new one, never half of one. Raises OSError (no .part left)."""
+    pack = Path(pack)
     part = pack / (MARK + '.part')
     try:
         with open(part, 'w', encoding='utf-8', newline='\n') as f:
@@ -338,20 +338,25 @@ def prepare(dest, fsr_dir, on_progress=None, tools=None, bin_dir=None):
         if on_progress:
             on_progress('fsr4fi')
         st = static(tools)
+        made_record = {}
+
+        def record_in(folder):
+            # Called by static.make with the folder the pack was written in, before it is put in place. Without an
+            # install the record goes into that folder as the mark, so the pack and its record appear together: a
+            # mark that cannot be written leaves no pack (static.make refuses), never a pack setup would then take
+            # for one made by hand.
+            files = {name: (Path(folder) / name).stat().st_size for name in desc['pack']}
+            made_record.update(record, files=files, made=made(tools), dll_cache=detail['cache'])
+            if install is None:
+                write_mark(folder, made_record)
         try:
-            st.make(detail['dll'], desc, str(dest / PACK), tools=str(bin_dir) if bin_dir else None)
+            st.make(detail['dll'], desc, str(dest / PACK), tools=str(bin_dir) if bin_dir else None,
+                    before_place=record_in)
         except st.Refused as e:
             return 'failed', dict(detail, why=str(e))
-        files = {name: (dest / PACK / name).stat().st_size for name in desc['pack']}
-        record = dict(record, files=files, made=made(tools), dll_cache=detail['cache'])
+        record = made_record
         kind = 'made'
-        if install is None:   # static.make replaced the whole folder: the mark goes into the new one
-            try:
-                write_mark(dest, record)
-            except OSError as e:
-                return 'failed', dict(detail, why=f'its record {dest / PACK / MARK} could not be written ({e}); the '
-                                                  'pack is in place, but without its record setup takes it for one '
-                                                  'made by hand and leaves it alone')
+        if install is None:
             return kind, detail
     elif install is None and not in_mark:
         return kind, detail   # no record of a pack anywhere: no hash entry to keep
@@ -370,7 +375,7 @@ def prepare(dest, fsr_dir, on_progress=None, tools=None, bin_dir=None):
         # Only the hash entry is new here. It saves reading the DLL file again and nothing else, so a mark that cannot
         # be rewritten (a read-only folder) changes no answer: the file is read again next time.
         with contextlib.suppress(OSError):
-            write_mark(dest, record)
+            write_mark(dest / PACK, record)
         return kind, detail
     install['steps'][STEP] = record
     statefile.save(dest, install, STATE)
