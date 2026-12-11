@@ -14,6 +14,7 @@ upscaler's library (docs/dkb-dlss.md). Before each play the launcher calls befor
 when the file is the pinned one and the pack is missing or not the one its description gives. No license window: the
 player obtained the file. The game itself only names the file in its log (runtime/fsr4fi_plan.h fsr4fi_dll_hint).
 """
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -24,6 +25,7 @@ import sys
 from pathlib import Path
 
 from . import fsr4
+from . import guilogic
 from . import ini
 from . import state as statefile
 
@@ -36,6 +38,9 @@ STEP = 'dkb_fsr4fi'         # the setup step whose record holds the fields below
 # not make the pack itself: files ({name: size}, the pack setup made), made (made()'s value then), dll_cache (the
 # hash of the DLL file found beside the game or in fsr_dir, by path, size and modification time).
 KEPT = ('files', 'made', 'dll_cache')
+# The same fields in the pack folder, for a pack prepare() made in a game folder setup did not install (no
+# dkb-install.json to keep them in): the mark that the folder is setup's (owner()).
+MARK = 'setup-made.json'
 TOOLS = Path(__file__).resolve().parents[1] / 'tools'   # installer/ and tools/ sit side by side, in a release too
 
 
@@ -81,12 +86,14 @@ def description_digest(tools):
 
 
 def owner(pack, record):
-    """Who made the folder pack: 'none' (no folder), 'setup' or 'hand'. record: the step's record in dkb-install.json.
+    """Who made the folder pack: 'none' (no folder), 'setup' or 'hand'. record: the step's record in dkb-install.json,
+    or the mark's fields when that has no files (record_for()).
 
     It is setup's when the record lists the files setup made there ('files') and the folder holds no other name but
-    the game's pipeline cache. Assumption: a folder holding only names setup wrote is the pack setup made, changed or
-    not, and is made again; a folder with any other file (plan.txt of a pack made from a recording), a link, or a folder
-    setup never recorded is someone else's and is left alone."""
+    the game's pipeline cache and the mark. Assumption: a folder holding only names setup wrote is the pack setup made,
+    changed or not, and is made again; nobody makes a pack by hand with exactly those names and a mark listing them. A
+    folder with any other file (plan.txt of a pack made from a recording), a link, or a folder setup never recorded is
+    someone else's and is left alone."""
     if not os.path.lexists(pack):
         return 'none'
     files = (record or {}).get('files')
@@ -96,7 +103,7 @@ def owner(pack, record):
         names = {p.name for p in Path(pack).iterdir()}
     except OSError:
         return 'hand'
-    return 'setup' if names <= set(files) | {CACHE} else 'hand'
+    return 'setup' if names <= set(files) | {CACHE, MARK} else 'hand'
 
 
 def matches(tools, pack, desc):
@@ -152,7 +159,7 @@ def fsr_dir(dest, environ=None):
     return Path(dest) / value if not Path(value).is_absolute() else Path(value)
 
 
-def load_record(dest):
+def read_install(dest):
     """(the install's state, this step's record) of dest/dkb-install.json; (None, {}) when there is none or it cannot be
     read."""
     try:
@@ -163,6 +170,57 @@ def load_record(dest):
         return None, {}
     record = state['steps'].get(STEP)
     return state, record if isinstance(record, dict) else {}
+
+
+def read_mark(dest):
+    """The mark dest/fsr4fi-pack/setup-made.json as a dict with a files dict, else {}: missing, unreadable, not JSON,
+    not a dict, no files dict, or a link (the mark or the pack folder), which is never read through, as owner() never
+    takes a link for setup's."""
+    pack = Path(dest) / PACK
+    try:
+        if pack.is_symlink() or (pack / MARK).is_symlink():
+            return {}
+        mark = json.loads((pack / MARK).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return mark if isinstance(mark, dict) and isinstance(mark.get('files'), dict) else {}
+
+
+def record_for(dest, record):
+    """The step's record to go by for the pack in dest: record (the step's record in dkb-install.json) when it lists
+    the files setup made, else the mark's fields (KEPT only) laid over it, so pack, key and the runner's fields stay.
+    Assumptions: the mark was written by prepare() and describes the pack folder it is in, also when copied with it;
+    and the install's record, when it has files, was written after the pack it describes, so a mark beside it is older
+    and the install's record wins."""
+    record = record if isinstance(record, dict) else {}
+    if isinstance(record.get('files'), dict):
+        return record
+    mark = read_mark(dest)
+    return dict(record, **{k: mark[k] for k in KEPT if k in mark}) if mark else record
+
+
+def load_record(dest):
+    """(the install's state or None, this step's record by record_for()) of the folder dest."""
+    install, record = read_install(dest)
+    return install, record_for(dest, record)
+
+
+def write_mark(dest, record):
+    """Writes record's KEPT fields as the mark in dest/fsr4fi-pack: into setup-made.json.part, then renamed over the
+    mark, so a reader finds the old mark or the new one, never half of one. Raises OSError (no .part left)."""
+    pack = Path(dest) / PACK
+    part = pack / (MARK + '.part')
+    try:
+        with open(part, 'w', encoding='utf-8', newline='\n') as f:
+            json.dump({k: record[k] for k in KEPT if k in record}, f, indent=1, ensure_ascii=False)
+            f.write('\n')
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(part, pack / MARK)
+    except OSError:
+        with contextlib.suppress(OSError):
+            part.unlink(missing_ok=True)
+        raise
 
 
 def pack_state(dest, record, tools):
@@ -184,8 +242,9 @@ def find_dll(dest, fsr_dir, cache=None):
     for the upscaler's library. (path or None, kind, cache entry or None, detail): kind is missing, pinned, other
     (another size, or the pinned size with another SHA-256), short (less than the pinned size: a copy not finished, or
     another release; nothing is built either way) or unreadable. The file is read only when its size is the pinned
-    one, and not when cache (the record's dll_cache) has the same path, size and modification time: the assumption is
-    that a file of the same size and time is the same file (state(cache=False) reads it whatever the record says)."""
+    one, and not when cache (the record's dll_cache, from dkb-install.json or the mark) has the same path, size and
+    modification time: the assumption is that a file of the same size and time is the same file (state(cache=False)
+    reads it whatever the record says)."""
     _, name, size, sha = fsr4.FG_FILE
     folders = [Path(fsr_dir)] if fsr_dir else []
     folders.append(Path(dest))
@@ -226,9 +285,10 @@ KINDS = {('missing', 'none'): 'absent', ('missing', 'current'): 'ready', ('missi
 
 
 def state(dest, fsr_dir, tools=None, cache=True):
-    """(kind, detail) of the folder dest: absent, ready, foreign, build, unknown-release or unreadable. Reads the folder
-    and its dkb-install.json, writes nothing. detail: dll (the path found, or ''), pack, why (for the two refusals),
-    cache (the hash entry to keep in the record, or None). cache=False reads the file whatever the record says."""
+    """(kind, detail) of the folder dest: absent, ready, foreign, build, unknown-release or unreadable. Reads the
+    folder, its dkb-install.json and the mark (load_record()), writes nothing. detail: dll (the path found, or ''),
+    pack, why (for the two refusals), cache (the hash entry to keep in the record, or None). cache=False reads the file
+    whatever the record says."""
     tools = Path(tools or TOOLS)
     _, record = load_record(dest)
     pack = pack_state(dest, record, tools)
@@ -246,14 +306,24 @@ def prepare(dest, fsr_dir, on_progress=None, tools=None, bin_dir=None):
     """Makes the pack when state() says build, and keeps the DLL file's hash in the record. (kind, detail): kind is
     state()'s, made for a pack made now, or failed (detail['why'] says why; the old pack, if any, is as it was).
     on_progress('fsr4fi') before the pack is made. bin_dir: where spirv-as and spirv-dis are looked for before PATH.
-    Writes dkb-install.json only when something changed, so a second call over a ready folder writes nothing."""
+
+    The record goes into dkb-install.json when the folder has one, else into the mark in the pack folder (a game folder
+    setup did not install: the game built another way, the DLL file put beside it). Without dkb-install.json the pack
+    is made only in a folder holding the game. Writes only when something changed, so a second call over a ready
+    folder writes nothing."""
     tools = Path(tools or TOOLS)
     dest = Path(dest)
     kind, detail = state(dest, fsr_dir, tools)
-    install, record = load_record(dest)
+    install, own = read_install(dest)
+    record = record_for(dest, own)
+    in_mark = isinstance(record.get('files'), dict) and not isinstance(own.get('files'), dict)   # the mark's fields
     if kind == 'build':
-        if install is None:
-            return 'failed', dict(detail, why=f'{dest / STATE} is missing: not a folder setup installed')
+        if install is None and os.path.lexists(dest / STATE):   # an install all the same: no mark beside it
+            return 'failed', dict(detail, why=f'{dest / STATE} cannot be read')
+        # Without an install, the game's executable stands for "this is a game folder". Assumption: a wrong --dest
+        # holds no file named dkb; without the check a DLL file found in fsr_dir would put a pack into any folder.
+        if install is None and not (dest / guilogic.GAME_EXE).is_file():
+            return 'failed', dict(detail, why=f'no game ({guilogic.GAME_EXE}) in {dest}')
         desc = load_description(tools)
         if desc is None:
             return 'failed', dict(detail, why=f'no description of FidelityFX SDK {fsr4.TAG}\'s file at '
@@ -268,10 +338,25 @@ def prepare(dest, fsr_dir, on_progress=None, tools=None, bin_dir=None):
         files = {name: (dest / PACK / name).stat().st_size for name in desc['pack']}
         record = dict(record, files=files, made=made(tools), dll_cache=detail['cache'])
         kind = 'made'
-    elif install is None or not detail['cache'] or record.get('dll_cache') == detail['cache']:
+        if install is None:   # static.make replaced the whole folder: the mark goes into the new one
+            try:
+                write_mark(dest, record)
+            except OSError as e:
+                return 'failed', dict(detail, why=f'its record {dest / PACK / MARK} could not be written ({e}); the '
+                                                  'pack is in place, but without its record setup takes it for one '
+                                                  'made by hand and leaves it alone')
+            return kind, detail
+    elif install is None and not in_mark:
+        return kind, detail   # no record of a pack anywhere: no hash entry to keep
+    elif in_mark and owner(dest / PACK, record) != 'setup':
+        return kind, detail   # a mark in a folder holding another file: someone else's, never written to
+    elif not detail['cache'] or record.get('dll_cache') == detail['cache']:
         return kind, detail
     else:
         record = dict(record, dll_cache=detail['cache'])
+    if install is None:
+        write_mark(dest, record)   # an OSError goes up, as statefile.save's does
+        return kind, detail
     install['steps'][STEP] = record
     statefile.save(dest, install, STATE)
     return kind, detail

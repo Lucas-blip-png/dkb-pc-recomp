@@ -21,6 +21,10 @@ writes nothing; another release put in its place is named and nothing is built; 
 launcher (play_now) warms the shaders, then prepares, then starts the game, also when prepare fails or raises; and
 --fsr4fi-pack. Not covered: the window's Play button (installer/gui.py play), which needs a display; it calls the same
 before_play.
+
+A game folder setup did not install (BareFolderTest, a test per row of the plan's case table): prepare() makes the pack
+where the game is, keeps its record in the pack (fsr4fi.MARK) and never makes up a dkb-install.json; a broken mark, a
+link or another file leaves the folder alone; owner() against a plainly written reference over random folders.
 """
 import contextlib
 import copy
@@ -625,6 +629,269 @@ class LauncherTest(DropIn):
         code, out = run()
         self.assertEqual(code, 1)
         self.assertIn(fsr4.TAG, out)
+
+
+@unittest.skipUnless(TOOLS, 'spirv-as and spirv-dis are not on PATH')
+class BareFolderTest(DropIn):
+    """A game folder setup did not install (no dkb-install.json), holding the game and the DLL file: prepare() makes the
+    pack and keeps its record in the pack as fsr4fi.MARK. One test per row of the plan's case table
+    (build/sl200-claude/fsr4fi-bare/plan.md), named by its number; owner() against a plainly written reference."""
+    def bare(self, exe=True):
+        """A fresh game folder without dkb-install.json, with the game's executable or not."""
+        self.fresh()
+        (self.dest / b.STATE).unlink()
+        if exe:
+            (self.dest / 'dkb').write_bytes(b'')
+
+    def prepare(self):
+        return fsr4fi.prepare(self.dest, None, tools=ROOT / 'tools')
+
+    def mark_path(self):
+        return self.dest / fsr4fi.PACK / fsr4fi.MARK
+
+    def mark(self):
+        return json.loads(self.mark_path().read_text(encoding='utf-8'))
+
+    def tree(self):
+        """Every file under the game folder: {relative path: (bytes, modification time)}."""
+        return {str(p.relative_to(self.dest)): (p.read_bytes(), p.stat().st_mtime_ns)
+                for p in sorted(self.dest.rglob('*')) if p.is_file() and not p.is_symlink()}
+
+    def made(self):
+        """Row 1's folder: a bare folder with the game, the pinned file beside it and the pack made with its mark."""
+        self.bare()
+        self.put(self.dest, 'pinned')
+        kind, detail = self.prepare()
+        self.assertEqual(kind, 'made', detail)
+        return detail
+
+    def make_calls(self):
+        """Counts static.make's calls (the real one still runs)."""
+        st = fsr4fi.static(ROOT / 'tools')
+        calls = []
+        real = st.make
+        p = mock.patch.object(st, 'make', side_effect=lambda *a, **k: calls.append(1) or real(*a, **k))
+        p.start()
+        self.addCleanup(p.stop)
+        return calls
+
+    def test_row_01_made_with_mark(self):
+        detail = self.made()
+        pack = self.pack()
+        self.assertEqual(set(pack), set(self.desc['pack']) | {fsr4fi.MARK})
+        self.assertTrue(all(describe.pack_hash(n, d) == self.desc['pack'][n] for n, d in pack.items()
+                            if n != fsr4fi.MARK))
+        mark = self.mark()
+        self.assertEqual(set(mark), {'files', 'made', 'dll_cache'})
+        self.assertEqual(mark['files'], {n: len(d) for n, d in pack.items() if n != fsr4fi.MARK})
+        self.assertEqual(mark['made'], fsr4fi.made(ROOT / 'tools'))
+        self.assertEqual(mark['dll_cache'], detail['cache'])
+        self.assertEqual(mark['dll_cache']['sha256'], hashlib.sha256(self.dll_bytes).hexdigest())
+        self.assertFalse((self.dest / b.STATE).exists())            # no install record made up
+        self.assertEqual(sorted(p.name for p in self.dest.iterdir()), sorted(['dkb', NAME, fsr4fi.PACK]))
+
+    def test_row_02_ready_writes_nothing(self):
+        self.made()
+        calls = self.make_calls()
+        before, self.hashed = self.tree(), []
+        self.assertEqual(self.prepare()[0], 'ready')
+        self.assertEqual((self.tree(), calls, self.hashed), (before, [], []))
+
+    def test_row_03_size_changed_made_again(self):
+        self.made()
+        pack, mark = self.pack(), self.mark()
+        weights = self.dest / fsr4fi.PACK / 'weights.bin'
+        weights.write_bytes(weights.read_bytes() + b'!')
+        calls = self.make_calls()
+        self.assertEqual(self.prepare()[0], 'made')
+        self.assertEqual((calls, self.pack()), ([1], pack))
+        self.assertEqual(self.mark(), mark)                          # rewritten: the pack it describes is the same
+
+    def test_row_04_touched_dll_only_the_hash_entry_changes(self):
+        self.made()
+        mark = self.mark()
+        path = self.dest / NAME
+        st = path.stat()
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+        calls = self.make_calls()
+        pack, self.hashed = {k: v for k, v in self.tree().items() if not k.endswith(fsr4fi.MARK)}, []
+        kind, detail = self.prepare()
+        self.assertEqual((kind, calls, self.hashed), ('ready', [], [path]))       # read once
+        self.assertEqual(self.mark(), dict(mark, dll_cache=detail['cache']))
+        self.assertEqual(self.mark()['dll_cache']['mtime_ns'], st.st_mtime_ns + 1_000_000_000)
+        self.assertEqual({k: v for k, v in self.tree().items() if not k.endswith(fsr4fi.MARK)}, pack)
+        self.hashed = []
+        self.assertEqual((self.prepare()[0], self.hashed), ('ready', []))       # the new entry is used
+
+    def test_row_05_hand_made_pack_left_alone(self):
+        self.bare()
+        self.put(self.dest, 'pinned')
+        (self.dest / fsr4fi.PACK).mkdir()
+        (self.dest / fsr4fi.PACK / 'plan.txt').write_text('a pack made from a recording\n')
+        before = self.tree()
+        self.assertEqual(self.prepare()[0], 'foreign')
+        self.assertEqual(self.tree(), before)
+
+    def test_row_06_another_file_beside_the_mark(self):
+        calls = self.make_calls()
+        for touched in (False, True):
+            with self.subTest(touched=touched):
+                self.made()
+                (self.dest / fsr4fi.PACK / 'plan.txt').write_text('a pack made from a recording\n')
+                if touched:            # a new hash entry is not written into a folder setup does not own
+                    st = (self.dest / NAME).stat()
+                    os.utime(self.dest / NAME, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+                before = self.tree()
+                calls.clear()
+                self.assertEqual(self.prepare()[0], 'foreign')
+                self.assertEqual((self.tree(), calls), (before, []))
+
+    def test_row_07_broken_mark(self):
+        calls = self.make_calls()
+        for broken in ('not JSON', 'a list', 'no files', 'files not a dict', 'a link'):
+            with self.subTest(mark=broken):
+                self.made()
+                mark = self.mark_path()
+                if broken == 'a link':     # a good mark, but reached through a link: not read
+                    good = self.dest / 'good-mark.json'
+                    shutil.copyfile(mark, good)
+                    mark.unlink()
+                    mark.symlink_to(good)
+                else:
+                    good = self.mark()
+                    mark.write_text({'not JSON': '{"files": ', 'a list': '[1, 2]',
+                                     'no files': json.dumps(dict(good, files=None)),
+                                     'files not a dict': json.dumps(dict(good, files=[1]))}[broken])
+                self.assertEqual(fsr4fi.read_mark(self.dest), {})
+                before = self.tree()
+                calls.clear()
+                self.assertEqual(self.prepare()[0], 'foreign')
+                self.assertEqual((self.tree(), calls), (before, []))
+                self.assertEqual(mark.is_symlink(), broken == 'a link')
+
+    def test_row_08_no_game_in_the_folder(self):
+        self.bare(exe=False)
+        self.put(self.dest, 'pinned')
+        before = sorted(p.name for p in self.dest.iterdir())
+        kind, detail = self.prepare()
+        self.assertEqual(kind, 'failed')
+        self.assertIn(f'no game (dkb) in {self.dest}', detail['why'])
+        self.assertEqual(sorted(p.name for p in self.dest.iterdir()), before)
+        self.assertEqual(fsr4fi.notice(kind, detail)[0], 'dkb.ui.fsr4fi_failed')
+
+    def test_row_09_no_dll(self):
+        self.bare()
+        self.assertEqual(self.prepare()[0], 'absent')
+        self.assertEqual(sorted(p.name for p in self.dest.iterdir()), ['dkb'])
+
+    def test_row_10_dll_gone_pack_stays_ready(self):
+        self.made()
+        (self.dest / NAME).unlink()
+        before = self.tree()
+        self.assertEqual(self.prepare()[0], 'ready')
+        self.assertEqual(self.tree(), before)
+
+    def test_row_16_mark_cannot_be_written(self):
+        self.bare()
+        self.put(self.dest, 'pinned')
+        st = fsr4fi.static(ROOT / 'tools')
+        real = st.make
+        pack = self.dest / fsr4fi.PACK
+
+        def make_then_lock(*a, **k):   # the pack is made, then its folder cannot be written to
+            report = real(*a, **k)
+            pack.chmod(0o555)
+            return report
+        self.addCleanup(lambda: pack.exists() and pack.chmod(0o755))
+        with mock.patch.object(st, 'make', side_effect=make_then_lock):
+            kind, detail = self.prepare()
+        self.assertEqual(kind, 'failed')
+        self.assertIn(str(pack / fsr4fi.MARK), detail['why'])
+        self.assertIn('Permission denied', detail['why'])
+        pack.chmod(0o755)
+        made = self.pack()
+        self.assertEqual(set(made), set(self.desc['pack']))            # complete, and no mark or part of one
+        self.assertTrue(all(describe.pack_hash(n, d) == self.desc['pack'][n] for n, d in made.items()))
+        self.assertEqual(self.prepare()[0], 'foreign')                 # as the message says: left alone from now on
+
+    def test_unreadable_install_is_not_replaced_by_a_mark(self):
+        # A dkb-install.json that cannot be read (a newer setup's, or damaged) is an install all the same: no pack is
+        # made, as before this change, and no mark is written beside a record setup cannot read.
+        self.bare()
+        self.put(self.dest, 'pinned')
+        (self.dest / b.STATE).write_text('{"steps": ')
+        kind, detail = self.prepare()
+        self.assertEqual(kind, 'failed')
+        self.assertIn(f'{self.dest / b.STATE} cannot be read', detail['why'])
+        self.assertIsNone(self.pack())
+
+    def test_owner_reference(self):
+        # owner() over random folders against the set rule spelled out: no folder is 'none'; a link, a file or a
+        # record without a files dict is 'hand'; a folder is 'setup' when each name in it is a recorded file, the
+        # game's pipeline cache or the mark, else 'hand'.
+        import random
+        rng = random.Random(4)
+        recorded = ['weights.bin', 'i12.bin', 'plan-1920x1080.txt']
+        others = ['plan.txt', fsr4fi.MARK + '.part', 'p001.spv']
+
+        def reference(shape, names, record):
+            if shape == 'absent':
+                return 'none'
+            files = record.get('files') if isinstance(record, dict) else None
+            if shape != 'folder' or not isinstance(files, dict):
+                return 'hand'
+            for name in names:
+                if name not in files and name != fsr4fi.CACHE and name != fsr4fi.MARK:
+                    return 'hand'
+            return 'setup'
+        seen = set()
+        for i in range(300):
+            shape = rng.choice(['absent', 'folder', 'folder', 'folder', 'folder', 'link', 'file'])
+            # each of setup's names in half the folders, another name in one of six: so that folders holding only
+            # setup's names, the mark among them, come up often
+            names = {n for n in recorded + [fsr4fi.CACHE, fsr4fi.MARK] if rng.random() < 0.5}
+            names |= {n for n in others if rng.random() < 1 / 6}
+            record = rng.choice([None, {}, {'pack': False}, {'files': []}] +
+                                [{'files': {n: 1 for n in recorded if rng.random() < 0.8}}] * 4)
+            root = self.dir / f'o{i}'
+            root.mkdir()
+            pack, real = root / 'pack', root / 'real'
+            real.mkdir()
+            for name in names:
+                (real / name).write_bytes(b'x')
+            if shape == 'folder':
+                real.rename(pack)
+            elif shape == 'link':
+                pack.symlink_to(real, target_is_directory=True)
+            elif shape == 'file':
+                pack.write_bytes(b'x')
+            want = reference(shape, names, record)
+            seen.add((want, fsr4fi.MARK in names, fsr4fi.CACHE in names))
+            with self.subTest(i=i, shape=shape, names=sorted(names), record=record):
+                self.assertEqual(fsr4fi.owner(pack, record), want)
+        # every answer came up, and setup's folder with and without the mark and the cache
+        self.assertEqual({w for w, _, _ in seen}, {'none', 'setup', 'hand'})
+        self.assertTrue({('setup', m, c) for m in (False, True) for c in (False, True)} <= seen, seen)
+
+    def test_pack_main_rows_01_and_08(self):
+        def run():
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = fsr4fi.pack_main(SimpleNamespace(root=None, dest=str(self.dest)))
+            return code, out.getvalue().splitlines()
+        self.bare(exe=False)
+        self.put(self.dest, 'pinned')
+        code, lines = run()                                             # row 8
+        self.assertEqual((code, len(lines)), (1, 1), lines)
+        self.assertIn(f'no game (dkb) in {self.dest}', lines[0])
+        self.assertIsNone(self.pack())
+        (self.dest / 'dkb').write_bytes(b'')
+        code, lines = run()                                             # row 1
+        self.assertEqual(code, 0, lines)
+        self.assertEqual(lines, [f'fsr4fi: making the pack in {self.dest / fsr4fi.PACK}',
+                                 f'Made the FSR 4 frame generation pack in {self.dest / fsr4fi.PACK} from '
+                                 f'{self.dest / NAME}.'])
+        self.assertTrue(self.mark_path().is_file())
 
 
 class ChoiceTest(unittest.TestCase):
