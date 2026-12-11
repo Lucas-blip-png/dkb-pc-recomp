@@ -1129,6 +1129,11 @@ void vk_fg_show(int (*pending)(void), uint64_t frame, uint64_t antilag) {
     // about 11 ms before its picture, and the game's frame, due half an interval after that present, would take its
     // place on the screen at once or within a millisecond (measured: at 45 and at 40 frames a second the made frame's
     // work was not even done when the game's frame was released, in a third to a half of the frames).
+    // fail() can run here, under the present lock and fgl. Its display_idle does not wait on the display thread, which
+    // needs the present lock to show a set (display_main): this is a 2x job (record returns 1 only when it fills no
+    // set), vk_fg_record ran display_idle after it and that returned, and until the next record, on this thread,
+    // nothing makes a set busy, queues one, clears D.dead or starts the display thread, so it returns at once again.
+    // Its device wait takes the queue lock after the present lock, the order vk_present.c vk_present_release keeps.
     int ok = made && real && c;
     if (ok && S.parts && !finish_parts(c, 1)) ok = 0, fail(c, "a part of the FSR 4 passes was not submitted");
     if (ok && slow && wait_fence(c, 1) != VK_SUCCESS) ok = 0, fail(c, "the FSR 4 passes' fence wait timed out");
