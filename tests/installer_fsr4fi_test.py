@@ -814,6 +814,41 @@ class BareFolderTest(DropIn):
         self.assertTrue(all(describe.pack_hash(n, d) == self.desc['pack'][n] for n, d in made.items()))
         self.assertEqual(self.prepare()[0], 'foreign')                 # as the message says: left alone from now on
 
+    def test_hash_entry_that_cannot_be_written(self):
+        """The DLL file touched, the pack folder read-only: the new hash entry cannot be kept. It only saves reading
+        the file again, so the pack is ready all the same, nothing raises and nothing is left behind."""
+        self.made()
+        st = (self.dest / NAME).stat()
+        os.utime(self.dest / NAME, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+        pack = self.dest / fsr4fi.PACK
+        pack.chmod(0o555)
+        self.addCleanup(lambda: pack.exists() and pack.chmod(0o755))
+        before = self.tree()
+        self.assertEqual(self.prepare()[0], 'ready')
+        self.assertEqual(self.tree(), before)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = fsr4fi.pack_main(SimpleNamespace(root=None, dest=str(self.dest)))
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertEqual(self.tree(), before)
+
+    def test_mark_part_left_behind(self):
+        """A process killed between writing the new mark and renaming it leaves setup-made.json.part: the folder is
+        still setup's, and the next write replaces the part."""
+        self.made()
+        part = self.mark_path().with_name(fsr4fi.MARK + '.part')
+        part.write_text('{"files": {')
+        self.assertEqual(self.prepare()[0], 'ready')
+        st = (self.dest / NAME).stat()
+        os.utime(self.dest / NAME, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+        kind, detail = self.prepare()
+        self.assertEqual(kind, 'ready')
+        self.assertEqual(self.mark()['dll_cache'], detail['cache'])
+        self.assertFalse(part.exists())
+        # a part alone is not a mark: a hand-made folder that holds one stays someone else's
+        self.mark_path().unlink()
+        part.write_text('{}')
+        self.assertEqual(self.prepare()[0], 'foreign')
+
     def install(self, record=None):
         """Sets the folder up after the pack was made: a dkb-install.json with another step's record and this step's
         record (without files unless given), as a setup with the box unticked leaves it."""
@@ -911,11 +946,11 @@ class BareFolderTest(DropIn):
     def test_owner_reference(self):
         # owner() over random folders against the set rule spelled out: no folder is 'none'; a link, a file or a
         # record without a files dict is 'hand'; a folder is 'setup' when each name in it is a recorded file, the
-        # game's pipeline cache or the mark, else 'hand'.
+        # game's pipeline cache, the mark or the mark's part file, else 'hand'.
         import random
         rng = random.Random(4)
         recorded = ['weights.bin', 'i12.bin', 'plan-1920x1080.txt']
-        others = ['plan.txt', fsr4fi.MARK + '.part', 'p001.spv']
+        others = ['plan.txt', fsr4fi.MARK + '.part', 'p001.spv', fsr4fi.MARK + '.old']
 
         def reference(shape, names, record):
             if shape == 'absent':
@@ -924,7 +959,7 @@ class BareFolderTest(DropIn):
             if shape != 'folder' or not isinstance(files, dict):
                 return 'hand'
             for name in names:
-                if name not in files and name != fsr4fi.CACHE and name != fsr4fi.MARK:
+                if name not in files and name not in (fsr4fi.CACHE, fsr4fi.MARK, fsr4fi.MARK + '.part'):
                     return 'hand'
             return 'setup'
         seen = set()
@@ -1023,7 +1058,8 @@ class ChoiceTest(unittest.TestCase):
             names |= {'plan-%s.txt' % size, 'tensor-%s.bin' % size}
         self.assertEqual(set(desc['pack']), names)
         # nothing of AMD's code or weights: the longest value is a size's tensor-size block, a few kB of numbers
-        longest = max(len(v) for v in re.findall(r'"([^"]*)"', REAL_DESCRIPTION_PATH(tools).read_text(encoding='utf-8')))
+        text = REAL_DESCRIPTION_PATH(tools).read_text(encoding='utf-8')
+        longest = max(len(v) for v in re.findall(r'"([^"]*)"', text))
         self.assertLess(longest, 4096)
 
     def test_texts(self):

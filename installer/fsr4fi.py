@@ -94,10 +94,11 @@ def owner(pack, record):
     or the mark's fields when that has no files (record_for()).
 
     It is setup's when the record lists the files setup made there ('files') and the folder holds no other name but
-    the game's pipeline cache and the mark. Assumption: a folder holding only names setup wrote is the pack setup made,
-    changed or not, and is made again; nobody makes a pack by hand with exactly those names and a mark listing them. A
-    folder with any other file (plan.txt of a pack made from a recording), a link, or a folder setup never recorded is
-    someone else's and is left alone."""
+    the game's pipeline cache, the mark and the part file a write of the mark was stopped in (write_mark; without a
+    record listing files that name alone makes nothing setup's). Assumption: a folder holding only names setup wrote
+    is the pack setup made, changed or not, and is made again; nobody makes a pack by hand with exactly those names
+    and a mark listing them. A folder with any other file (plan.txt of a pack made from a recording), a link, or a
+    folder setup never recorded is someone else's and is left alone."""
     if not os.path.lexists(pack):
         return 'none'
     files = (record or {}).get('files')
@@ -107,7 +108,7 @@ def owner(pack, record):
         names = {p.name for p in Path(pack).iterdir()}
     except OSError:
         return 'hand'
-    return 'setup' if names <= set(files) | {CACHE, MARK} else 'hand'
+    return 'setup' if names <= set(files) | {CACHE, MARK, MARK + '.part'} else 'hand'
 
 
 def matches(tools, pack, desc):
@@ -194,8 +195,10 @@ def record_for(dest, record):
     """The step's record to go by for the pack in dest: record (the step's record in dkb-install.json) when it lists
     the files setup made, else the mark's fields (KEPT only) laid over it, so pack, key and the runner's fields stay.
     Assumptions: the mark was written by prepare() and describes the pack folder it is in, also when copied with it;
-    and the install's record, when it has files, was written after the pack it describes, so a mark beside it is older
-    and the install's record wins."""
+    and the install's record, when it has files, is at least as new as a mark beside it, so it wins. Both exist after
+    a setup run that did not make the pack (the box unticked: bananza.Fsr4fi.run copies these fields into its record
+    and leaves the mark), and they then say the same; every later change is written to the install's record alone,
+    and a pack made again has no mark, static.make having replaced the folder."""
     record = record if isinstance(record, dict) else {}
     if isinstance(record.get('files'), dict):
         return record
@@ -364,7 +367,10 @@ def prepare(dest, fsr_dir, on_progress=None, tools=None, bin_dir=None):
     else:
         record = dict(record, dll_cache=detail['cache'])
     if install is None:
-        write_mark(dest, record)   # an OSError goes up, as statefile.save's does
+        # Only the hash entry is new here. It saves reading the DLL file again and nothing else, so a mark that cannot
+        # be rewritten (a read-only folder) changes no answer: the file is read again next time.
+        with contextlib.suppress(OSError):
+            write_mark(dest, record)
         return kind, detail
     install['steps'][STEP] = record
     statefile.save(dest, install, STATE)
