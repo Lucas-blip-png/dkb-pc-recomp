@@ -20,6 +20,9 @@ writes the bytes loaded and one after a conversion the encoded ones; each shortc
 rewrite; and a module with a 16-bit float type of its own (declared before or after the 8-bit one) comes out with one
 such type and no other type declared twice.
 
+The temporary text file each rewrite_file hands spirv-as (temp_file_tests): removed after spirv-as succeeds, kept and
+named in the error when it fails, never made for a module that needs no rewrite.
+
 Usage: python tests/fsr4fi_rewrite_test.py
 """
 import math
@@ -633,6 +636,54 @@ def memory_tests(check, stops):
                          '               OpDecorate %rt'), 'a decoration on a type that is merged')
 
 
+def temp_file_tests(check):
+    """fp8rewrite.rewrite_file and i64tex_rewrite.rewrite_file hand spirv-as their text in a temporary .spvasm file:
+    it is removed once spirv-as succeeds, kept and named in the error when spirv-as fails (forced here by text that
+    does not assemble), and never made for a module that needs no rewrite. While they run, tempfile.tempdir points at
+    an empty folder of this test's own, so whatever they leave is seen; each case starts with that folder empty."""
+    none = assemble(HALF.replace('EXTRATYPES', '').replace('WRITTEN', '%v'), False)   # neither rewrite applies
+    with tempfile.TemporaryDirectory() as work:
+        work = Path(work)
+        watched = work / 'tmp'
+        watched.mkdir()
+        saved = tempfile.tempdir
+        tempfile.tempdir = str(watched)
+        try:
+            for name, mod, text in (('fp8', fp8rewrite, FP8), ('i64', i64tex_rewrite, I64)):
+                src, plain, dst = work / (name + '.spv'), work / (name + '-none.spv'), work / (name + '-out.spv')
+                src.write_bytes(assemble(text.replace('EXTRA', ''), False))
+                plain.write_bytes(none)
+                done = mod.rewrite_file(str(src), str(dst))
+                left = sorted(p.name for p in watched.iterdir())
+                check('%s: a rewrite leaves no temporary file' % name, done is not None and not left,
+                      '(rewritten: %s, left: %s)' % (done is not None, left))
+                for p in watched.iterdir():
+                    p.unlink()
+                skipped = mod.rewrite_file(str(plain), str(dst))
+                left = sorted(p.name for p in watched.iterdir())
+                check('%s: a module that needs no rewrite leaves nothing' % name, skipped is None and not left,
+                      '(rewritten: %s, left: %s)' % (skipped is not None, left))
+                for p in watched.iterdir():
+                    p.unlink()
+                real = mod.rewrite_text
+                mod.rewrite_text = lambda *a: ('this is not SPIR-V assembly\n', {})
+                try:
+                    mod.rewrite_file(str(src), str(dst))
+                except mod.RewriteError as x:
+                    left = list(watched.iterdir())
+                    check('%s: a failed spirv-as keeps one .spvasm and names it' % name, len(left) == 1
+                          and left[0].suffix == '.spvasm' and str(left[0]) in str(x),
+                          '(left: %s, error: %s)' % ([p.name for p in left], x))
+                else:
+                    check('%s: a failed spirv-as keeps one .spvasm and names it' % name, False, '(no error)')
+                finally:
+                    mod.rewrite_text = real
+                    for p in watched.iterdir():
+                        p.unlink()
+        finally:
+            tempfile.tempdir = saved
+
+
 def main():
     bad = 0
 
@@ -827,6 +878,8 @@ def main():
         check('evaluator stops on an unknown instruction', False)
     except EvalError:
         pass
+    if TOOLS:
+        temp_file_tests(check)
     print('fsr4fi rewrite: %d failures%s' % (bad, '' if TOOLS else ' (assembled checks skipped)'))
     return 1 if bad else 0
 

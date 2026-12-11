@@ -10,6 +10,7 @@ the same image (little-endian).
 Only OpImageFetch followed by OpCompositeExtract of component 0 is handled; any other use of such an image stops
 the rewrite with an error.
 """
+import os
 import re
 import shutil
 import subprocess
@@ -90,8 +91,9 @@ def rewrite_file(src, dst):
     with tempfile.NamedTemporaryFile("w", suffix=".spvasm", delete=False) as f:
         f.write(res[0])
     r = subprocess.run(["spirv-as", "--target-env", "vulkan1.3", "-o", dst, f.name], capture_output=True, text=True)
-    if r.returncode:
+    if r.returncode:   # the text stays for a look, and the error names it
         raise RewriteError("spirv-as: %s (text kept in %s)" % (r.stderr.strip()[:300], f.name))
+    os.unlink(f.name)
     return res[1]
 
 
