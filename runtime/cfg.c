@@ -54,8 +54,8 @@ static const char *const known[] = {
     "BIND_MAP_DOWN", "BIND_MAP_LSTICK_LEFT", "BIND_MAP_LSTICK_UP", "BIND_MAP_LSTICK_RIGHT", "BIND_MAP_LSTICK_DOWN",
     "BIND_MAP_RSTICK_LEFT", "BIND_MAP_RSTICK_UP", "BIND_MAP_RSTICK_RIGHT", "BIND_MAP_RSTICK_DOWN",
     "BIND_ZL", "BIND_ZR", "BLOCK_VIEWS_3D", "CLOTH_REALTIME", "CMD_REC_FAST", "CMD_TRACK_FAST", "COLOR_BRIGHTNESS", "COLOR_CONTRAST", "COLOR_GAMMA", "COLOR_PRESET", "COLOR_SATURATION", "COPY_SHARDS", "DRAW_DISTANCE", "CORE_DIAG", "CORE_WAITS", "CRIT", "CRUMB_BIND", "CRIT_OUT", "CRT_FILTER", "CUBEMAP_RATE", "CRT_LINES", "DEBUG_MENU", "DESC_C0_SERIAL", "DESC_KEEP", "DESC_SAMP_GEN", "DESC_STAGE_ORIGIN", "DESC_TD_HASH", "DESC_TEMPLATE", "DEVICE_PROFILE", "DLSS_LOG", "DLSS_MODE", "DLSS_PRE_TONEMAP", "DLSS_PRE_TONEMAP_DOF", "MUSIC_VOLUME", "PRESET", "DLSS_PRESET", "DLSS_WARM_FULL", "DRAW_FAST", "DRAW_MERGE", "DRAW_PROFILE", "DUMP", "DUMP_BUF", "DUMP_DIR", "DUMP_LOG", "DUMP_UBO", "DYN_KEEP", "DYN_UBO",
-    "EXEFS", "EXPERIMENTAL_GEOMETRY", "FEEDBACK", "FIXED_STEP", "FIX_C0", "FIX_INDIRECT_RESET", "FIX_LQ_FOLD", "FIX_SCREEN_UV", "FIX_VS_FAULT", "FIX_ZERO", "FLIGHT", "FLIGHT_AT", "FLIGHT_DIR", "FNPROF", "FNPROF_OUT", "FLIGHT_FRAMES", "FLIGHT_SPIKE_MS",
-    "FLIGHT_THUMBS", "CONSOLE", "COOP", "COOP_PAD_DEVICE", "FMZ", "FMZ_SEL", "FOV", "FOV_PATCH", "FPS60", "FPS_LIMIT", "FRAME_GEN", "FRAME_GEN_BY", "FREEZE_IDLE", "FRZ_LAZY", "FRZ_WHOLE", "FSR3_SHADING_CHANGE", "FSR3_SHARPNESS", "FSR4_LDR", "FSR_DIR", "FREE_CORES", "FULLSCREEN", "GPL", "GPL_DRAW_BUILD", "GPU", "GPU_CHECKPOINTS", "GPU_HANG_S",
+    "EXEFS", "EXPERIMENTAL_GEOMETRY", "FEEDBACK", "FG_DUMP", "FIXED_STEP", "FIX_C0", "FIX_INDIRECT_RESET", "FIX_LQ_FOLD", "FIX_SCREEN_UV", "FIX_VS_FAULT", "FIX_ZERO", "FLIGHT", "FLIGHT_AT", "FLIGHT_DIR", "FNPROF", "FNPROF_OUT", "FLIGHT_FRAMES", "FLIGHT_SPIKE_MS",
+    "FLIGHT_THUMBS", "CONSOLE", "COOP", "COOP_PAD_DEVICE", "FMZ", "FMZ_SEL", "FOV", "FOV_PATCH", "FPS60", "FPS_LIMIT", "FRAME_GEN", "FRAME_GEN_BY", "FREEZE_IDLE", "FRZ_LAZY", "FRZ_WHOLE", "FSR3_SHADING_CHANGE", "FSR3_SHARPNESS", "FSR4FI_PACK", "FSR4_LDR", "FSR_DIR", "FREE_CORES", "FULLSCREEN", "GPL", "GPL_DRAW_BUILD", "GPU", "GPU_CHECKPOINTS", "GPU_HANG_S",
     "GPU_INDEX", "GPU_NAME", "GPU_TIMESTAMPS", "GPU_WRITE_SNAP", "GS_STORAGE_WRITEBACK", "GYRO_AUTO_BIAS", "GYRO_BIAS_PAD", "GYRO_BIAS_X", "GYRO_BIAS_Y", "GYRO_BIAS_Z", "GYRO_CALIBRATION", "HDR", "HDR_GAME_NITS", "HDR_NATIVE", "HDR_PEAK_NITS", "HDR_SHOULDER", "HDR_TRACE", "HDR_UI_NITS", "HEADLESS", "HEAP_LAZY", "HIGHFPS_FIX", "HOLD_TAKEBACK", "HOSTFN_FAST", "HOST_PROPS_CACHE", "INPUT", "INPUT_RECORD", "INPUT_SCRIPT", "LANG", "LAZY_CHUNK_KB", "LIB_PREBUILD",
     "LIB_PREBUILD_KEEP", "LIB_PREBUILD_THREADS", "LIST_RESTART", "LOCALE", "LOCK_HOLDS", "LOD_BIAS", "LOD_GUARD", "LOOKAHEAD", "MAP_STATE", "MEMORY", "MEM_AVAIL_RESERVE_MB", "MEM_COMMIT_RESERVE_MB", "MEM_FAST", "MEM_REPORT", "MEM_TRIM", "MENU_HINT", "MENU_LANG", "MENU_SCALE", "MENU_THEME", "MENU_TEST", "MODS_DISABLED", "MODS_ORDER",
     "MENU_TEST_DIR", "MENU_TEST_SET", "MERGE_STATS", "MINIMAL_LAYOUT", "MIRROR_BUDGET", "MIRROR_DIFF", "MIRROR_GAP", "MIRROR_OWN", "MIRROR_PRESNAP", "MIRROR_STAGED", "MOTION", "MOUSE_CAMERA", "MOUSE_SENS", "MOVIE_HOST", "MOVIE_PACE", "MTL_DUMP", "MUTEX_SPIN", "MVK_UPSCALE_BLIT", "NAN_GUARD", "NATIVE_GS", "NX2_READ_NOWAIT",
@@ -79,7 +79,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"GPU_INDEX", "display"}, {"VULKAN_DRIVER", "display"}, {"OUTPUT_RES", "display"}, {"RENDER_SCALE", "display"}, {"UPSCALER", "display"}, {"REACTIVE_MASK", "display"}, {"FSR3_SHADING_CHANGE", "display"}, {"FSR3_SHARPNESS", "display"}, {"WINDOW_FILTER", "display"}, {"DLSS_MODE", "display"}, {"DLSS_PRE_TONEMAP", "display"}, {"DLSS_PRE_TONEMAP_DOF", "display"}, {"PRESET", "display"}, {"DLSS_PRESET", "display"}, {"FSR_DIR", "display"}, {"FSR4_LDR", "display"}, {"SCENE_RES", "display"},
     {"ULTRAWIDE", "display"}, {"HUD_POSITION", "display"},
     {"LOD_BIAS", "display"}, {"OBJMV", "display"},
-    {"SHARPNESS", "display"}, {"SMAA", "display"}, {"AO", "display"}, {"DRAW_DISTANCE", "display"}, {"SHADOW_HIGH", "display"}, {"SHADOW_FAR", "display"}, {"CRT_FILTER", "display"}, {"CRT_LINES", "display"}, {"FRAME_GEN", "display"}, {"FRAME_GEN_BY", "display"}, {"ASPECT", "display"}, {"FOV", "display"}, {"COLOR_PRESET", "display"},
+    {"SHARPNESS", "display"}, {"SMAA", "display"}, {"AO", "display"}, {"DRAW_DISTANCE", "display"}, {"SHADOW_HIGH", "display"}, {"SHADOW_FAR", "display"}, {"CRT_FILTER", "display"}, {"CRT_LINES", "display"}, {"FRAME_GEN", "display"}, {"FRAME_GEN_BY", "display"}, {"FSR4FI_PACK", "display"}, {"ASPECT", "display"}, {"FOV", "display"}, {"COLOR_PRESET", "display"},
     {"COLOR_BRIGHTNESS", "display"}, {"COLOR_CONTRAST", "display"}, {"COLOR_SATURATION", "display"},
     {"COLOR_GAMMA", "display"}, {"HDR", "display"}, {"HDR_PEAK_NITS", "display"}, {"HDR_GAME_NITS", "display"},
     {"HDR_UI_NITS", "display"}, {"HDR_NATIVE", "display"},
@@ -166,7 +166,13 @@ static const CfgMeta metas[] = {
     // vk_crt.c: a CRT look on the finished SDR picture (Hookshot's filters); lines: the virtual raster's
     {"CRT_FILTER", "off", "off|lottes_grille|lottes_tv|hyllian|zfast", LIVE}, {"CRT_LINES", "240", "240|480|720", LIVE},
     {"FRAME_GEN", "off", "off|auto|2x|3x|4x|5x|6x|7x|8x", LIVE},   // vk_framegen.c, experimental
-    {"FRAME_GEN_BY", "builtin", "builtin|fsr3|dlss", LIVE},   // 2x, opt-in: AMD FSR 3.1 (vk_fsr3fi.c), NVIDIA DLSS-G (vk_dlssg.cpp)
+    // 2x, opt-in: AMD FSR 3.1 (vk_fsr3fi.c), NVIDIA DLSS-G (vk_dlssg.cpp), AMD's ML frame generation from a pack
+    // (vk_fsr4fi.c; the device is made for it only when it is chosen as the game starts). fsr4 is developer-only and
+    // not offered in the menu (menu.cpp rows_frame_gen), because no one can make a pack from this repository alone yet:
+    // it is last in the values so the menu's names keep matching the first ones, as PRESET does with lowspec.
+    {"FRAME_GEN_BY", "builtin", "builtin|fsr3|dlss|fsr4", LIVE},
+    // The pack folder of frame_gen_by = fsr4 ("~" expands); empty: fsr4fi-pack beside the executable. Read once.
+    {"FSR4FI_PACK", "", NULL, RESTART},
     {"ASPECT", "fit", "fit|stretch", LIVE}, {"FOV", "100", "70..140", LIVE},
     {"ULTRAWIDE", "0", "0|1", RESTART},
     {"HUD_POSITION", "edges", "edges|centered", RESTART},

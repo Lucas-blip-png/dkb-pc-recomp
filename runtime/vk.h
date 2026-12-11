@@ -45,7 +45,15 @@ typedef struct VkCtx {
         has_hdr_metadata,                   // VK_EXT_hdr_metadata (vk_hdr.c vk_hdr_metadata)
         has_swapchain_colorspace,           // VK_EXT_swapchain_colorspace enabled on the instance (HDR10 formats)
         has_anti_lag,                       // VK_AMD_anti_lag enabled and its antiLag feature there (vk_antilag.c)
-        has_low_latency2;                   // VK_NV_low_latency2 and VK_KHR_present_id enabled, presentId there (vk_reflex.c)
+        has_low_latency2,                    // VK_NV_low_latency2 and VK_KHR_present_id enabled, presentId there (vk_reflex.c)
+        has_cooperative_matrix;             // VK_KHR_cooperative_matrix enabled with its feature (vk_fsr4fi.c)
+    // The features the FSR 4 passes' shaders may need, 1 for each the device was made with (vk_fsr4fi.c load holds a
+    // pack's capability lines against them: runtime/fsr4fi_plan.h fsr4fi_cap_rule).
+    struct {
+        uint8_t vulkan_memory_model, float16, int8, int64, variable_pointers_storage_buffer, variable_pointers,
+            write_without_format, buffer_int64_atomics, shared_int64_atomics, image_int64_atomics, coop_conversions,
+            coop_flexible, float8_coop;
+    } fsr4fi_has;
     // Feedback loops (maxwell.md 1.9, vk_exec_draw.c feedback_prepare): a draw samples a target of its open pass that
     // an earlier draw of the pass wrote. DKB_FEEDBACK=0: VK_FEEDBACK_OFF (sampled in GENERAL without a barrier, the
     // old behaviour); VK_FEEDBACK_LAYOUT with VK_EXT_attachment_feedback_loop_layout and dynamicRenderingLocalRead
@@ -213,6 +221,7 @@ void vk_crt_release(void);
 // frames get none.
 int vk_fg_record(VkImage src, VkFormat fmt, int w, int h, const int crop[4], const VkFiInputs *fi, uint64_t frame_no, uint64_t antilag);
 void vk_fg_show(int (*pending)(void), uint64_t frame, uint64_t antilag);
+void vk_fg_owed_flip(void);   // the present thread, before it presents anything but the next job's made frame
 void vk_fg_release(void);   // before the device goes away
 // Made frames presented so far (any thread): the performance overlay's frames-on-screen rate.
 uint64_t vk_fg_made_total(void);
@@ -271,6 +280,7 @@ int vk_hdr_record(VkCommandBuffer cb, VkImage dst, VkImageView dst_view, VkForma
 VkImageView vk_hdr_ui_target(VkCommandBuffer cb, uint32_t w, uint32_t h);
 void vk_hdr_ui_compose(VkCommandBuffer cb, VkImageView dst_view, VkFormat fmt, uint32_t w, uint32_t h);
 void vk_hdr_to_srgb8(const uint8_t *in, uint8_t *out, size_t px, int a2r);
+float vk_hdr_peak_nits(void);   // hdr_peak_nits, the display's peak
 float vk_hdr_game_nits(void);   // hdr_game_nits, the paper white (vk_framegen.c compares the HDR picture by it)
 void vk_hdr_release(void);   // before the device goes away
 void vk_present_flip(void);
@@ -792,6 +802,28 @@ int vk_fsr3fi_generate(VkCommandBuffer cb, const VkFiInputs *in, VkImageView col
 void vk_fsr3fi_note_picture(VkCommandBuffer cb, const VkTexImage *out);
 void vk_fsr3fi_release(void);   // device idle, before it goes away
 int vk_fsr3_camera_factors(const float p[16], float f[4]);
+// AMD's machine-learning frame generation from a pack the user made (vk_fsr4fi.c, frame_gen_by = fsr4), over the same
+// inputs. vk_fsr4fi_wanted: the setting asks for it, the device can run it and its pack has not failed to load (it may
+// still be loading). vk_fsr4fi_wants_cooperative_matrix: the setting says fsr4 now, asked by vk_device.c as it makes
+// the device. vk_fsr4fi_generate: records the passes for the frame shown as `color` (a sampled view of color_image,
+// width x height, format picture_format, GENERAL) into `out` (as for vk_fsr3fi_generate); hudless, hudless_image: the
+// same frame before the game's HUD, or NULL for none. The passes keep the frame before themselves. 1 when it made the
+// frame; 0 when not (not wanted, the pack still loading, another size, a restart), which leaves it to the caller.
+// picture_format: R8G8B8A8_UNORM, or A2B10G10R10_UNORM_PACK32 for pictures of PQ code values (the hudless one too),
+// with pq_peak_nits the display's peak.
+int vk_fsr4fi_wanted(void);
+int vk_fsr4fi_wants_cooperative_matrix(void);
+int vk_fsr4fi_generate(VkCommandBuffer cb, const VkFiInputs *in, VkFormat picture_format, VkImage color_image,
+                       VkImageView color, VkImage hudless_image, VkImageView hudless, VkImageView out, uint32_t width,
+                       uint32_t height, float pq_peak_nits, int parts);
+// parts: the most parts the caller submits the frame's operations in (fsr4fi_plan.h, "a frame's operations in parts").
+// cb gets the first. vk_fsr4fi_parts_left says how many more the frame recorded last has, vk_fsr4fi_part records one
+// of them (1 to that number), and the caller submits them in order, each when the one before it is done. Parts it
+// has to drop leave the passes' history half written: vk_fsr4fi_restart makes the next frame a restart.
+int vk_fsr4fi_parts_left(void);
+void vk_fsr4fi_part(VkCommandBuffer cb, int part);
+void vk_fsr4fi_restart(void);
+void vk_fsr4fi_release(void);   // device idle, before it goes away
 
 // FSR 3.1 in place of the game's upscaler (vk_fsr3.c, upscaler = fsr3), over the inputs above. vk_fsr3_wanted: the
 // setting asks for it (read once a frame) and nothing has failed. vk_fsr3_record is vk_dlss_record's counterpart with

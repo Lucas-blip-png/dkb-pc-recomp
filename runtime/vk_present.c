@@ -877,6 +877,7 @@ void vk_present_release(void) {
         vk_fg_release();
         vk_dlssg_release();   // after frame generation's: nothing records a set once that is let go
         vk_fsr3fi_release();
+        vk_fsr4fi_release();
         vk_color_release();
         vk_hdr_release();
         free_capture();

@@ -759,8 +759,11 @@ static const char *present_note(void) {
 // Frame generation (vk_framegen.c, Bananza only): off, Auto (a frame for each of the display's refreshes) or a fixed
 // 2x to 8x, live; the names follow the order of cfg.c's list of values. It makes no frames in VSync (fifo) mode, which
 // the note under the value says while both are chosen. "Made by" (frame_gen_by: vk_fsr3fi.c, vk_dlssg.cpp) is shown at
-// 2x only, the one multiplier AMD's interpolation and NVIDIA's DLSS Frame Generation make frames for; its note says what
-// they need while one is chosen. NVIDIA's is offered on Windows only, where its D3D12 route exists.
+// 2x only, the one multiplier AMD's interpolation and NVIDIA's DLSS Frame Generation make frames for; its note says
+// what they need while one is chosen. NVIDIA's is offered on Windows only, where its D3D12 route exists. fsr4
+// (vk_fsr4fi.c) is developer-only and never offered: it is last in cfg.c's values, so the first names still match, and
+// set in dkb.ini the row shows the raw value "fsr4" (opt_choice_list finds no offered choice for it), as the PRESET row
+// does with lowspec; a step left or right from it picks Built-in.
 static void rows_frame_gen(void) {
     static const UiTextId names[] = {UI_MENU_OFF, UI_MENU_AUTO, UI_MENU_FRAME_GEN_2X, UI_MENU_FRAME_GEN_3X,
                                      UI_MENU_FRAME_GEN_4X, UI_MENU_FRAME_GEN_5X, UI_MENU_FRAME_GEN_6X,

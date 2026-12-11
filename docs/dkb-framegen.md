@@ -60,7 +60,7 @@ The depth and motion are the temporal upscaler's: `vk_dlss.c` `vk_temporal_input
 - a temporal upscaler drew this frame's 3D (`upscaler = dlss`, `fsr3` or `fsr4`, with the 3D below the output size, so that a scene was noted at the input size), and the projection is a perspective one;
 - the GPU has push descriptors, storage images without a format and the subgroup arithmetic and quad operations the passes need (the log says what is missing);
 - the history is there: the first frame after a gap, a resize or a camera cut is made by the built-in interpolation, as is any frame the passes refuse (a picture whose shape is not the 3D's).
-- the history is an SDR picture: AMD's passes read 8-bit colour, so with the game's own HDR picture (`hdr_native`, a PQ history) the built-in interpolation makes the frame, which works on the PQ code values (`vk_framegen.c` `record`);
+- the game's own HDR picture (`hdr_native`, a PQ history): AMD FSR 3.1's and NVIDIA's passes read an SDR picture here, so with `frame_gen_by = fsr3` or `dlss` the built-in interpolation makes the frame, which works on the PQ code values (`vk_framegen.c` `record`). The FSR 4 passes take the HDR picture as it is, with the same pack: AMD's library, given a 10-bit PQ picture, recorded the same shaders and operations as for an SDR one, with the picture's copy in the 10-bit format and two constants changed (the transfer function, and the peak luminance, here `hdr_peak_nits`). The frames without their HUD are made there too (below), in the picture's own encoding;
 
 Otherwise the built-in frame is made, with no other change to frame generation.
 
@@ -71,7 +71,7 @@ The game draws its HUD into the same picture the upscaler wrote, so AMD's interp
 Bananza draws the upscale into a 3D-sized R11G11B10F picture, then draws the HUD into that same image with blended quads, and one last draw reads it with bilinear filtering and writes the window texture, whose sRGB format encodes it (no tone mapping between them). So:
 
 1. `vk_fsr3fi_note_picture` (called by `vk_fsr3.c`, `vk_fsr4.c` and `vk_dlss.c` right after the upscaler wrote the output) copies the output into a ring of three images before the HUD is drawn, and notes the copy with the frame's depth and motion.
-2. `shaders/fg_hudless.comp` (run by `vk_framegen.c` before AMD's passes) does the last draw's work on the copy: bilinear to the window texture's size, sRGB encoded. Where that is within 3 levels of the frame as shown, it keeps the shown pixel exactly, so AMD's test sees no HUD there; elsewhere, the HUD's pixels, it gives the scene behind.
+2. `shaders/fg_hudless.comp` (run by `vk_framegen.c` before AMD's passes) does the last draw's work on the copy: bilinear to the window texture's size, sRGB encoded. Where that is within 3 levels of the frame as shown, it keeps the shown pixel exactly, so AMD's test sees no HUD there; elsewhere, the HUD's pixels, it gives the scene behind. With the game's own HDR picture and `frame_gen_by = fsr4`, the last draw is the game's HDR pass instead: a matrix, then PQ. The matrix was measured on 3.2.0 (a fit of the window texture against the copy): Display P3 to Rec. 2020 times the paper white (`hdr_game_nits`) over 10000 (`runtime/fg_hudless.h`); the limit there is 2.5 codes of 1023. On a gameplay frame 99.997 % of the pixels outside the HUD came within 1 code (99.997 % again at a paper white of 300), AMD's library given the same pictures made the same frames pixel for pixel (six consecutive frames in motion), and over HUD pixels that did not change, the made frames' mean error fell from 0.9 to 0.3 codes and the pixels more than 8 codes off from 0.6-0.9 % to 0.01-0.02 %. Tested by `tests/fg_hudless_test.c` (the matrix against one built from the chromaticities, the limit, and which frames get the picture).
 3. The pictures of this frame and the one before go to `vk_fsr3fi_generate` as its sources, and the frame as shown is the inpainting pass's backbuffer. A frame without them (the first one after a change, a picture of another shape than the window texture, a crop of part of it, a frame whose upscaler did not note a picture) is interpolated from the frames as shown, with the HUD moved as before.
 
 The log says `fsr3fi: the upscaled picture is copied before the game's HUD` when the copies are made, and the 2x `fg:` line counts the made frames that used the frames without their HUD. With FSR 4 (a Windows build, `vk_fsr4.c`) and DLSS (`vk_dlss.c`) the copy is taken the same way, from the same output image; those two were compiled but not run on the machine this was written on.
@@ -90,6 +90,107 @@ NGX offers DLSS Frame Generation (DLSS-G) from the RTX 40 series on (NGX decides
 - Any failure (an image or fence that cannot be shared, NGX refusing the feature, a queue that does not finish within 5 s) turns the route off for the run, logged once as `dlssg: <reason>; DLSS Frame Generation is off for this run, the built-in interpolation makes the frames`.
 
 Log lines: `dlssg: a D3D12 device on <GPU> (LUID H:L) makes the frames: NGX's D3D12 frame generation is available`, `dlssg: frame generation feature made for WxH from a RWxRH scene`, `dlssg: the first frame made by DLSS Frame Generation (...)`, every 3000 made frames how many had the picture before the HUD and how many reset the history, and `by DLSS Frame Generation N` in the 2x `fg:` line.
+
+## AMD's machine-learning frame generation from your own pack (`frame_gen_by = fsr4`, developer-only)
+
+Developer-only: `fsr4` is not offered in the menu or in `dkb.ini.example`, and runs only when set by hand
+(`frame_gen_by = fsr4` in `dkb.ini`, or `DKB_FRAME_GEN_BY=fsr4`). A pack is made from a recording of AMD's library,
+and the host that records it is not in this repository yet, so nobody can make a pack from the repository alone. A
+pack is code that runs on your GPU: never use a pack someone else made.
+
+`frame_gen_by = fsr4` makes the 2x frame with the passes of AMD's machine-learning frame generation (FSR 4, Frame Generation 4.0.2): a network of 191 compute passes and four passes around it, in place of FSR 3.1's optical flow. Nothing of AMD's is in this repository or in a release. The passes, their weights and the order they run in come from a **pack** you make on your own machine from your own copy of AMD's library with `tools/fsr4fi/mkpack.py` (`tools/fsr4fi/README.md`): a folder with `plan.txt`, the pass shaders, the weights and two small constant files. `runtime/vk_fsr4fi.c` reads the pack and replays its list of clears, copies and dispatches each frame, over the same inputs as `fsr3` (the shown picture, the picture before the HUD, the upscaler's depth and motion); the constant blocks the passes read per frame are built in `runtime/fsr4fi_consts.h`.
+
+Setting it up:
+
+- Make a pack for your **output size** (a pack is for one size; the 3D's size may be any of the same shape) and put it in `fsr4fi-pack` beside the executable, or set `fsr4fi_pack` (`DKB_FSR4FI_PACK`, `~` expands) to its folder.
+- Set `frame_gen = 2x` and `frame_gen_by = fsr4`, and restart: the passes multiply cooperative matrices (`VK_KHR_cooperative_matrix`), which the device is made with only when `fsr4` is the setting as the game starts. Set while the game runs, it says so in the log and the built-in interpolation keeps making the frames until the restart.
+- The pack folder also holds `AMD-LICENSE.txt`, which `mkpack.py` writes: AMD's copyright and MIT notice, the text
+  under which the licence file of AMD's FidelityFX SDK lists its signed frame generation libraries.
+- The first frames are the built-in ones: a worker thread builds the pack's pipelines, which takes the driver seconds the first time (a pipeline cache, `pipelines.cache`, is kept in the pack folder).
+
+The conditions of `fsr3` above apply (2x, a temporal upscaler's depth and motion), except the picture's: the
+passes take the SDR picture and the game's own HDR picture (`hdr_native`, PQ code values in A2B10G10R10), with the
+picture before the HUD made for both. And also:
+
+- the picture has the pack's size, and the 3D its shape;
+- the GPU has `VK_KHR_cooperative_matrix`, push descriptors and the subgroup size the pack's passes ask for (32 on AMD's);
+- the device covers what the pack's shaders need (below);
+- the passes keep the frame before themselves, so a frame they were not given (another size, the pipelines not ready) makes the next one a restart: the passes run, and the built-in interpolation makes that frame. The same holds for the frame the upscaler's own history restarts on (a camera cut, a load), for a frame whose number does not follow the last one's, and for the first frame that has a picture before the HUD after one that had none, or the reverse.
+
+What the device needs. `plan.txt` lists every SPIR-V capability, cooperative matrix type and matrix multiply of the
+pack's shaders (`tools/fsr4fi/README.md`), and the pack is refused before anything is built when the device does not
+cover them (`fsr4fi_device_covers` in `runtime/fsr4fi_plan.h`). For the shaders of a 2560x1440 pack made from AMD's
+4.0.2 library, `mkpack.py` lists 14 capabilities (`CooperativeMatrixConversionsNV`, `CooperativeMatrixKHR`,
+`Float16`, `ImageQuery`, `Int64`, `Int64Atomics`, `Int64ImageEXT`, `Int8`, `Shader`, `StorageImageExtendedFormats`,
+`StorageImageWriteWithoutFormat`, `VariablePointers`, `VariablePointersStorageBuffer`, `VulkanMemoryModel`), 16x16
+matrices of 16-bit and 32-bit floats and of 8-bit and 32-bit unsigned integers at subgroup scope, and one multiply,
+16-bit floats into 32-bit ones at 16x16x16. `CooperativeMatrixConversionsNV` needs `cooperativeMatrixConversions` of
+`VK_NV_cooperative_matrix2`. On the one GPU tested (RX 7900 XTX, RADV, Mesa 26.3.1) RADV lists that extension only
+when the game starts with `radv_cooperative_matrix2_nv=true` in its environment, so without it the pack is refused
+and the log says so. NVIDIA, Intel and Windows are untested.
+
+What the check does not cover. A cooperative matrix type is matched against the driver's list in any role (A, B or
+accumulator), not by its use as the specification's rule (VUID 10163) says: our 8-bit float decode declares 32-bit
+matrices in the B use, which no RADV entry lists there, and AMD's own shaders convert B-use matrices to accumulator
+ones, which the text of `SPV_NV_cooperative_matrix2` does not allow (spirv-val refuses 45 of the 195 shaders AMD's
+library recorded). The check does not judge those conversions at all. RADV on the RX 7900 XTX compiled and ran the
+passes with frames identical to AMD's library (the measurements below).
+
+Log lines: `fsr4fi: the pack in <folder> is ready: N pipelines in S s, for a WxH picture`, `fsr4fi: making the 2x frames at WxH from RWxRH depth and motion`, and one line the first time frames are left to the built-in interpolation for a reason (`the pack's pipelines are being built`, another picture size, another shape). A pack that cannot be used gives its reason (`plan.txt` line and what is wrong with it, a file of the wrong size, a pipeline the driver refused) and `fsr4fi: AMD's frame generation is off for this run`. When some frames that had depth and motion were not generated, `fsr4fi: of the last 600 frames with depth and motion N were generated; the others: ...` counts them by reason every 600 frames, and the `fg:` statistics line counts the frames that had no depth and motion at all (`without depth and motion N`: the title screen, loading). With `frame_gen` at Auto or 3x and above, one `fg: frame_gen_by = ...` line says the built-in interpolation makes the frames.
+
+A pack the device does not cover gives `fsr4fi: <folder>: ` and what is missing (`the pack needs <capability>, and
+the device was made without <feature>`, `the device has no cooperative matrix of ...` or `the device cannot multiply
+...`), on RADV one more line naming `radv_cooperative_matrix2_nv=true` when the conversions are what is missing, then
+the line that it is off for this run. A pack made before packs listed what they need is refused with `made before
+packs listed what they need: make it again`: `mkpack.py` makes it again from the same recording.
+
+What is tested where: the pack tools, the pack reader, the rule for which frames restart and the constant blocks have CPU tests (`fsr4fi-pack`, `fsr4fi-rewrite`, `fsr4fi-plan`, `fsr4fi-consts` in `tests/manifest.toml`). The Vulkan side has no automated test: which frames fit a pack, which of the caller's images a name is and the camera step kept between frames are in the two headers and tested there; making the images and pipelines and replaying the list is only run by the game.
+
+What was measured (one machine: RX 7900 XTX, RADV, Mesa 26.3.1, Linux; SDR, 2560x1440, FSR 4 upscaling at full scene resolution, `frame_gen = 2x`, a scripted walk in the first canyon, 100 to 135 s a run; Windows and other GPUs and drivers are untested):
+
+- every 2x frame was made by the pack's passes once it was ready (`by AMD FSR 4` equal to `made` in each `fg:` line), with 0 validation errors and no GPU fault in the kernel log over seven runs;
+- one made frame was written out with the two game frames around it (`DKB_FG_DUMP`): six patches of it (a wall's corner, the character, a bush, a doorway, the floor, a tree) each lay at half the motion between the two game frames, for example the floor 22 of 40 pixels along, and the HUD was whole;
+- against AMD's own library on the same frames: a debug build wrote out eight frames in a row as the passes were given them (picture, picture before the HUD, depth, motion, camera), and AMD's 4.0.2 library was run on those under Wine. The frame, dilate and splatting blocks were AMD's byte for byte. Each of the six made frames matched AMD's at 56.8 to 60.4 dB, 90 to 94% of the pixels the same byte for byte and under 0.4% differing by more than 2 of 255. What differs comes from the camera matrices, which agree to about 0.0001: AMD's library builds them in single precision from the camera's position, and with this scene's coordinates (hundreds of units from the origin) its own matrices put a still point 0.2 to 2.7 pixels from where the game's motion vectors say it went, against 0.03 for the ones made here from the game's double-precision step. For the comparison AMD's library was therefore given the same camera path moved to the origin; with the game's real coordinates its frames differ more (40.5 to 45 dB against ours);
+- the three generators on those same frames, during a fast turn: FSR 3.1's frames are 35 to 38 dB from AMD's machine-learning ones, the built-in interpolation's 20 to 26 dB; in the crops looked at, the built-in frame tore a pillar that both AMD generators kept whole, and both AMD generators left a pale rim beside HUD icons that passed over scenery;
+- AMD's library makes one frame a call: asked for 2, 3 or 4 (`numGeneratedFrames`), it returned success, recorded the same passes and wrote only the first output. So 2x is all this route can do. Our own replay cannot move the frame in time either: with the 0.5 in the splatting blocks changed to 0.25, 0.33 or 0.75, a picture moved 24 pixels still came out 10 to 14 pixels along instead of 6, 8 or 18, and no longer clean;
+- it costs more than the other two, and the cost is the passes' own GPU time: a timer around them (one `fsr4fi: the passes took` log line every 1800 frames) read 9.4 to 12.1 ms a frame at 2560x1440 on the RX 7900 XTX in four runs, the longest frame 16.4 ms. A game frame that takes 17 ms without them takes about 28 ms with them, so where the game alone holds 60 it now holds 35 or so. At a 60 fps limit five runs with these passes averaged 32.8 to 52.8 game frames a second (1% low 13.6 to 29.2; the runs do not play the same moments), with stretches at 26 to 34 in the scene's heavy part where the built-in interpolation held 48 to 58; the built-in interpolation averaged 55.3 and 56.6, FSR 3.1 54.7 and 55.7. At a 40 fps limit one run held 40 throughout and another fell to 27 to 35 in the heavy part. Those figures are from before two changes (2026-12-09), which the figures after this sentence measure. The passes are now submitted in up to eight parts, each when the one before it is done (`fsr4fi_parts` in `runtime/fsr4fi_plan.h`, `finish_parts` in `runtime/vk_framegen.c`), so the game's own submissions, among them the small texture read-backs its thread waits for, go between the parts instead of behind 11 ms of passes; the first part holds every operation that reads the upscaler's depth and motion, which the game's next frame overwrites. And the made frame is presented when its work is done, with the game's frame half an interval after that; before, the made frame's present went out about 11 ms ahead of its picture, and in a third to a half of the frames its work was not done when the game's frame was released. In one uncapped run each (the scene's own cap is 60; a 60 Hz display, with the refresh check told 165 Hz for the measurement) the game averaged 55.5 frames a second with the passes (1% low 36.7), 54.4 with them in HDR (1% low 37.0) and 56.8 with the built-in interpolation (1% low 43.0); the frames over 25 ms were 50, 59 and 7. The game thread's wait fell from about 10 ms a frame to 2.0 (4.1 in HDR; built-in 0.5). Two more uncapped rounds, interleaved: 57.6 and 57.6 with the passes (1% low 40.8 and 39.2; 14 and 31 frames over 25 ms) against 57.1 and 57.6 with the built-in interpolation (1% low 43.0 and 44.9; 11 and 7), so the average is the same and the slowest frames stay a little behind. Sixteen parts instead of eight measured the same within that spread (58.1 and 57.5, 1% low 44.0 and 40.8). At a 30 fps limit all three held 30 with every frame made. The passes themselves still take 9.0 ms a frame uncapped and 13.6 at a 30 limit, where the GPU clocks down. Set the frame limit to what the game holds with them;
+- most of that time was the software conversion of the 8-bit floats in the network's last layers, which this GPU
+  cannot convert itself. Since 2026-12-09 `tools/fsr4fi/fp8soft.py` decodes them with 20 matrix operations instead of
+  45: it builds the 32-bit float's bits from the byte, the same bits for every byte (`fsr4fi-rewrite` runs the
+  emitted instructions over all 256 bytes). In runs that alternated a pack made before and one made after (one run
+  each, the canyon walk, 2560x1440) the passes took 5.2 ms a frame against 9.3 uncapped in SDR, 5.1 against 9.4 in
+  HDR, and at a 40 fps limit 6.8 against 10.5 in SDR and 6.9 against 10.7 in HDR. Timed operation by operation, the
+  16 passes with 8-bit float matrices took 4.3 ms of 5.5 a frame, against 8.3 of 9.3 before. The game's frame rate
+  did not change measurably, as it holds the scene's own cap of 60 either way: over the first 60 s 55.5 against 55.3
+  frames a second in SDR and 55.5 against 55.0 in HDR, 1% low 33.1 against 32.5 and 33.3 against 34.2; at the
+  40 fps limit 39.2 against 39.3 and 39.3 against 39.4, 1% low 31.2 against 30.5 and 31.5 against 30.1. The made
+  frames did not change: AMD's library, run under Wine with the rewritten passes, left the same pictures, images and
+  buffers byte for byte as before, and eight frames in a row written out by the game with the new pack (SDR and HDR, in
+  motion) were identical byte for byte to what AMD's library made from them on frames 2 to 7. A pack made before
+  this must be made again from a new recording (`tools/fsr4fi/README.md`); there were 0 validation errors and no
+  GPU fault in the kernel log over these runs;
+- later the same day the weights of those layers came to be decoded once, when the pack is made: `mkpack.py` writes a
+  16-bit float copy of them after the recorded bytes in `weights.bin`, and `fp8rewrite.py` points the 16 passes'
+  weight loads at it. It also keeps the 8-bit float matrices as 16-bit float ones inside the shaders, converting only
+  where they are loaded from or stored to memory, so what the passes still decode is the 8-bit floats they write and
+  read back themselves. `weights.bin` is three times the size: 31,971,456 bytes at 2560x1440 against 10,657,152. The
+  game binary did not change; it sizes the buffer from the plan's `buffer weights` line. In runs that alternated a
+  pack made before and one made after (one run each, the canyon walk, 2560x1440) the passes took 3.9 ms a frame
+  against 5.4 uncapped in SDR, 3.9 against 5.3 in HDR, and at a 40 fps limit 4.4 against 6.9 in SDR and 4.3 against
+  6.8 in HDR. Timed operation by operation, the 16 passes took 2.8 ms of 4.2 a frame, against 4.0 of 5.1 before. The
+  game's frame rate again did not change measurably: over the first 60 s 55.7 against 55.2 frames a second in SDR and
+  55.5 against 55.4 in HDR, 1% low 34.5 against 33.1 and 32.8 against 33.6; at the 40 fps limit 39.4 against 39.3 and
+  39.2 against 39.3, 1% low 32.8 against 31.7 and 31.2 against 32.3. The made frames did not change: AMD's library,
+  run under Wine with the new rewrite (without the copy, which the library does not have), left the same pictures,
+  images and buffers byte for byte as with the previous one, in a full and a HUD-less recording; and eight frames in
+  a row written out by the game with the new pack, in SDR and in HDR, were identical byte for byte to what AMD's
+  library made from them on frames 2 to 7 (the HDR sequence had little motion, though its made frames differed from
+  both game frames around them on 8 to 10% of the pixels). Once the pack was ready, both packs alike left one or two
+  frames in 600 to the built-in interpolation (after a frame without depth and motion, or after a restart of the
+  upscaler's history). A pack made before this must be made again from a new recording; there were 0 validation
+  errors and no new GPU fault in the kernel log over these runs;
+- with a warm `pipelines.cache` the 195 pipelines were ready in under a second; the first time they took 5.7 s in the game (46 s in a tool that built them with no driver cache at all);
+- a 1920x1080 picture with the 2560x1440 pack: one log line, and the built-in interpolation made every frame.
 
 ## Requirements
 
@@ -126,13 +227,14 @@ A skipped frame is shown as the game's frame alone.
 
 At 2x, every 5 seconds:
 
-`fg: 5.0 s: real R fps, shown S fps, made N (by AMD FSR 3.1 M, K of them with the frames without their HUD); skipped: no history A, hitch B, over refresh C, crop D; real cut short E; late >2 ms F`
+`fg: 5.0 s: real R fps, shown S fps, made N (by AMD FSR 3.1 M, by AMD FSR 4 M4, by DLSS Frame Generation G; K of them with the frames without their HUD); skipped: no history A, hitch B, over refresh C, crop D; real cut short E, shown during the next frame O; late >2 ms F`
 
 - real: game frames per second.
 - shown: real plus made frames per second.
-- made: made frames in the period; by AMD FSR 3.1 and by DLSS Frame Generation: those AMD's passes (`frame_gen_by = fsr3`) and NVIDIA's feature (`frame_gen_by = dlss`) made, the rest the built-in interpolation; K: those of M that had the frames without their HUD.
+- made: made frames in the period; by AMD FSR 3.1, by AMD FSR 4 and by DLSS Frame Generation: those AMD's FSR 3.1 passes (`frame_gen_by = fsr3`), the passes of a pack (`frame_gen_by = fsr4`) and NVIDIA's feature (`frame_gen_by = dlss`) made, the rest the built-in interpolation; K: those of M that had the frames without their HUD.
 - skipped: made frames not produced, by reason (see above).
 - real cut short: the game's frame was flipped before its half-interval wait ended because a newer frame was already waiting.
+- shown during the next frame: with the FSR 4 passes only. The game's frame was due while the next made frame was already being worked on, so it was flipped at its time during that work (`vk_fg_show`, `vk_fg_owed_flip`) instead of at once. It is not cut short: it still follows its made frame by half an interval.
 - late >2 ms: the game's frame flipped more than 2 ms after its due time.
 
 With Auto and 3x to 8x, from the present thread:

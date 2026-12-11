@@ -96,6 +96,8 @@ static void present_main(void *arg) {
         int made = held ? 0 : vk_fg_record(j.image, j.format, j.w, j.h, j.has_crop ? j.crop : NULL, &j.fi,
                                            flight_on ? j.frame : 0, j.antilag);
         int blit = 0;
+        // a game frame vk_fg_show still owes the screen goes out before this job's own (vk_framegen.c vk_fg_owed_flip)
+        if (made != 1) vk_fg_owed_flip();
         if (!made && !held)
             blit = vk_present_blit(j.image, VK_IMAGE_LAYOUT_GENERAL, j.format, j.w, j.h, j.has_crop ? j.crop : NULL,
                                    flight_on ? j.frame : 0, j.antilag, j.reflex);
