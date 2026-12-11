@@ -89,3 +89,5 @@ spv/
 fsr4fi-pack/
 # The made frames DKB_FG_DUMP writes (vk_framegen.c fg_dump_write) are the game's pictures: local only.
 fg-dump/
+# DKB_DUMP frame dumps (vk_dump.c): pass targets of the game, never committed
+/dump/
