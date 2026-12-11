@@ -166,9 +166,11 @@ static const CfgMeta metas[] = {
     // vk_crt.c: a CRT look on the finished SDR picture (Hookshot's filters); lines: the virtual raster's
     {"CRT_FILTER", "off", "off|lottes_grille|lottes_tv|hyllian|zfast", LIVE}, {"CRT_LINES", "240", "240|480|720", LIVE},
     {"FRAME_GEN", "off", "off|auto|2x|3x|4x|5x|6x|7x|8x", LIVE},   // vk_framegen.c, experimental
-    // 2x, opt-in: AMD FSR 3.1 (vk_fsr3fi.c), AMD's ML frame generation from a pack (vk_fsr4fi.c; the device is made
-    // for it only when it is chosen as the game starts), NVIDIA DLSS-G (vk_dlssg.cpp)
-    {"FRAME_GEN_BY", "builtin", "builtin|fsr3|fsr4|dlss", LIVE},
+    // 2x, opt-in: AMD FSR 3.1 (vk_fsr3fi.c), NVIDIA DLSS-G (vk_dlssg.cpp), AMD's ML frame generation from a pack
+    // (vk_fsr4fi.c; the device is made for it only when it is chosen as the game starts). fsr4 is developer-only and
+    // not offered in the menu (menu.cpp rows_frame_gen), because no one can make a pack from this repository alone yet:
+    // it is last in the values so the menu's names keep matching the first ones, as PRESET does with lowspec.
+    {"FRAME_GEN_BY", "builtin", "builtin|fsr3|dlss|fsr4", LIVE},
     // The pack folder of frame_gen_by = fsr4 ("~" expands); empty: fsr4fi-pack beside the executable. Read once.
     {"FSR4FI_PACK", "", NULL, RESTART},
     {"ASPECT", "fit", "fit|stretch", LIVE}, {"FOV", "100", "70..140", LIVE},

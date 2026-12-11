@@ -2,7 +2,9 @@
 
 `runtime/vk_fsr4fi.c` makes the in-between frame with the passes of AMD's ML frame generation (Frame Generation
 4.0.2). Nothing of AMD's is in this repository: the passes, their weights and their order come from a **pack** made on
-your own machine from your own copy of AMD's library, and the pack stays under `build/`.
+your own machine from your own copy of AMD's library, and the pack stays under `build/`. `frame_gen_by = fsr4` is
+developer-only, in neither the menu nor `dkb.ini.example`: the host that records AMD's library is not in this
+repository, so nobody can make a pack from the repository alone yet, and a pack someone else made must never be used.
 
 - `mkpack.py <recording> <pack folder> [--hudless <recording>]` makes the pack from a recording of the library at one
   output size. It refuses a recording that breaks what the runtime assumes (see its header).

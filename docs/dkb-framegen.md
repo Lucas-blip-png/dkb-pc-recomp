@@ -91,16 +91,19 @@ NGX offers DLSS Frame Generation (DLSS-G) from the RTX 40 series on (NGX decides
 
 Log lines: `dlssg: a D3D12 device on <GPU> (LUID H:L) makes the frames: NGX's D3D12 frame generation is available`, `dlssg: frame generation feature made for WxH from a RWxRH scene`, `dlssg: the first frame made by DLSS Frame Generation (...)`, every 3000 made frames how many had the picture before the HUD and how many reset the history, and `by DLSS Frame Generation N` in the 2x `fg:` line.
 
-## AMD's machine-learning frame generation from your own pack (`frame_gen_by = fsr4`, experimental)
+## AMD's machine-learning frame generation from your own pack (`frame_gen_by = fsr4`, developer-only)
+
+Developer-only: `fsr4` is not offered in the menu or in `dkb.ini.example`, and runs only when set by hand
+(`frame_gen_by = fsr4` in `dkb.ini`, or `DKB_FRAME_GEN_BY=fsr4`). A pack is made from a recording of AMD's library,
+and the host that records it is not in this repository yet, so nobody can make a pack from the repository alone. A
+pack is code that runs on your GPU: never use a pack someone else made.
 
 `frame_gen_by = fsr4` makes the 2x frame with the passes of AMD's machine-learning frame generation (FSR 4, Frame Generation 4.0.2): a network of 191 compute passes and four passes around it, in place of FSR 3.1's optical flow. Nothing of AMD's is in this repository or in a release. The passes, their weights and the order they run in come from a **pack** you make on your own machine from your own copy of AMD's library with `tools/fsr4fi/mkpack.py` (`tools/fsr4fi/README.md`): a folder with `plan.txt`, the pass shaders, the weights and two small constant files. `runtime/vk_fsr4fi.c` reads the pack and replays its list of clears, copies and dispatches each frame, over the same inputs as `fsr3` (the shown picture, the picture before the HUD, the upscaler's depth and motion); the constant blocks the passes read per frame are built in `runtime/fsr4fi_consts.h`.
-
-A pack is code that runs on your GPU. Use only a pack you made yourself.
 
 Setting it up:
 
 - Make a pack for your **output size** (a pack is for one size; the 3D's size may be any of the same shape) and put it in `fsr4fi-pack` beside the executable, or set `fsr4fi_pack` (`DKB_FSR4FI_PACK`, `~` expands) to its folder.
-- Set `frame_gen = 2x` and `frame_gen_by = fsr4`, and restart: the passes multiply cooperative matrices (`VK_KHR_cooperative_matrix`), which the device is made with only when `fsr4` is the setting as the game starts. Chosen in the menu while the game runs, it says so in the log and the built-in interpolation keeps making the frames until the restart.
+- Set `frame_gen = 2x` and `frame_gen_by = fsr4`, and restart: the passes multiply cooperative matrices (`VK_KHR_cooperative_matrix`), which the device is made with only when `fsr4` is the setting as the game starts. Set while the game runs, it says so in the log and the built-in interpolation keeps making the frames until the restart.
 - The first frames are the built-in ones: a worker thread builds the pack's pipelines, which takes the driver seconds the first time (a pipeline cache, `pipelines.cache`, is kept in the pack folder).
 
 The conditions of `fsr3` above apply (2x, a temporal upscaler's depth and motion, an SDR picture), and also:
