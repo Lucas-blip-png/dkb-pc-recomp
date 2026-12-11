@@ -39,12 +39,11 @@ frame where a pack made with the shorter decode alone took 5.4, in one run each 
 They need `spirv-as` and `spirv-dis` (SPIRV-Tools): on PATH, or for `static.py` in the `--tools` folder first.
 
 The description of AMD's FidelityFX SDK v2.4.0 file (`desc/fg-d002dabff8c5.json`, the first 12 hex digits of its
-SHA-256) is not in this repository yet: it waits for recordings at the eleven output sizes setup offers (1280x720,
-1280x800, 1600x900, 1920x1080, 1920x1200, 2560x1080, 2560x1440, 2560x1600, 3440x1440, 3840x1600, 3840x2160). Until then
-setup says so and makes no pack. At 2560x1440 the pack `static.py` made from the DLL file with a description of one
-recording was byte for byte the pack `mkpack.py --sized` made from that recording (199 files), and equal to the pack
-made before this change but for the names of the plan and the tensor block and the plan's tensor line; the other ten
-sizes are not yet run.
+SHA-256) is in this repository, made from recordings at the eleven output sizes setup offers (1280x720,
+1280x800, 1600x900, 1920x1080, 1920x1200, 2560x1080, 2560x1440, 2560x1600, 3440x1440, 3840x1600, 3840x2160). At each
+of them the pack `static.py` made from the DLL file was byte for byte the pack `mkpack.py --sized` made from the
+recording at that size (199 files), and at 2560x1440 equal to the pack made before this change but for the names of
+the plan and the tensor block and the plan's tensor line.
 
 ## The recording
 
