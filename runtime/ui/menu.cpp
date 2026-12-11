@@ -919,6 +919,7 @@ static void rows_render_options(const MenuTarget &target) {
         opt_choice_list("DKB_DRAW_DISTANCE", UI_MENU_DRAW_DISTANCE, dd, dn, 5, UI_MENU_DRAW_DISTANCE_DESC);
         opt_toggle("DKB_SHADOW_HIGH", UI_MENU_SHADOW_HIGH, UI_MENU_SHADOW_HIGH_DESC);   // patch set shadowhi, at the next start
         opt_toggle("DKB_SHADOW_FAR", UI_MENU_SHADOW_FAR, UI_MENU_SHADOW_FAR_DESC);      // patch set shadowfar, at the next start
+        opt_toggle("DKB_HUD_MINIMAL", UI_MENU_HUD_MINIMAL, UI_MENU_HUD_MINIMAL_DESC);   // patch set hudmin, at the next start
     }
     // CRT filter and CRT lines after SMAA, the order of the present chain (vk_crt.c); the game's own HDR picture
     // bypasses them (SDR shaders), which the note says

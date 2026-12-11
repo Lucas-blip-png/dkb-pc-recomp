@@ -234,6 +234,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_SHADOW_HIGH_DESC] = "Draws the sun's shadows into a shadow map twice as wide and tall (four times the detail): sharper shadow edges and less shimmering, for a little GPU time and about 50 MB more video memory.\n\nApplies after a restart.",
     [UI_MENU_SHADOW_FAR] = "Far shadows",
     [UI_MENU_SHADOW_FAR_DESC] = "Doubles the distance the sun's shadow map covers, from 350 to 700 metres. The same shadow map then covers twice the distance, so shadows past 40 metres get softer: pair it with high-resolution shadows.\n\nApplies after a restart.",
+    [UI_MENU_HUD_MINIMAL] = "Minimal HUD",
+    [UI_MENU_HUD_MINIMAL_DESC] = "Hides the counters (gold, chips, items, return balloons and life bottles) and keeps the hearts, the objective and the prompts, for less on screen and less risk of burn-in on OLED and plasma screens.\n\nApplies after a restart.",
     [UI_MENU_CRT] = "CRT filter",
     [UI_MENU_CRT_DESC] = "Gives the finished picture, the game's HUD included, the look of a CRT screen. This menu and the overlay stay clean. "
                          "Changes at once.\n\n"
@@ -804,6 +806,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_SHADOW_HIGH_DESC] = "Рисует тени от солнца в карту теней вдвое шире и выше (в четыре раза детальнее): чётче края теней и меньше мерцания, ценой небольшого времени GPU и примерно 50 МБ видеопамяти.\n\nПрименяется после перезапуска.",
     [UI_MENU_SHADOW_FAR] = "Дальние тени",
     [UI_MENU_SHADOW_FAR_DESC] = "Удваивает расстояние, которое покрывает карта теней от солнца, с 350 до 700 метров. Та же карта теней покрывает вдвое большее расстояние, поэтому тени дальше 40 метров становятся мягче: включайте вместе с тенями высокого разрешения.\n\nПрименяется после перезапуска.",
+    [UI_MENU_HUD_MINIMAL] = "Минимальный HUD",
+    [UI_MENU_HUD_MINIMAL_DESC] = "Скрывает счётчики (золото, фишки, предметы, воздушные шары возврата и бутылки жизни) и оставляет сердца, цель и подсказки: меньше элементов на экране и меньше риск выгорания OLED и плазменных экранов.\n\nПрименяется после перезапуска.",
     [UI_MENU_CRT] = "Фильтр ЭЛТ",
     [UI_MENU_CRT_DESC] = "Придаёт готовой картинке вместе с интерфейсом игры вид экрана с кинескопом. Это меню и оверлей остаются "
                          "чистыми. Меняется сразу.\n\n"
@@ -1396,6 +1400,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_SHADOW_HIGH_DESC] = "把太阳阴影画进宽高各两倍的阴影贴图（细节为四倍）：阴影边缘更清晰、闪烁更少，只多用一点 GPU 时间和约 50 MB 显存。\n\n重启后生效。",
     [UI_MENU_SHADOW_FAR] = "远处阴影",
     [UI_MENU_SHADOW_FAR_DESC] = "把太阳阴影贴图覆盖的距离加倍，从 350 米到 700 米。同一张阴影贴图要覆盖两倍的距离，所以 40 米以外的阴影会更柔和：建议同时开启高分辨率阴影。\n\n重启后生效。",
+    [UI_MENU_HUD_MINIMAL] = "精简 HUD",
+    [UI_MENU_HUD_MINIMAL_DESC] = "隐藏计数器（金币、筹码、道具、返回气球和生命瓶），保留爱心、目标和按键提示：画面更干净，也减少 OLED 和等离子屏幕烙印的风险。\n\n重启后生效。",
     [UI_MENU_CRT] = "CRT 滤镜",
     [UI_MENU_CRT_DESC] = "让成品画面（包括游戏 HUD）呈现 CRT 屏幕的观感。本菜单和浮层保持干净。立即生效。\n\n关：不增加额外通道和内存。Lottes 栅格式：Timothy Lottes 的 crt-lottes，"
         "平面栅格荫罩（类似 PVM 的观感，不是标定模型）。Lottes 家用电视：同一着色器，带弧面、荫罩和光束光晕。Hyllian Fast：Hyllian 的 crt-hyllian-fast，"
@@ -2103,6 +2109,8 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_SHADOW_HIGH_DESC] = "Desenha as sombras do sol num mapa de sombra com o dobro de largura e altura (quatro vezes o detalhe): bordas de sombra mais nítidas e menos cintilação, por um pouco de tempo de GPU e cerca de 50 MB a mais de memória de vídeo.\n\nVale após reiniciar.",
     [UI_MENU_SHADOW_FAR] = "Sombras distantes",
     [UI_MENU_SHADOW_FAR_DESC] = "Dobra a distância que o mapa de sombra do sol cobre, de 350 para 700 metros. O mesmo mapa de sombra passa a cobrir o dobro da distância, então as sombras além de 40 metros ficam mais suaves: use junto com as sombras em alta resolução.\n\nVale depois de reiniciar.",
+    [UI_MENU_HUD_MINIMAL] = "HUD mínimo",
+    [UI_MENU_HUD_MINIMAL_DESC] = "Esconde os contadores (ouro, fichas, itens, balões de retorno e garrafas de vida) e mantém os corações, o objetivo e os avisos de botão: menos coisa na tela e menos risco de marcar telas OLED e de plasma.\n\nVale depois de reiniciar.",
     [UI_MENU_CRT] = "Filtro CRT",
     [UI_MENU_CRT_DESC] = "Dá à imagem pronta, inclusive à HUD do jogo, o visual de uma tela CRT. Este menu e o painel continuam limpos. "
                          "Muda na hora.\n\n"
