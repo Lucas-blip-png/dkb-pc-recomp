@@ -104,6 +104,8 @@ Setting it up:
 
 - Make a pack for your **output size** (a pack is for one size; the 3D's size may be any of the same shape) and put it in `fsr4fi-pack` beside the executable, or set `fsr4fi_pack` (`DKB_FSR4FI_PACK`, `~` expands) to its folder.
 - Set `frame_gen = 2x` and `frame_gen_by = fsr4`, and restart: the passes multiply cooperative matrices (`VK_KHR_cooperative_matrix`), which the device is made with only when `fsr4` is the setting as the game starts. Set while the game runs, it says so in the log and the built-in interpolation keeps making the frames until the restart.
+- The pack folder also holds `AMD-LICENSE.txt`, which `mkpack.py` writes: AMD's copyright and MIT notice, the text
+  under which the licence file of AMD's FidelityFX SDK lists its signed frame generation libraries.
 - The first frames are the built-in ones: a worker thread builds the pack's pipelines, which takes the driver seconds the first time (a pipeline cache, `pipelines.cache`, is kept in the pack folder).
 
 The conditions of `fsr3` above apply (2x, a temporal upscaler's depth and motion), except the picture's: the

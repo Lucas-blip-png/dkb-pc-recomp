@@ -35,6 +35,10 @@ What the pack maker does to the recording, and what it refuses:
     and a binding that holds the shown picture in that recording and the library's 1x1 stand-in (I13) in the main one
     as `Hui` (the shown picture on frames with a HUD-less picture, else the stand-in). Any other difference between
     the two recordings refuses the pack.
+  - AMD-LICENSE.txt is AMD's copyright and MIT notice (AMD_NOTICE), after two lines saying what in the folder it is
+    for: the licence file of AMD's FidelityFX SDK (docs/license.md) lists the signed frame generation libraries under
+    that notice. It is written with weights.bin and the files after it, once every check has passed, so a refused pack
+    has none.
 """
 import os
 import re
@@ -54,6 +58,26 @@ VERSION = 2              # 2: plan.txt lists what the shaders need (runtime/fsr4
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BLOCK ={(191, 80): "dilate", (193, 144): "fwdmv"}        # by pipeline and size; 192 is the three splatting blocks
 UI_STAND_IN = "I13"     # the library's own 1x1 image, bound where the picture with the HUD goes when there is none
+# AMD's copyright and MIT notice, byte for byte as the FidelityFX SDK's docs/license.md gives it after the list of files
+# it covers, which includes the signed frame generation libraries (its quotation marks are U+201C and U+201D).
+AMD_NOTICE = (
+    "Copyright (C) Advanced Micro Devices, Inc.\n\n"
+    "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and "
+    "associated documentation files (the \u201cSoftware\u201d), to deal in the Software without "
+    "restriction, including without limitation the rights to use, copy, modify, merge, publish, "
+    "distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the "
+    "Software is furnished to do so, subject to the following conditions:\n\n"
+    "The above copyright notice and this permission notice shall be included in all copies or substantial"
+    " portions of the Software.\n\n"
+    "THE SOFTWARE IS PROVIDED \u201cAS IS\u201d, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, "
+    "INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND"
+    " NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, "
+    "DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT "
+    "OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.")
+# The two lines AMD-LICENSE.txt starts with, ours: what in the pack folder the notice after them is for.
+AMD_NOTICE_HEAD = ("The pass shaders, weights and constants in this folder come from your own copy of AMD's frame\n"
+                   "generation library, which the licence of AMD's FidelityFX SDK (docs/license.md) lists under the "
+                   "terms below.\n")
 SPLAT = {(1.0, 0): "splat0", (0.5, 1): "splat1", (0.5, 0): "splat2"}   # by (projAmount, flowIsUv) in the block
 
 
@@ -457,6 +481,7 @@ def make_pack(cap, out, hudless_cap=None):
     open(os.path.join(out, "weights.bin"), "wb").write(weights + decoded_copy(weights))
     open(os.path.join(out, "i12.bin"), "wb").write(open(os.path.join(cap, "buf-4.raw"), "rb").read())
     open(os.path.join(out, "tensor.bin"), "wb").write(next(iter(tensors)))
+    open(os.path.join(out, "AMD-LICENSE.txt"), "wb").write((AMD_NOTICE_HEAD + "\n" + AMD_NOTICE + "\n").encode())
     open(os.path.join(out, "plan.txt"), "w").write("\n".join(plan) + "\n")
     return {"pipelines": len(pipelines), "verified": verified, "copying": copying,
             "operations": [len(l) for l in lists], "hudless": hud is not None}

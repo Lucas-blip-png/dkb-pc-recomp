@@ -45,6 +45,9 @@ constant block that depends on the size alone) and `i12.bin` (the content of the
 `weights.bin` is the library's weights followed by a copy of them as 16-bit floats, two bytes for each byte, so it is
 three times the size of the weights (32 MB at 2560x1440) and the `buffer weights` line says so; the 16 passes with
 8-bit float matrices load their weights from the copy, already decoded.
+`AMD-LICENSE.txt` holds AMD's copyright and MIT notice, after two lines saying what in the folder it is for, because
+the pass shaders, weights and constants come from AMD's frame generation library, and the licence file of AMD's
+FidelityFX SDK (`docs/license.md`) lists the signed frame generation libraries under that MIT text.
 `runtime/fsr4fi_plan.h` reads `plan.txt` and refuses a file that is not of this form:
 
 ```

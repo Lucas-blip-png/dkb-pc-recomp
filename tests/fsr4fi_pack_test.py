@@ -15,6 +15,10 @@ without it. Without those tools that part is skipped and said so.
 A pack folder inside the repository but outside build/ is refused before anything is written: a case table of folders
 on a made-up repository root (mkpack.pack_folder_allowed), and make_pack itself into this repository's tools/fsr4fi.
 
+A pack carries AMD-LICENSE.txt: two lines of ours, then AMD's notice exactly as mkpack.AMD_NOTICE holds it, which
+must equal the copy written out here (AMD_NOTICE_COPY), so that an accidental edit of either fails. A refused pack
+has no such file.
+
 The plan lists what the shaders need (capability, matrix and muladd lines, mkpack.module_needs). Pipeline 193 is a
 small multiply that declares the 8-bit float capability and extension without an 8-bit float type, as 62 of AMD's
 shaders do: the pack's copy must lose exactly those two instructions (checked against a removal by words) and still
@@ -42,6 +46,21 @@ import fsr4fi_rewrite_test as rewrite_test  # noqa: E402
 import mkpack  # noqa: E402
 
 EMPTY_MODULE = struct.pack('<5I', 0x07230203, 0x00010600, 0, 1, 0)
+# AMD's copyright and MIT notice as the FidelityFX SDK's docs/license.md gives it, its four paragraphs written out again
+# here independently of mkpack.AMD_NOTICE, with the quotation marks as the characters themselves.
+AMD_NOTICE_COPY = '\n\n'.join((
+    'Copyright (C) Advanced Micro Devices, Inc.',
+    'Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated '
+    'documentation files (the “Software”), to deal in the Software without restriction, including without limitation '
+    'the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and '
+    'to permit persons to whom the Software is furnished to do so, subject to the following conditions:',
+    'The above copyright notice and this permission notice shall be included in all copies or substantial portions '
+    'of the Software.',
+    'THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO '
+    'THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE '
+    'AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF '
+    'CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER '
+    'DEALINGS IN THE SOFTWARE.'))
 # Pipeline 193: one multiply of u8 x s8 + s32 -> s32 (16x16x16, subgroup scope, the B, C and result signed:
 # operands 14), with the stale 8-bit float declaration and no 8-bit float type.
 STALE_TEXT = '''               OpCapability Shader
@@ -267,6 +286,7 @@ def main():
                 mkpack.make_pack(cap, out, hud)
             except mkpack.PackError as x:
                 check(name, words in str(x), '(refused, but with: %s)' % x)
+                check(name + ': no AMD-LICENSE.txt', not os.path.exists(os.path.join(out, 'AMD-LICENSE.txt')))
             else:
                 check(name, False, '(packed, expected a refusal)')
 
@@ -276,6 +296,7 @@ def main():
         print('fsr4fi pack: spirv-as, spirv-val or spirv-dis is not on PATH; make_pack was SKIPPED')
     needs_rows(check)
     folder_rows(check)
+    check('AMD notice: mkpack.AMD_NOTICE equals the copy written out here', mkpack.AMD_NOTICE == AMD_NOTICE_COPY)
     # needs(): which modules go through the text rewrites
     hdr = [0x07230203, 0x00010600, 0, 9, 0]
     f8 = struct.pack('<8I', *hdr, (3 << 16) | 22, 1, 8)
@@ -362,6 +383,15 @@ def pack_rows(check, refused):
             diff = [(i, a, b) for i, (a, b) in enumerate(zip(got, want)) if a != b]
             check('plan, HUD-less marked %d' % marked, got == want, '%d lines against %d, first difference %s'
                   % (len(got), len(want), diff[:1]))
+            # AMD-LICENSE.txt: our two lines, a blank line, AMD's notice exactly, a line end
+            lic = out / 'AMD-LICENSE.txt'
+            text = lic.read_bytes().decode('utf-8') if lic.exists() else ''
+            head, _, notice = text.partition('\n\n')
+            check('AMD-LICENSE.txt: two lines of ours, then the notice exactly', len(head.splitlines()) == 2
+                  and head + '\n' == mkpack.AMD_NOTICE_HEAD and notice == AMD_NOTICE_COPY + '\n', repr(text[:200]))
+            check('AMD-LICENSE.txt: the copyright line and the MIT paragraphs as the constant holds them',
+                  all(para in notice.split('\n\n') or para + '\n' in notice.split('\n\n')
+                      for para in mkpack.AMD_NOTICE.split('\n\n')) and mkpack.AMD_NOTICE in text)
             check('files', (out / 'i12.bin').read_bytes() == b'\x7f\x7f'
                   and (out / 'tensor.bin').read_bytes() == bytes(range(256)) * 5 + bytes(192)
                   and (out / 'p191.spv').read_bytes() == EMPTY_MODULE)
