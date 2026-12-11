@@ -682,8 +682,10 @@ static void row_gpu(void) {
 // comes with update 3.2.0 only, so it is listed on that build alone.
 static void row_game_lang(void) {
     static const struct { const char *code; UiTextId name; int update_only; } langs[] = {
-        {"en-US", UI_MENU_LANGNAME_EN, 0}, {"ja", UI_MENU_LANGNAME_JA, 0}, {"fr", UI_MENU_LANGNAME_FR, 0},
+        {"en-US", UI_MENU_LANGNAME_EN, 0}, {"en-GB", UI_MENU_LANGNAME_EN_GB, 0}, {"ja", UI_MENU_LANGNAME_JA, 0},
+        {"fr", UI_MENU_LANGNAME_FR, 0}, {"fr-CA", UI_MENU_LANGNAME_FR_CA, 0},
         {"de", UI_MENU_LANGNAME_DE, 0}, {"it", UI_MENU_LANGNAME_IT, 0}, {"es", UI_MENU_LANGNAME_ES, 0},
+        {"es-419", UI_MENU_LANGNAME_ES_419, 0},
         {"nl", UI_MENU_LANGNAME_NL, 0}, {"ru", UI_MENU_LANGNAME_RU, 0},
         {"zh-Hans", UI_MENU_LANGNAME_ZH_HANS, 0}, {"zh-Hant", UI_MENU_LANGNAME_ZH_HANT, 0},
         {"ko", UI_MENU_LANGNAME_KO, 0}, {"pt-BR", UI_MENU_LANGNAME_PT_BR, 0}, {"pl", UI_MENU_LANGNAME_PL, 1},
@@ -700,9 +702,12 @@ static void row_game_lang(void) {
         if (langs[k].update_only && !has_update) continue;
         vals[n] = langs[k].code;
         names[n] = menu_text(langs[k].name);
-        if (*now && !strcmp(ui_text_lang(now), ui_text_lang(vals[n]))) cur = n;   // en-GB is English too
+        if (*now && !strcmp(now, vals[n])) cur = n;
         n++;
     }
+    // A code without a row of its own (zh-CN, an old en-GB set before the regional rows) shows as its language's row.
+    for (int k = 1; *now && cur < 0 && k < n; k++)
+        if (!strcmp(ui_text_lang(now), ui_text_lang(vals[k]))) cur = k;
     opt_choice_list("DKB_LANG", UI_MENU_GAME_LANG, vals, names, n, UI_MENU_GAME_LANG_DESC, cur);
 }
 
