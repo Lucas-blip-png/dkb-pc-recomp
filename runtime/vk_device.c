@@ -466,6 +466,9 @@ typedef struct {
 #ifdef VK_AMD_anti_lag
     VkPhysicalDeviceAntiLagFeaturesAMD antilag;
 #endif
+#ifdef VK_NV_low_latency2
+    VkPhysicalDevicePresentIdFeaturesKHR present_id;
+#endif
 } FeatureChain;
 
 static int create_device(void) {
@@ -584,6 +587,16 @@ static int create_device(void) {
         CHAIN(antilag, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD);
     }
 #endif
+#ifdef VK_NV_low_latency2
+    // NVIDIA Reflex (vk_reflex.c): the same, with the present ids it marks each present by.
+    int has_reflex_ext = n_ext < 44 && has_ext(ep, ne, VK_NV_LOW_LATENCY_2_EXTENSION_NAME) &&
+                         has_ext(ep, ne, VK_KHR_PRESENT_ID_EXTENSION_NAME);
+    if (has_reflex_ext) {
+        ext[n_ext++] = VK_NV_LOW_LATENCY_2_EXTENSION_NAME;
+        ext[n_ext++] = VK_KHR_PRESENT_ID_EXTENSION_NAME;
+        CHAIN(present_id, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR);
+    }
+#endif
     // Graphics pipeline library: chained last so it can be dropped again when vk_caps_gpl declines it.
     void **gpl_link = NULL;
     if (has_ext(ep, ne, VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME) && has_ext(ep, ne, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME)) {
@@ -597,6 +610,10 @@ static int create_device(void) {
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &c->f2);
 #ifdef VK_AMD_anti_lag
     g_vk.has_anti_lag = has_antilag_ext && c->antilag.antiLag;
+#endif
+#ifdef VK_NV_low_latency2
+    g_vk.has_low_latency2 = has_reflex_ext && c->present_id.presentId;
+    vk_reflex_device_created();   // the state of an earlier device is dropped
 #endif
     vk_caps_driver(g_vk.phys);
     vk_caps_features(&c->f2.features);
@@ -746,6 +763,7 @@ static long g_errors_total;     // outlives the device so the probe can print it
 
 static void destroy_all(void) {
     vk_present_release();
+    vk_reflex_release();   // its semaphore goes with the device, once the present side is gone
     if (g_vk.device) vkDeviceWaitIdle(g_vk.device);
     if (g_vk.device) vk_clear_shutdown(g_vk.device);
     if (g_vk.device) vk_dlss_release();

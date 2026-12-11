@@ -23,6 +23,10 @@
 # antilag = 1 at start (so on RADV, turning it on needs a restart), unless you set ENABLE_LAYER_MESA_ANTI_LAG or
 # DISABLE_LAYER_MESA_ANTI_LAG yourself. Elsewhere changes while the game runs take effect at once.
 # antilag = 0
+# NVIDIA Reflex (off by default): on an NVIDIA GPU whose driver has VK_NV_low_latency2, the driver starts each frame as
+# late as it can, for less delay from input to the screen; 1 is on, 2 is on + boost. The row appears in Display > Frame
+# rate only where the device has it. Not used with frame generation. Changes while the game runs take effect at once.
+# reflex = 0
 
 [performance]
 # The keys of this section and of [diagnostics] are for testing and troubleshooting, and take effect at the next start.

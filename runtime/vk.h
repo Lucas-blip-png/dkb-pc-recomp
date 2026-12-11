@@ -44,7 +44,8 @@ typedef struct VkCtx {
         has_astc_ldr,                       // textureCompressionASTC_LDR (enabled when reported)
         has_hdr_metadata,                   // VK_EXT_hdr_metadata (vk_hdr.c vk_hdr_metadata)
         has_swapchain_colorspace,           // VK_EXT_swapchain_colorspace enabled on the instance (HDR10 formats)
-        has_anti_lag;                       // VK_AMD_anti_lag enabled and its antiLag feature there (vk_antilag.c)
+        has_anti_lag,                       // VK_AMD_anti_lag enabled and its antiLag feature there (vk_antilag.c)
+        has_low_latency2;                   // VK_NV_low_latency2 and VK_KHR_present_id enabled, presentId there (vk_reflex.c)
     // Feedback loops (maxwell.md 1.9, vk_exec_draw.c feedback_prepare): a draw samples a target of its open pass that
     // an earlier draw of the pass wrote. DKB_FEEDBACK=0: VK_FEEDBACK_OFF (sampled in GENERAL without a barrier, the
     // old behaviour); VK_FEEDBACK_LAYOUT with VK_EXT_attachment_feedback_loop_layout and dynamicRenderingLocalRead
@@ -133,9 +134,10 @@ void vk_crumbs_report_address(uint64_t address);
 int vk_present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]);
 // vk_present_image split in two: vk_present_blit submits the blit and leaves the present waiting, vk_present_flip
 // queues it. The next blit or a swapchain rebuild queues a waiting present first. thumbnail names the flight frame
-// to capture, and antilag names the game's Anti-Lag present stage. Zero disables either for this blit.
+// to capture, antilag names the game's Anti-Lag present stage and reflex the frame's NVIDIA Reflex present id
+// (vk_reflex_present_begins). Zero disables any of them for this blit.
 int vk_present_blit(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4],
-                    uint64_t thumbnail, uint64_t antilag);
+                    uint64_t thumbnail, uint64_t antilag, uint64_t reflex);
 // The window scaling on the present (vk_fsr.c, window_filter.h): src's crop rectangle {x, y, w, h} scaled into the
 // rectangle out {x, y, w, h} of dst, a swapchain image in TRANSFER_DST; src is in GENERAL and fmt its format; pq: src
 // is the game's own HDR picture (PQ code values in A2B10G10R10), which has its own pass and no AMD FSR 1. Returns what
@@ -214,6 +216,7 @@ void vk_fg_show(int (*pending)(void), uint64_t frame, uint64_t antilag);
 void vk_fg_release(void);   // before the device goes away
 // Made frames presented so far (any thread): the performance overlay's frames-on-screen rate.
 uint64_t vk_fg_made_total(void);
+int vk_fg_mode(void);   // DKB_FRAME_GEN: 0 off, 1 Auto, 2 to 8 the multiplier (vk_reflex.c is not used with it)
 // AMD Anti-Lag 2 (vk_antilag.c, DKB_ANTILAG). vk_antilag_available: the device can run it (0 before the device).
 // vk_antilag_frame: the index of the game frame being made now (its input stage was given), 0 while off or none; a
 // present job keeps it. vk_antilag_input: after the game presented, the next frame's input stage, where the driver
@@ -224,6 +227,30 @@ uint64_t vk_antilag_frame(void);
 void vk_antilag_input(void);
 void vk_antilag_present(uint64_t frame);
 void vk_antilag_release(void);   // before the device goes (vk_shutdown): the next device starts it afresh
+
+// NVIDIA Reflex (vk_reflex.c, DKB_REFLEX = 0 off, 1 on, 2 on + boost), through VK_NV_low_latency2. vk_reflex_available:
+// the device can run it (0 before the device). vk_reflex_swapchain_info: into a swapchain's creation, latency mode on
+// while the setting is on (nothing while off); vk_reflex_swapchain_stale: the setting changed since the swapchain was
+// made, so it is made again; vk_reflex_swapchain_created / _destroyed: the sleep mode on the new swapchain, and no
+// latency call on one about to go. vk_be_present: vk_reflex_present_begins when the game presents (its simulation
+// ended, its submission starts; returns the frame's present id, 0 while off or none; a present job keeps it), then
+// vk_reflex_sleep, the driver's sleep until the next frame should start and that frame's SIMULATION_START and
+// INPUT_SAMPLE. vk_reflex_submit_ends: the frame's blit was submitted. vk_reflex_present_id: for VkPresentInfoKHR's
+// pNext (flip_locked), with the present's start marker; the id is chained only if above the last one presented, and
+// the caller then gives the same id to vk_reflex_presented (its end marker; 0 for a present without one). Not used with
+// frame generation. vk_reflex_device_created: a new device starts the state afresh.
+int vk_reflex_available(void);
+void vk_reflex_swapchain_info(VkSwapchainCreateInfoKHR *ci);
+int vk_reflex_swapchain_stale(void);
+void vk_reflex_swapchain_created(VkSwapchainKHR sc);
+void vk_reflex_swapchain_destroyed(void);
+uint64_t vk_reflex_present_begins(void);
+void vk_reflex_submit_ends(uint64_t id);
+void vk_reflex_sleep(void);
+const void *vk_reflex_present_id(const void *next, uint64_t id);
+void vk_reflex_presented(uint64_t id);
+void vk_reflex_device_created(void);
+void vk_reflex_release(void);   // before the device goes (vk_device.c destroy_all, after vk_present_release)
 // Colour adjustment on the present (vk_color.c): with DKB_COLOR_* away from their defaults, records a pass that writes
 // src's crop rectangle {x, y, w, h}, adjusted, into an RGBA16F image of that size in GENERAL and returns it (the caller
 // scales that one instead, crop {0, 0, w, h}); VK_NULL_HANDLE = nothing recorded. src is in GENERAL, fmt its format.

@@ -338,6 +338,8 @@ static int fg_mode(void) {
     return 0;
 }
 
+int vk_fg_mode(void) { return fg_mode(); }
+
 // Images for a w x h crop in format f (HIST_FMT, or HIST_FMT_PQ for the game's own HDR picture). frames 0 is the 2x
 // path (one made image); otherwise `frames` images in each of the SETS sets. A new size, count or format waits for the
 // display thread and the device (the earlier jobs' images may still be read, the sets still shown) and starts the
@@ -915,7 +917,7 @@ void vk_fg_show(int (*pending)(void), uint64_t frame, uint64_t antilag) {
     if (vk_present_image(made, VK_IMAGE_LAYOUT_GENERAL, fmt, w, h, NULL) <= 0) return;
     __atomic_add_fetch(&g_made_shown, 1, __ATOMIC_RELAXED);
     uint64_t made_at = kern_now_ns();
-    if (vk_present_blit(real, VK_IMAGE_LAYOUT_GENERAL, fmt, w, h, NULL, frame, antilag) <= 0) return;
+    if (vk_present_blit(real, VK_IMAGE_LAYOUT_GENERAL, fmt, w, h, NULL, frame, antilag, 0) <= 0) return;
     // the game's frame goes out half an interval after the made one, or at once when a newer job waits: the present
     // thread must not hold it back (vk_backend.c present_hold)
     uint64_t due = (uint64_t)fg_pace_due((int64_t)made_at, interval), now;

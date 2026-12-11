@@ -176,8 +176,8 @@ static void rt_log(const char *fmt, ...) {{ (void)fmt; }}
 
 typedef int VkImageLayout;
 static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4],
-                         int defer, int held, int plain, const char *shot, uint64_t thumbnail, uint64_t antilag) {{
-    (void)layout; (void)fmt; (void)w; (void)h; (void)crop;
+                         int defer, int held, int plain, const char *shot, uint64_t thumbnail, uint64_t antilag, uint64_t reflex) {{
+    (void)reflex; (void)layout; (void)fmt; (void)w; (void)h; (void)crop;
     assert(!plain && !shot);
     assert(g_pl_locks == held);
     int idx = g_present_calls++;
