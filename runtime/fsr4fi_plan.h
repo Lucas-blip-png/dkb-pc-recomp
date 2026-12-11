@@ -820,6 +820,15 @@ static inline Fsr4fiStep fsr4fi_step(Fsr4fiSeq *s, int ready, int size_ok, int u
 // executable's folder (NULL or empty when unknown). "~" alone or followed by / or \ is the home folder; with no home
 // it is taken as written, and so is "~user/..." (no other user's folder is looked up). Empty: fsr4fi-pack in exe_dir.
 // 0 when no path can be formed or the path does not fit in cap bytes with its terminating zero.
+// RADV lists VK_NV_cooperative_matrix2, whose cooperativeMatrixConversions the passes' shaders declare
+// (CooperativeMatrixConversionsNV), only when radv_cooperative_matrix2_nv is true in the process environment as the
+// Vulkan instance is made. Whether the game sets it there itself (vk_device.c, before vkCreateInstance): when fsr4 is
+// the setting as the game starts and the variable is not set or empty. A value the user set, "false" included, is
+// kept. Other drivers do not read the variable.
+static inline int fsr4fi_sets_radv_option(int fsr4_at_start, const char *env) {
+    return fsr4_at_start && (!env || !env[0]);
+}
+
 static inline int fsr4fi_pack_path(const char *want, const char *home, const char *exe_dir, char *out, size_t cap) {
     int n;
     if (!want) want = "";

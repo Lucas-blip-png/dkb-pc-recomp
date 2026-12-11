@@ -758,6 +758,15 @@ int main(int argc, char **argv) {
         }
         fsr4fi_plan_free(&p);
     }
+    {   // RADV's option (fsr4fi_sets_radv_option): set only for fsr4 at start, and never over the user's own value
+        CHECK(fsr4fi_sets_radv_option(1, NULL) == 1);
+        CHECK(fsr4fi_sets_radv_option(1, "") == 1);
+        CHECK(fsr4fi_sets_radv_option(1, "false") == 0);
+        CHECK(fsr4fi_sets_radv_option(1, "true") == 0);
+        CHECK(fsr4fi_sets_radv_option(0, NULL) == 0);
+        CHECK(fsr4fi_sets_radv_option(0, "") == 0);
+        CHECK(fsr4fi_sets_radv_option(0, "true") == 0);
+    }
     {   // the pack folder (fsr4fi_pack_path): want, home, executable's folder, cap -> the path, or NULL for 0
         static const struct { const char *want, *home, *exe; size_t cap; const char *path; } rows[] = {
             {"~", "/h", "/e", 64, "/h"},

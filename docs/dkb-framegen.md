@@ -141,8 +141,10 @@ cover them (`fsr4fi_device_covers` in `runtime/fsr4fi_plan.h`). For the shaders 
 matrices of 16-bit and 32-bit floats and of 8-bit and 32-bit unsigned integers at subgroup scope, and one multiply,
 16-bit floats into 32-bit ones at 16x16x16. `CooperativeMatrixConversionsNV` needs `cooperativeMatrixConversions` of
 `VK_NV_cooperative_matrix2`. On the one GPU tested (RX 7900 XTX, RADV, Mesa 26.3.1) RADV lists that extension only
-when the game starts with `radv_cooperative_matrix2_nv=true` in its environment, so without it the pack is refused
-and the log says so. NVIDIA, Intel and Windows are untested.
+when the game starts with `radv_cooperative_matrix2_nv=true` in its environment. Off Windows the game sets that
+variable for itself, before it makes its Vulkan instance, when `fsr4` is the setting as it starts and the variable is
+not set (`fsr4fi_sets_radv_option` in `runtime/fsr4fi_plan.h`; the log says so, and other drivers do not read it).
+Set to `false` by hand it is kept, the pack is refused and the log says why. NVIDIA, Intel and Windows are untested.
 
 What the check does not cover. A cooperative matrix type is matched against the driver's list in any role (A, B or
 accumulator), not by its use as the specification's rule (VUID 10163) says: our 8-bit float decode declares 32-bit
