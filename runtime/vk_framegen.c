@@ -66,6 +66,7 @@
 #include "flight.h"
 #include "host.h"
 #include "platform/platform.h"
+#include "sysinfo.h"   // sysinfo_log_folder: where DKB_FG_DUMP writes
 #include "ui/menu.h"   // gfx_window_present_mode
 
 #define HIST_FMT VK_FORMAT_R8G8B8A8_UNORM
@@ -613,13 +614,14 @@ static void display_main(void *arg) {
     }
 }
 
-// DKB_FG_DUMP=<n> (debug): the n-th made 2x frame of the run is written to fg-dump/ under the working directory with
-// the two frames it stands between, as 0-before.png, 1-made-<who made it>.png and 2-after.png, so what a generator
-// made can be looked at and compared with another's at the same point of a scripted run. The three are copied into one
-// mapped buffer in the frame's own command buffer (fg_dump_record) and written out when the next frame has waited for
-// that command buffer's fence (fg_dump_write). Frames of the game's own HDR picture are written twice: the 10-bit
-// PQ words as they are (.a2b10g10r10, width x height little-endian words) and an sRGB picture of them
-// (vk_hdr_to_srgb8, what a screenshot of an HDR10 window gets).
+// DKB_FG_DUMP=<n> (debug): the n-th made 2x frame of the run is written to fg-dump in the log's folder
+// (sysinfo_log_folder: logs next to the executable in a game run) with the two frames it stands between, as
+// 0-before.png, 1-made-<who made it>.png and 2-after.png, so what a generator made can be looked at and compared with
+// another's at the same point of a scripted run. The three are copied into one mapped buffer in the frame's own command
+// buffer (fg_dump_record) and written out when the next frame has waited for that command buffer's fence
+// (fg_dump_write). Frames of the game's own HDR picture are written twice: the 10-bit PQ words as they are
+// (.a2b10g10r10, width x height little-endian words) and an sRGB picture of them (vk_hdr_to_srgb8, what a screenshot
+// of an HDR10 window gets).
 static struct {
     int asked;             // the setting has been read
     uint64_t at, count;    // which made frame is wanted (0: none), and how many were made so far
@@ -668,23 +670,30 @@ static void fg_dump_write(VkCtx *c) {   // the command buffer that copied the fr
     static const char *const part[4] = {"0-before", "1-made", "2-after", "3-after-without-hud"};
     const size_t one = (size_t)DU.w * DU.h * 4;
     vmaInvalidateAllocation(c->vma, DU.alloc, 0, VK_WHOLE_SIZE);
-    plat_file_mkdir_p("fg-dump");
-    for (int k = 0; k < DU.n; k++) {
-        uint8_t *px = DU.map + (size_t)k * one;
-        char path[96];
-        if (DU.pq) {
-            snprintf(path, sizeof path, "fg-dump/%llu-%s.a2b10g10r10", (unsigned long long)DU.at, part[k]);
-            FILE *raw = fopen(path, "wb");
-            if (raw) fwrite(px, 1, one, raw), fclose(raw);
-            vk_hdr_to_srgb8(px, px, one / 4, 0);   // in place: a pixel is read whole before it is written
+    // The log's folder, not the working directory: the pictures are the game's, and a run started from a checkout
+    // must not leave them in it. With no folder to name (sysinfo_log_folder fails), nothing is written.
+    char dir[PLAT_PATH_MAX * 3], path[PLAT_PATH_MAX * 3 + 96];
+    if (!sysinfo_log_folder(dir, sizeof dir - 16)) {
+        rt_log("fg: DKB_FG_DUMP: made frame %llu not written: no log folder", (unsigned long long)DU.at);
+    } else {
+        snprintf(dir + strlen(dir), 16, "/fg-dump");
+        plat_file_mkdir_p(dir);
+        for (int k = 0; k < DU.n; k++) {
+            uint8_t *px = DU.map + (size_t)k * one;
+            if (DU.pq) {
+                snprintf(path, sizeof path, "%s/%llu-%s.a2b10g10r10", dir, (unsigned long long)DU.at, part[k]);
+                FILE *raw = fopen(path, "wb");
+                if (raw) fwrite(px, 1, one, raw), fclose(raw);
+                vk_hdr_to_srgb8(px, px, one / 4, 0);   // in place: a pixel is read whole before it is written
+            }
+            for (size_t i = 3; i < one; i += 4) px[i] = 255;   // the alpha is whatever the passes left
+            snprintf(path, sizeof path, "%s/%llu-%s%s%s.png", dir, (unsigned long long)DU.at, part[k],
+                     k == 1 ? "-" : "", k == 1 ? DU.who : "");
+            rt_write_png(path, px, DU.w, DU.h);
         }
-        for (size_t i = 3; i < one; i += 4) px[i] = 255;   // the alpha is whatever the passes left
-        snprintf(path, sizeof path, "fg-dump/%llu-%s%s%s.png", (unsigned long long)DU.at, part[k], k == 1 ? "-" : "",
-                 k == 1 ? DU.who : "");
-        rt_write_png(path, px, DU.w, DU.h);
+        rt_log("fg: DKB_FG_DUMP: made frame %llu (%s) and the two around it are in %s", (unsigned long long)DU.at,
+               DU.who, dir);
     }
-    rt_log("fg: DKB_FG_DUMP: made frame %llu (%s) and the two around it are in fg-dump/", (unsigned long long)DU.at,
-           DU.who);
     vmaDestroyBuffer(c->vma, DU.buf, DU.alloc);
     DU.buf = VK_NULL_HANDLE, DU.pending = 0;
 }

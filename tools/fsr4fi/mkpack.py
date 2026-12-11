@@ -5,7 +5,8 @@
 A recording is the folder a tracing host writes while the user's own copy of AMD's library runs a few frames at one
 output size (tools/fsr4fi/README.md): trace.log, the shaders as the library handed them to the driver
 (pipe-NNN-<entry>.spv), and the dumps of its constants, weights and 1x1 image (buf-0.raw, buf-2.raw, buf-4.raw). The
-pack holds nothing but what that library produced and is never committed: it belongs under build/.
+pack holds nothing but what that library produced and is never committed: it belongs under build/, and a pack folder
+inside the repository but outside build/ is refused before anything is written (pack_folder_allowed).
 
 What the pack maker does to the recording, and what it refuses:
   - Shaders go through the three rewrites a driver without 8-bit float needs (fp8rewrite, i64tex_rewrite,
@@ -43,7 +44,9 @@ import halfimage_rewrite     # noqa: E402
 import i64tex_rewrite        # noqa: E402
 
 VERSION = 1
-BLOCK = {(191, 80): "dilate", (193, 144): "fwdmv"}        # by pipeline and size; 192 is the three splatting blocks
+# The repository this file is in: tools/fsr4fi/mkpack.py, two folders above the one holding it.
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+BLOCK ={(191, 80): "dilate", (193, 144): "fwdmv"}        # by pipeline and size; 192 is the three splatting blocks
 UI_STAND_IN = "I13"     # the library's own 1x1 image, bound where the picture with the HUD goes when there is none
 SPLAT = {(1.0, 0): "splat0", (0.5, 1): "splat1", (0.5, 0): "splat2"}   # by (projAmount, flowIsUv) in the block
 
@@ -286,7 +289,28 @@ def two_lists(frames, hudless_frames=None):
     return lists
 
 
+def pack_folder_allowed(out, repo_root):
+    """Whether a pack may be written to the folder out: anywhere outside the repository, and inside it only in build/
+    (build itself or below), which git ignores. A pack is AMD's shaders and weights and must never be committed.
+    Both paths are resolved first (os.path.realpath), so a symbolic link outside the repository that points into it,
+    and a path that leaves build/ through "..", are judged by where they really lead."""
+    out = os.path.normcase(os.path.realpath(out))
+    root = os.path.normcase(os.path.realpath(repo_root))
+    try:
+        if os.path.commonpath([out, root]) != root:
+            return True
+    except ValueError:      # another drive on Windows: not inside the repository
+        return True
+    build = os.path.join(root, "build")
+    return os.path.commonpath([out, build]) == build
+
+
 def make_pack(cap, out, hudless_cap=None):
+    # Refused before anything is read or written, so a refused folder is left as it was.
+    if not pack_folder_allowed(out, REPO_ROOT):
+        raise PackError("%s is inside the repository but not under its build/ folder: a pack is AMD's shaders and "
+                        "weights and must never be committed, so write it under build/ or outside the repository"
+                        % out)
     images, buffers, samplers, pipelines, frames, tensors = parse_trace(cap)
     hud = parse_trace(hudless_cap)[4] if hudless_cap else None
     lists = two_lists(frames, hud)

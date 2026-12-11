@@ -12,9 +12,14 @@ pass 0 is an 8-bit float pass (a module of tests/fsr4fi_rewrite_test.py) that lo
 pack's shader must be the rewrite that reads the copy, and the check against the recorded run must use the rewrite
 without it. Without those tools that part is skipped and said so.
 
+A pack folder inside the repository but outside build/ is refused before anything is written: a case table of folders
+on a made-up repository root (mkpack.pack_folder_allowed), and make_pack itself into this repository's tools/fsr4fi.
+
 Usage: python tests/fsr4fi_pack_test.py
 """
 import math
+import os
+import shutil
 import struct
 import sys
 import tempfile
@@ -147,6 +152,49 @@ def expected(marked):
     return p + ['list 0'] + frame_list('I5', 'I7', marked) + ['list 1'] + frame_list('I6', 'I8', marked)
 
 
+def folder_rows(check):
+    """Where a pack may be written (mkpack.pack_folder_allowed): outside the repository, or inside it under build/
+    only. One check per row of the case table, on a made-up repository root, then make_pack itself into a refused
+    folder of this repository, which must raise and leave nothing there."""
+    allowed = getattr(mkpack, 'pack_folder_allowed', None)
+    with tempfile.TemporaryDirectory() as t:
+        t = Path(t)
+        root, outside = t / 'root', t / 'outside'
+        for d in (root / 'build' / 'a', root / 'x', root / 'tools' / 'fsr4fi', outside):
+            d.mkdir(parents=True)
+        rows = [('outside the repository', outside / 'pack', True),
+                ('<root>/build/x', root / 'build' / 'x', True),
+                ('<root>/build/a/b', root / 'build' / 'a' / 'b', True),
+                ('<root>/build itself', root / 'build', True),
+                ('<root>', root, False),
+                ('<root>/x', root / 'x', False),
+                ('<root>/tools/fsr4fi/out', root / 'tools' / 'fsr4fi' / 'out', False),
+                ('<root>/buildx, a name that only starts with build', root / 'buildx', False),
+                ('<root>/build/../x', str(root / 'build') + '/../x', False)]
+        try:
+            (outside / 'link').symlink_to(root / 'x', target_is_directory=True)
+            rows.append(('a symlink outside the repository that points into <root>/x', outside / 'link', False))
+        except OSError as x:          # Windows without the right to make links
+            print('fsr4fi pack: no symbolic link could be made (%s); that row was SKIPPED' % x)
+        for name, out, want in rows:
+            got = allowed(str(out), str(root)) if allowed else None
+            check('pack folder: %s' % name, got is want, '(allowed: %s, expected %s)' % (got, want))
+    # End to end: a good recording packed into a folder of this repository outside build/.
+    with tempfile.TemporaryDirectory() as t:
+        cap = recording(Path(t) / 'good')
+        out = ROOT / 'tools' / 'fsr4fi' / ('pack-refused-%d' % os.getpid())
+        try:
+            try:
+                mkpack.make_pack(cap, str(out), None)
+            except mkpack.PackError as x:
+                check('make_pack into <repository>/tools/fsr4fi', 'build/' in str(x), '(refused, but with: %s)' % x)
+            else:
+                check('make_pack into <repository>/tools/fsr4fi', False, '(packed, expected a refusal)')
+            check('make_pack leaves nothing in a refused folder', not out.exists())
+        finally:                      # a pack written there by a failing make_pack must not stay in the checkout
+            shutil.rmtree(out, ignore_errors=True)
+
+
 def main():
     bad = 0
 
@@ -226,6 +274,7 @@ def main():
             refused('a recording of the rewrite with the copy', 'pipeline 0: our rewrite is not the shader', other)
         else:
             print('fsr4fi pack: spirv-as, spirv-val or spirv-dis is not on PATH; the 8-bit float pass was SKIPPED')
+    folder_rows(check)
     # needs(): which modules go through the text rewrites
     hdr = [0x07230203, 0x00010600, 0, 9, 0]
     f8 = struct.pack('<8I', *hdr, (3 << 16) | 22, 1, 8)
