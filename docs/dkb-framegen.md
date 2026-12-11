@@ -112,9 +112,35 @@ picture before the HUD made for both. And also:
 
 - the picture has the pack's size, and the 3D its shape;
 - the GPU has `VK_KHR_cooperative_matrix`, push descriptors and the subgroup size the pack's passes ask for (32 on AMD's);
+- the device covers what the pack's shaders need (below);
 - the passes keep the frame before themselves, so a frame they were not given (another size, the pipelines not ready) makes the next one a restart: the passes run, and the built-in interpolation makes that frame. The same holds for the frame the upscaler's own history restarts on (a camera cut, a load), for a frame whose number does not follow the last one's, and for the first frame that has a picture before the HUD after one that had none, or the reverse.
 
+What the device needs. `plan.txt` lists every SPIR-V capability, cooperative matrix type and matrix multiply of the
+pack's shaders (`tools/fsr4fi/README.md`), and the pack is refused before anything is built when the device does not
+cover them (`fsr4fi_device_covers` in `runtime/fsr4fi_plan.h`). For the shaders of a 2560x1440 pack made from AMD's
+4.0.2 library, `mkpack.py` lists 14 capabilities (`CooperativeMatrixConversionsNV`, `CooperativeMatrixKHR`,
+`Float16`, `ImageQuery`, `Int64`, `Int64Atomics`, `Int64ImageEXT`, `Int8`, `Shader`, `StorageImageExtendedFormats`,
+`StorageImageWriteWithoutFormat`, `VariablePointers`, `VariablePointersStorageBuffer`, `VulkanMemoryModel`), 16x16
+matrices of 16-bit and 32-bit floats and of 8-bit and 32-bit unsigned integers at subgroup scope, and one multiply,
+16-bit floats into 32-bit ones at 16x16x16. `CooperativeMatrixConversionsNV` needs `cooperativeMatrixConversions` of
+`VK_NV_cooperative_matrix2`. On the one GPU tested (RX 7900 XTX, RADV, Mesa 26.3.1) RADV lists that extension only
+when the game starts with `radv_cooperative_matrix2_nv=true` in its environment, so without it the pack is refused
+and the log says so. NVIDIA, Intel and Windows are untested.
+
+What the check does not cover. A cooperative matrix type is matched against the driver's list in any role (A, B or
+accumulator), not by its use as the specification's rule (VUID 10163) says: our 8-bit float decode declares 32-bit
+matrices in the B use, which no RADV entry lists there, and AMD's own shaders convert B-use matrices to accumulator
+ones, which the text of `SPV_NV_cooperative_matrix2` does not allow (spirv-val refuses 45 of the 195 shaders AMD's
+library recorded). The check does not judge those conversions at all. RADV on the RX 7900 XTX compiled and ran the
+passes with frames identical to AMD's library (the measurements below).
+
 Log lines: `fsr4fi: the pack in <folder> is ready: N pipelines in S s, for a WxH picture`, `fsr4fi: making the 2x frames at WxH from RWxRH depth and motion`, and one line the first time frames are left to the built-in interpolation for a reason (`the pack's pipelines are being built`, another picture size, another shape). A pack that cannot be used gives its reason (`plan.txt` line and what is wrong with it, a file of the wrong size, a pipeline the driver refused) and `fsr4fi: AMD's frame generation is off for this run`. When some frames that had depth and motion were not generated, `fsr4fi: of the last 600 frames with depth and motion N were generated; the others: ...` counts them by reason every 600 frames, and the `fg:` statistics line counts the frames that had no depth and motion at all (`without depth and motion N`: the title screen, loading). With `frame_gen` at Auto or 3x and above, one `fg: frame_gen_by = ...` line says the built-in interpolation makes the frames.
+
+A pack the device does not cover gives `fsr4fi: <folder>: ` and what is missing (`the pack needs <capability>, and
+the device was made without <feature>`, `the device has no cooperative matrix of ...` or `the device cannot multiply
+...`), on RADV one more line naming `radv_cooperative_matrix2_nv=true` when the conversions are what is missing, then
+the line that it is off for this run. A pack made before packs listed what they need is refused with `made before
+packs listed what they need: make it again`: `mkpack.py` makes it again from the same recording.
 
 What is tested where: the pack tools, the pack reader, the rule for which frames restart and the constant blocks have CPU tests (`fsr4fi-pack`, `fsr4fi-rewrite`, `fsr4fi-plan`, `fsr4fi-consts` in `tests/manifest.toml`). The Vulkan side has no automated test: which frames fit a pack, which of the caller's images a name is and the camera step kept between frames are in the two headers and tested there; making the images and pipelines and replaying the list is only run by the game.
 

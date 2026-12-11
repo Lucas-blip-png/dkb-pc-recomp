@@ -47,6 +47,13 @@ typedef struct VkCtx {
         has_anti_lag,                       // VK_AMD_anti_lag enabled and its antiLag feature there (vk_antilag.c)
         has_low_latency2,                    // VK_NV_low_latency2 and VK_KHR_present_id enabled, presentId there (vk_reflex.c)
         has_cooperative_matrix;             // VK_KHR_cooperative_matrix enabled with its feature (vk_fsr4fi.c)
+    // The features the FSR 4 passes' shaders may need, 1 for each the device was made with (vk_fsr4fi.c load holds a
+    // pack's capability lines against them: runtime/fsr4fi_plan.h fsr4fi_cap_rule).
+    struct {
+        uint8_t vulkan_memory_model, float16, int8, int64, variable_pointers_storage_buffer, variable_pointers,
+            write_without_format, buffer_int64_atomics, shared_int64_atomics, image_int64_atomics, coop_conversions,
+            coop_flexible, float8_coop;
+    } fsr4fi_has;
     // Feedback loops (maxwell.md 1.9, vk_exec_draw.c feedback_prepare): a draw samples a target of its open pass that
     // an earlier draw of the pass wrote. DKB_FEEDBACK=0: VK_FEEDBACK_OFF (sampled in GENERAL without a barrier, the
     // old behaviour); VK_FEEDBACK_LAYOUT with VK_EXT_attachment_feedback_loop_layout and dynamicRenderingLocalRead

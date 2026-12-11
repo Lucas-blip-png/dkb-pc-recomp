@@ -3,7 +3,9 @@
 // The reader: a small plan written here is read back field by field; then one line at a time is spoiled in every way
 // the reader must refuse (the plan comes from a folder the user points at, and what it says is replayed on the GPU).
 // The frame rule: every row of its case table, then random runs of frames against a reference that keeps the whole
-// history and decides each frame by looking back at it.
+// history and decides each frame by looking back at it. What the shaders need against a device (fsr4fi_device_covers):
+// its case table, against RADV's entries on an RX 7900 XTX written out by hand, then random plans and devices against
+// a reference that loops over every entry and role, written plainly.
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,9 +15,10 @@
 
 static int fails, checks;
 #define CHECK(c) do { checks++; if (!(c)) { fails++; printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+#define NAMED(c, name) do { checks++; if (!(c)) { fails++; printf("FAIL line %d: %s\n", __LINE__, name); } } while (0)
 
 static const char *const GOOD[] = {
-    "fsr4fi-pack 1",
+    "fsr4fi-pack 2",
     "size 24 12",
     "sampler S0 0 0 2",
     "image I2 83 8 4",
@@ -42,6 +45,13 @@ static const char *const GOOD[] = {
     "clear I6",
     "dispatch 0 3 2 1 0=weights 1=I10 2=Hpresent 7=I13 128=scratch 129=Hout 256=frame 257=tensor",
     "copy Hpresent I10 24 12",
+    // what the shaders need: tools/fsr4fi/mkpack.py writes these before list 0, the reader takes them on any line, and
+    // here they come last so that the refusals below can name them as the last five lines
+    "capability Shader",
+    "capability CooperativeMatrixKHR",
+    "matrix f16 3 16 16 a",
+    "matrix u32 3 16 16 b",
+    "muladd u8 s8 s32 s32 16 16 16 3 14",
 };
 enum { NGOOD = sizeof GOOD / sizeof GOOD[0] };
 
@@ -98,6 +108,133 @@ static int same(Fsr4fiStep a, Fsr4fiStep b) {
            a.count == b.count && a.why == b.why && (a.why == FSR4FI_WHY_MADE) == (a.generated != 0);
 }
 
+// ---- what the shaders need, against a device (fsr4fi_device_covers)
+enum { F16 = 0, F32 = 1, S8 = 3, S16 = 4, S32 = 5, U8 = 7, U32 = 9, SUB = 3, WG = 2 };
+
+// RADV on an RX 7900 XTX (GFX11), as Mesa 26.3's radv_physical_device.c fill_array_sizes_structs lists its entries:
+// every 8-bit integer A and B with a 32-bit integer accumulator (the saturating ones only with a signed accumulator),
+// then f16 x f16 + f16 and f16 x f16 + f32, all 16x16x16 at subgroup scope. nv: started with
+// radv_cooperative_matrix2_nv=true, which adds VK_NV_cooperative_matrix2: its conversions, and the same types as
+// flexible entries of granularity 16 up to 1024. No 8-bit float matrices on GFX11.
+static void radv(Fsr4fiDevice *d, int nv) {
+    memset(d, 0, sizeof *d);
+    for (int f = 0; f < FSR4FI_FEATURES; f++) d->feature[f] = f != FSR4FI_F_FLOAT8_COOP;
+    d->feature[FSR4FI_F_COOP_CONVERSIONS] = (uint8_t)nv;
+    for (int as = 0; as < 2; as++)
+        for (int bs = 0; bs < 2; bs++)
+            for (int cs = 0; cs < 2; cs++)
+                for (int sat = 0; sat < 2; sat++)
+                    if (cs || !sat)
+                        d->entry[d->nentries++] = (Fsr4fiEntry){16, 16, 16, as ? S8 : U8, bs ? S8 : U8, cs ? S32 : U32,
+                                                                cs ? S32 : U32, SUB, (uint32_t)sat};
+    d->entry[d->nentries++] = (Fsr4fiEntry){16, 16, 16, F16, F16, F16, F16, SUB, 0};
+    d->entry[d->nentries++] = (Fsr4fiEntry){16, 16, 16, F16, F16, F32, F32, SUB, 0};
+    if (nv) {
+        d->flexible = 1, d->max_dimension = 1024, d->nflex = d->nentries;
+        memcpy(d->flex, d->entry, sizeof d->entry);
+    }
+}
+
+static Fsr4fiPlan need;   // a plan of needs only, built by the case table
+static void need_reset(const char *cap) {
+    memset(&need, 0, sizeof need);
+    if (cap) strcpy(need.cap[need.ncaps++], cap);
+}
+static void need_matrix(uint32_t comp, uint32_t scope, uint32_t rows, uint32_t cols, uint32_t use) {
+    need.matrix[need.nmatrices++] = (Fsr4fiMatrix){comp, scope, rows, cols, use};
+}
+static void need_muladd(uint32_t a, uint32_t b, uint32_t c, uint32_t r, uint32_t m, uint32_t n, uint32_t k,
+                        uint32_t scope, uint32_t operands) {
+    need.muladd[need.nmuladds++] = (Fsr4fiMulAdd){a, b, c, r, m, n, k, scope, operands};
+}
+// The plan against the device: covered when refusal is NULL, else refused with those words in the message.
+static int verdict(const Fsr4fiPlan *p, const Fsr4fiDevice *d, const char *refusal) {
+    char err[160];
+    const int covered = fsr4fi_device_covers(p, d, err);
+    const int ok = refusal ? !covered && strstr(err, refusal) != NULL : covered;
+    if (!ok) printf("  %s, expected %s%s\n", covered ? "covered" : err, refusal ? "a refusal with: " : "covered",
+                    refusal ? refusal : "");
+    return ok;
+}
+
+// The reference: the Vulkan specification's capability table (vk.xml spirvcapability) written out again, and every
+// entry tried in every role, plainly.
+static int ref_cap(const char *name, const Fsr4fiDevice *d) {
+    static const struct { const char *name; int f[3]; } t[] = {
+        {"Shader", {-2, -1, -1}}, {"ImageQuery", {-2, -1, -1}}, {"StorageImageExtendedFormats", {-2, -1, -1}},
+        {"VulkanMemoryModel", {FSR4FI_F_MEMORY_MODEL, -1, -1}}, {"Float16", {FSR4FI_F_FLOAT16, -1, -1}},
+        {"Int8", {FSR4FI_F_INT8, -1, -1}}, {"Int64", {FSR4FI_F_INT64, -1, -1}},
+        {"VariablePointersStorageBuffer", {FSR4FI_F_VARIABLE_POINTERS_SB, -1, -1}},
+        {"VariablePointers", {FSR4FI_F_VARIABLE_POINTERS, -1, -1}},
+        {"StorageImageWriteWithoutFormat", {FSR4FI_F_WRITE_WITHOUT_FORMAT, -1, -1}},
+        {"Int64Atomics",
+         {FSR4FI_F_BUFFER_INT64_ATOMICS, FSR4FI_F_SHARED_INT64_ATOMICS, FSR4FI_F_IMAGE_INT64_ATOMICS}},
+        {"Int64ImageEXT", {FSR4FI_F_IMAGE_INT64_ATOMICS, -1, -1}},
+        {"CooperativeMatrixKHR", {FSR4FI_F_COOPERATIVE_MATRIX, -1, -1}},
+        {"CooperativeMatrixConversionsNV", {FSR4FI_F_COOP_CONVERSIONS, -1, -1}},
+        {"Float8CooperativeMatrixEXT", {FSR4FI_F_FLOAT8_COOP, -1, -1}},
+    };
+    for (size_t i = 0; i < sizeof t / sizeof t[0]; i++) {
+        if (strcmp(name, t[i].name)) continue;
+        if (t[i].f[0] == -2) return 1;
+        for (int j = 0; j < 3; j++)
+            if (t[i].f[j] >= 0 && d->feature[t[i].f[j]]) return 1;
+        return 0;
+    }
+    return 0;
+}
+static int ref_fits(uint32_t rows, uint32_t cols, uint32_t entry_rows, uint32_t entry_cols, int flexible) {
+    if (!flexible) return rows == entry_rows && cols == entry_cols;
+    return entry_rows != 0 && entry_cols != 0 && rows % entry_rows == 0 && cols % entry_cols == 0;
+}
+static int ref_signed(uint32_t t) { return t == S8 || t == S16 || t == S32 || t == 6; }
+static int ref_covers(const Fsr4fiPlan *p, const Fsr4fiDevice *d) {
+    for (int i = 0; i < p->ncaps; i++)
+        if (!ref_cap(p->cap[i], d)) return 0;
+    for (int i = 0; i < p->nmatrices; i++) {
+        const Fsr4fiMatrix *x = &p->matrix[i];
+        int found = 0;
+        if (d->flexible && (x->rows > d->max_dimension || x->cols > d->max_dimension)) return 0;
+        for (int list = 0; list < (d->flexible ? 2 : 1); list++)
+            for (int k = 0; k < (list ? d->nflex : d->nentries); k++) {
+                const Fsr4fiEntry *e = list ? &d->flex[k] : &d->entry[k];
+                if (e->scope != x->scope || (list && x->scope == WG)) continue;
+                if (x->comp == e->a && ref_fits(x->rows, x->cols, e->m, e->k, list)) found = 1;   // role A
+                if (x->comp == e->b && ref_fits(x->rows, x->cols, e->k, e->n, list)) found = 1;   // role B
+                if (x->comp == e->c && ref_fits(x->rows, x->cols, e->m, e->n, list)) found = 1;   // role C
+                if (x->comp == e->r && ref_fits(x->rows, x->cols, e->m, e->n, list)) found = 1;   // the result
+            }
+        if (!found) return 0;
+    }
+    for (int i = 0; i < p->nmuladds; i++) {
+        const Fsr4fiMulAdd *x = &p->muladd[i];
+        int found = 0;
+        if (d->flexible && (x->m > d->max_dimension || x->n > d->max_dimension || x->k > d->max_dimension)) return 0;
+        for (int list = 0; list < (d->flexible ? 2 : 1); list++)
+            for (int k = 0; k < (list ? d->nflex : d->nentries); k++) {
+                const Fsr4fiEntry *e = list ? &d->flex[k] : &d->entry[k];
+                const uint32_t o = x->operands;
+                if (x->a != e->a || x->b != e->b || x->c != e->c || x->r != e->r) continue;
+                if (e->scope != x->scope || (list && x->scope == WG)) continue;
+                if (!ref_fits(x->m, x->k, e->m, e->k, list) || !ref_fits(x->k, x->n, e->k, e->n, list) ||
+                    !ref_fits(x->m, x->n, e->m, e->n, list))
+                    continue;
+                if (((o & 1) != 0) != ref_signed(e->a) || ((o & 2) != 0) != ref_signed(e->b)) continue;
+                if (((o & 4) != 0) != ref_signed(e->c) || ((o & 8) != 0) != ref_signed(e->r)) continue;
+                if (((o & 16) != 0) != (e->saturating != 0) || (o & ~31u)) continue;
+                found = 1;
+            }
+        if (!found) return 0;
+    }
+    return 1;
+}
+
+static uint32_t rnd(uint32_t n) {   // a fixed sequence, so a failure repeats
+    static uint64_t seed = 12345;
+    seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+    return (uint32_t)(seed >> 33) % n;
+}
+
 int main(int argc, char **argv) {
     static Fsr4fiPlan p;
     char err[160];
@@ -123,6 +260,12 @@ int main(int argc, char **argv) {
     CHECK(p.scratch_bytes == 640 && p.weights_bytes == 16 && !strcmp(p.weights_file, "weights.bin"));
     CHECK(p.ui_image == 13 && p.max_image == 13 && p.data_image == 12 && !strcmp(p.data_file, "i12.bin"));
     CHECK(!strcmp(p.tensor_file, "tensor.bin"));
+    CHECK(p.ncaps == 2 && !strcmp(p.cap[0], "Shader") && !strcmp(p.cap[1], "CooperativeMatrixKHR"));
+    CHECK(p.nmatrices == 2 && p.matrix[0].comp == 0 && p.matrix[0].scope == 3 && p.matrix[0].rows == 16 &&
+          p.matrix[0].cols == 16 && p.matrix[0].use == 0 && p.matrix[1].comp == 9 && p.matrix[1].use == 1);
+    CHECK(p.nmuladds == 1 && p.muladd[0].a == 7 && p.muladd[0].b == 3 && p.muladd[0].c == 5 && p.muladd[0].r == 5 &&
+          p.muladd[0].m == 16 && p.muladd[0].n == 16 && p.muladd[0].k == 16 && p.muladd[0].scope == 3 &&
+          p.muladd[0].operands == 14);
     CHECK(p.pipe[0].present &&
           p.pipe[191].present && !p.pipe[1].present && p.pipe[0].subgroup == 32 && !p.pipe[191].subgroup);
     CHECK(!strcmp(p.pipe[0].file, "p000.spv") && !strcmp(p.pipe[0].entry, "pass0") && p.pipe[0].nslots == 9);
@@ -164,7 +307,48 @@ int main(int argc, char **argv) {
     }
 
     // ---- what the reader refuses
-    CHECK(refused(0, "fsr4fi-pack 2", "version 2"));
+    CHECK(refused(0, "fsr4fi-pack 3", "version 3"));
+    CHECK(refused(0, "fsr4fi-pack 1", "made before packs listed what they need: make it again"));
+    // the lines of what the shaders need (the last five of the good plan)
+    {   // one capability line is enough
+        size_t m = plan(NGOOD - 5, NULL);
+        CHECK(fsr4fi_plan_parse(text, m, &p, err) && p.ncaps == 1 && !strcmp(p.cap[0], "CooperativeMatrixKHR"));
+        fsr4fi_plan_free(&p);
+    }
+    CHECK(refused(NGOOD - 5, "capability Int-8", "malformed or repeated capability"));
+    CHECK(refused(NGOOD - 5, "capability Int8 Int16", "malformed or repeated capability"));
+    CHECK(refused(NGOOD - 5, "capability CooperativeMatrixKHR", "malformed or repeated capability"));
+    CHECK(refused(NGOOD - 3, "matrix f16 3 16 16", "malformed matrix"));
+    CHECK(refused(NGOOD - 3, "matrix bf16 3 16 16 a", "malformed matrix"));
+    CHECK(refused(NGOOD - 3, "matrix f16 3 0 16 a", "malformed matrix"));
+    CHECK(refused(NGOOD - 3, "matrix f16 7 16 16 a", "malformed matrix"));
+    CHECK(refused(NGOOD - 3, "matrix f16 3 16 65537 a", "malformed matrix"));
+    CHECK(refused(NGOOD - 3, "matrix f16 3 16 16 c", "malformed matrix"));
+    CHECK(refused(NGOOD - 2, "matrix f16 3 16 16 a", "repeated matrix"));
+    CHECK(refused(NGOOD - 1, "muladd u8 s8 s32 s32 16 16 16 3", "malformed muladd"));
+    CHECK(refused(NGOOD - 1, "muladd u8 s8 s32 x32 16 16 16 3 14", "malformed muladd"));
+    CHECK(refused(NGOOD - 1, "muladd u8 s8 s32 s32 16 0 16 3 14", "malformed muladd"));
+    CHECK(refused(NGOOD - 1, "muladd u8 s8 s32 s32 16 16 16 3 4294967296", "malformed muladd"));
+    CHECK(refused(NGOOD - 1, "muladd u8 s8 s32 s32 16 16 16 3 14\nmuladd u8 s8 s32 s32 16 16 16 3 14",
+                  "repeated muladd"));
+    {   // a plan of version 2 with no capability line, and more lines of a kind than the plan holds
+        static char needs[16384];
+        size_t m = 0;
+        for (int i = 0; i < NGOOD - 5; i++) m += (size_t)snprintf(needs + m, sizeof needs - m, "%s\n", GOOD[i]);
+        CHECK(!fsr4fi_plan_parse(needs, m, &p, err) && strstr(err, "lists none of its shaders' capabilities"));
+        const size_t base = m;
+        for (int i = 0; i <= FSR4FI_MAX_CAPS; i++)
+            m += (size_t)snprintf(needs + m, sizeof needs - m, "capability C%d\n", i);
+        CHECK(!fsr4fi_plan_parse(needs, m, &p, err) && strstr(err, "too many capabilities"));
+        m = base + (size_t)snprintf(needs + base, sizeof needs - base, "capability Shader\n");
+        for (int i = 0; i <= FSR4FI_MAX_MATRICES; i++)
+            m += (size_t)snprintf(needs + m, sizeof needs - m, "matrix f16 3 16 %d a\n", 16 + i);
+        CHECK(!fsr4fi_plan_parse(needs, m, &p, err) && strstr(err, "too many matrices"));
+        m = base + (size_t)snprintf(needs + base, sizeof needs - base, "capability Shader\n");
+        for (int i = 0; i <= FSR4FI_MAX_MULADDS; i++)
+            m += (size_t)snprintf(needs + m, sizeof needs - m, "muladd f16 f16 f32 f32 16 16 %d 3 0\n", 16 + i);
+        CHECK(!fsr4fi_plan_parse(needs, m, &p, err) && strstr(err, "too many muladds"));
+    }
     CHECK(refused(0, "plan 1", "not a pack's plan"));
     CHECK(refused(0, NULL, "not a pack's plan"));
     CHECK(refused(1, NULL, "does not fit its source"));         // no size: the picture copy cannot be checked
@@ -250,7 +434,7 @@ int main(int argc, char **argv) {
         text[20] = 0;
         CHECK(!fsr4fi_plan_parse(text, full, &p, err) && strstr(err, "a zero byte"));
         static char many[8192];
-        size_t m = (size_t)snprintf(many, sizeof many, "fsr4fi-pack 1\nsize 24 12\nclear");
+        size_t m = (size_t)snprintf(many, sizeof many, "fsr4fi-pack 2\nsize 24 12\nclear");
         for (int i = 0; i < 100; i++) m += (size_t)snprintf(many + m, sizeof many - m, " I5");
         CHECK(!fsr4fi_plan_parse(many, m, &p, err) && strstr(err, "too many words"));
     }
@@ -562,6 +746,248 @@ int main(int argc, char **argv) {
             state = next;
         }
         CHECK(copies == 1 && frees == 1);
+    }
+    {   // ---- what the shaders need, against a device: the case table
+        static Fsr4fiDevice d;
+        // The tested pack's lines (its 195 shaders, as tools/fsr4fi/mkpack.py lists them), read by the parser
+        static const char *const TESTED[] = {
+            "capability CooperativeMatrixConversionsNV", "capability CooperativeMatrixKHR", "capability Float16",
+            "capability ImageQuery", "capability Int64", "capability Int64Atomics", "capability Int64ImageEXT",
+            "capability Int8", "capability Shader", "capability StorageImageExtendedFormats",
+            "capability StorageImageWriteWithoutFormat", "capability VariablePointers",
+            "capability VariablePointersStorageBuffer", "capability VulkanMemoryModel", "matrix f16 3 16 16 a",
+            "matrix f16 3 16 16 b", "matrix f32 3 16 16 acc", "matrix f32 3 16 16 b", "matrix u32 3 16 16 acc",
+            "matrix u32 3 16 16 b", "matrix u8 3 16 16 b", "muladd f16 f16 f32 f32 16 16 16 3 0",
+        };
+        static char tested[16384];
+        size_t m = 0;
+        for (int i = 0; i < NGOOD - 5; i++) m += (size_t)snprintf(tested + m, sizeof tested - m, "%s\n", GOOD[i]);
+        for (size_t i = 0; i < sizeof TESTED / sizeof TESTED[0]; i++)
+            m += (size_t)snprintf(tested + m, sizeof tested - m, "%s\n", TESTED[i]);
+        CHECK(fsr4fi_plan_parse(tested, m, &p, err) && p.ncaps == 14 && p.nmatrices == 7 && p.nmuladds == 1);
+        radv(&d, 1);
+        NAMED(verdict(&p, &d, NULL), "the tested pack against RADV with radv_cooperative_matrix2_nv: covered");
+        radv(&d, 0);
+        NAMED(verdict(&p, &d, "needs CooperativeMatrixConversionsNV, and the device was made without "
+                              "cooperativeMatrixConversions of VK_NV_cooperative_matrix2"),
+              "the tested pack against RADV without radv_cooperative_matrix2_nv: refused, naming the conversions");
+        // each capability's features off in turn (Int64Atomics has three, and the image one is also Int64ImageEXT's)
+        static const struct { int off[3]; const char *name; } caps_off[] = {
+            {{FSR4FI_F_MEMORY_MODEL, -1, -1}, "needs VulkanMemoryModel, and the device was made without "
+                                              "vulkanMemoryModel"},
+            {{FSR4FI_F_FLOAT16, -1, -1}, "needs Float16, and the device was made without shaderFloat16"},
+            {{FSR4FI_F_INT8, -1, -1}, "needs Int8, and the device was made without shaderInt8"},
+            {{FSR4FI_F_INT64, -1, -1}, "needs Int64, and the device was made without shaderInt64"},
+            {{FSR4FI_F_VARIABLE_POINTERS_SB, -1, -1}, "needs VariablePointersStorageBuffer,"},
+            {{FSR4FI_F_VARIABLE_POINTERS, -1, -1}, "needs VariablePointers, and"},
+            {{FSR4FI_F_WRITE_WITHOUT_FORMAT, -1, -1}, "needs StorageImageWriteWithoutFormat,"},
+            {{FSR4FI_F_IMAGE_INT64_ATOMICS, -1, -1}, "needs Int64ImageEXT, and the device was made without "
+                                                     "shaderImageInt64Atomics"},
+            {{FSR4FI_F_BUFFER_INT64_ATOMICS, FSR4FI_F_SHARED_INT64_ATOMICS, FSR4FI_F_IMAGE_INT64_ATOMICS},
+             "needs Int64Atomics, and the device was made without shaderBufferInt64Atomics, shaderSharedInt64Atomics "
+             "or shaderImageInt64Atomics"},
+            {{FSR4FI_F_BUFFER_INT64_ATOMICS, FSR4FI_F_SHARED_INT64_ATOMICS, -1}, NULL},   // the image one is enough
+            {{FSR4FI_F_BUFFER_INT64_ATOMICS, -1, -1}, NULL},
+            {{FSR4FI_F_COOPERATIVE_MATRIX, -1, -1}, "needs CooperativeMatrixKHR, and the device was made without "
+                                                    "cooperativeMatrix"},
+            {{FSR4FI_F_COOP_CONVERSIONS, -1, -1}, "needs CooperativeMatrixConversionsNV,"},
+            {{FSR4FI_F_FLOAT8_COOP, -1, -1}, NULL},                                       // the pack does not need it
+        };
+        for (size_t i = 0; i < sizeof caps_off / sizeof caps_off[0]; i++) {
+            radv(&d, 1);
+            for (int j = 0; j < 3; j++)
+                if (caps_off[i].off[j] >= 0) d.feature[caps_off[i].off[j]] = 0;
+            NAMED(verdict(&p, &d, caps_off[i].name), caps_off[i].name ? caps_off[i].name : "a feature not needed");
+        }
+        fsr4fi_plan_free(&p);
+
+        radv(&d, 1);
+        need_reset("Float8CooperativeMatrixEXT");
+        NAMED(verdict(&need, &d, "needs Float8CooperativeMatrixEXT, and the device was made without "
+                                 "shaderFloat8CooperativeMatrix"), "an 8-bit float capability on GFX11: refused");
+        need_reset("Float8EXT");
+        NAMED(verdict(&need, &d, "needs Float8EXT, which this build does not know"), "an unknown capability: refused");
+        need_reset("Shader");
+        strcpy(need.cap[need.ncaps++], "SomethingNew");
+        NAMED(verdict(&need, &d, "needs SomethingNew, which this build does not know"), "an unknown capability");
+
+        // The departure from VUID 10163 (fsr4fi_plan.h, above fsr4fi_device_covers): a matrix type is matched in any
+        // role, not by its use. Our 8-bit float decode's u32 and f32 matrices of the B use are covered because RADV
+        // lists u32 and f32 16x16 as accumulators.
+        radv(&d, 0);
+        need_reset("Shader"), need_matrix(U32, SUB, 16, 16, 1);
+        NAMED(verdict(&need, &d, NULL), "departure from 10163: matrix u32 3 16 16 b covered (u32 is an accumulator)");
+        need_reset("Shader"), need_matrix(F32, SUB, 16, 16, 1);
+        NAMED(verdict(&need, &d, NULL), "departure from 10163: matrix f32 3 16 16 b covered (f32 is an accumulator)");
+        // a component type in no role, and the right component at a size in no role
+        need_reset("Shader"), need_matrix(S16, SUB, 16, 16, 2);
+        NAMED(verdict(&need, &d, "no cooperative matrix of s16, 16x16, scope 3, in any role"), "s16 in no role");
+        need_reset("Shader"), need_matrix(F16, SUB, 16, 32, 0);
+        NAMED(verdict(&need, &d, "of f16, 16x32"), "f16 16x32 in no role: refused");
+        need_reset("Shader"), need_matrix(F16, SUB, 8, 8, 0);
+        NAMED(verdict(&need, &d, "of f16, 8x8"), "8x8 against 16-only entries: refused");
+        radv(&d, 1);
+        NAMED(verdict(&need, &d, "of f16, 8x8"), "8x8 against granularity 16: refused");
+        // f16 as an accumulator: in any role, the f16 x f16 + f32 entry has f16 16x16 (as A and B)
+        memset(&d, 0, sizeof d);
+        d.entry[d.nentries++] = (Fsr4fiEntry){16, 16, 16, F16, F16, F32, F32, SUB, 0};
+        need_reset(NULL), need_matrix(F16, SUB, 16, 16, 2);
+        NAMED(verdict(&need, &d, NULL), "departure from 10163: f16 acc with only f16 x f16 + f32: covered (as A)");
+        need_reset(NULL), need_matrix(F32, SUB, 16, 16, 0);
+        NAMED(verdict(&need, &d, NULL), "departure from 10163: f32 a with only f16 x f16 + f32: covered (as C)");
+        d.entry[0] = (Fsr4fiEntry){16, 16, 16, F16, F16, F16, F16, SUB, 0};
+        need_reset(NULL), need_matrix(F16, SUB, 16, 16, 2);
+        CHECK(verdict(&need, &d, NULL));
+        need_reset(NULL), need_matrix(F32, SUB, 16, 16, 0);
+        NAMED(verdict(&need, &d, "of f32, 16x16"), "f32 with only f16 x f16 + f16: refused");
+        // scope: a subgroup-only device refuses workgroup; a fixed workgroup entry covers it, a flexible one never
+        radv(&d, 1);
+        need_reset(NULL), need_matrix(F16, WG, 16, 16, 0);
+        NAMED(verdict(&need, &d, "scope 2"), "workgroup scope against subgroup entries: refused");
+        need_reset(NULL), need_muladd(F16, F16, F32, F32, 16, 16, 16, WG, 0);
+        NAMED(verdict(&need, &d, "scope 2"), "a workgroup multiply against subgroup entries: refused");
+        memset(&d, 0, sizeof d);
+        d.entry[d.nentries++] = (Fsr4fiEntry){16, 16, 16, F16, F16, F32, F32, WG, 0};
+        CHECK(verdict(&need, &d, NULL));
+        need_reset(NULL), need_matrix(F16, WG, 16, 16, 0);
+        CHECK(verdict(&need, &d, NULL));
+        d.nentries = 0, d.flexible = 1, d.max_dimension = 1024;
+        d.flex[d.nflex++] = (Fsr4fiEntry){16, 16, 16, F16, F16, F32, F32, WG, 0};
+        NAMED(verdict(&need, &d, "scope 2"), "a flexible workgroup entry (its invocation count unknown): refused");
+        // the multiplies: types, signedness operands, saturation, scope
+        radv(&d, 0);
+        need_reset(NULL), need_muladd(U8, U8, S32, S32, 16, 16, 16, SUB, 4 | 8);
+        NAMED(verdict(&need, &d, NULL), "u8 u8 s32 s32 with C and result signed: covered");
+        need_reset(NULL), need_muladd(U8, U8, S32, S32, 16, 16, 16, SUB, 0);
+        NAMED(verdict(&need, &d, "cannot multiply u8 x u8 + s32 -> s32"), "u8 u8 s32 s32 without its operands");
+        need_reset(NULL), need_muladd(U8, U8, S32, S32, 16, 16, 16, SUB, 8);
+        NAMED(verdict(&need, &d, "operands 8"), "u8 u8 s32 s32 with the result signed only: refused");
+        need_reset(NULL), need_muladd(S8, U8, S32, S32, 16, 16, 16, SUB, 1 | 4 | 8);
+        CHECK(verdict(&need, &d, NULL));
+        need_reset(NULL), need_muladd(S8, U8, S32, S32, 16, 16, 16, SUB, 4 | 8);
+        NAMED(verdict(&need, &d, "operands 12"), "s8 A without MatrixASignedComponents: refused");
+        need_reset(NULL), need_muladd(U8, U8, S32, S32, 16, 16, 16, SUB, 4 | 8 | 16);
+        NAMED(verdict(&need, &d, NULL), "saturating against RADV's saturating entry: covered");
+        need_reset(NULL), need_muladd(U8, U8, U32, U32, 16, 16, 16, SUB, 16);
+        NAMED(verdict(&need, &d, "operands 16"), "saturating with an unsigned accumulator (RADV has none): refused");
+        need_reset(NULL), need_muladd(U8, U8, S32, S32, 16, 16, 16, SUB, 4 | 8 | 32);
+        NAMED(verdict(&need, &d, "operands 44"), "an operand bit the rule does not know: refused");
+        memset(&d, 0, sizeof d);
+        d.entry[d.nentries++] = (Fsr4fiEntry){16, 16, 16, U8, U8, S32, S32, SUB, 0};
+        need_reset(NULL), need_muladd(U8, U8, S32, S32, 16, 16, 16, SUB, 4 | 8 | 16);
+        NAMED(verdict(&need, &d, "operands 28"), "the saturation operand against a non-saturating entry: refused");
+        d.entry[0].saturating = 1;
+        need_reset(NULL), need_muladd(U8, U8, S32, S32, 16, 16, 16, SUB, 4 | 8);
+        NAMED(verdict(&need, &d, "operands 12"), "no saturation operand against a saturating entry: refused");
+        radv(&d, 0);
+        need_reset(NULL), need_muladd(F16, F16, F16, F32, 16, 16, 16, SUB, 0);
+        NAMED(verdict(&need, &d, "cannot multiply f16 x f16 + f16 -> f32"), "f16 f16 f16 f32: refused");
+        need_reset(NULL), need_muladd(F16, F16, F16, F16, 16, 16, 16, SUB, 0);
+        CHECK(verdict(&need, &d, NULL));
+        need_reset(NULL), need_muladd(F16, F16, F32, F32, 16, 16, 32, SUB, 0);
+        NAMED(verdict(&need, &d, "at 16x16x32"), "a multiply of K 32 against 16-only entries: refused");
+        // flexible dimensions (granularity 16, at most 1024)
+        radv(&d, 1);
+        need_reset(NULL), need_matrix(F16, SUB, 32, 16, 0);
+        NAMED(verdict(&need, &d, NULL), "flexible: 32x16 covered");
+        need_reset(NULL), need_matrix(F16, SUB, 1024, 16, 0);
+        CHECK(verdict(&need, &d, NULL));
+        need_reset(NULL), need_matrix(F16, SUB, 24, 16, 0);
+        NAMED(verdict(&need, &d, "of f16, 24x16"), "flexible: 24x16 refused");
+        need_reset(NULL), need_matrix(F16, SUB, 2048, 16, 0);
+        NAMED(verdict(&need, &d, "or none that large"), "flexible: above the largest dimension, refused");
+        need_reset(NULL), need_muladd(F16, F16, F32, F32, 32, 16, 48, SUB, 0);
+        NAMED(verdict(&need, &d, NULL), "flexible: a 32x16x48 multiply covered");
+        need_reset(NULL), need_muladd(F16, F16, F32, F32, 32, 16, 24, SUB, 0);
+        NAMED(verdict(&need, &d, "at 32x16x24"), "flexible: K 24 refused");
+        need_reset(NULL), need_muladd(F16, F16, F32, F32, 2048, 16, 16, SUB, 0);
+        NAMED(verdict(&need, &d, "at 2048x16x16"), "flexible: a multiply above the largest dimension, refused");
+        radv(&d, 0);
+        need_reset(NULL), need_matrix(F16, SUB, 32, 16, 0);
+        NAMED(verdict(&need, &d, "of f16, 32x16"), "32x16 with flexible dimensions off: refused");
+        need_reset(NULL), need_muladd(F16, F16, F32, F32, 32, 16, 48, SUB, 0);
+        CHECK(verdict(&need, &d, "at 32x16x48"));
+        memset(&d, 0, sizeof d);
+        d.flexible = 1, d.max_dimension = 1024;
+        d.flex[d.nflex++] = (Fsr4fiEntry){0, 0, 0, F16, F16, F32, F32, SUB, 0};   // a granularity of 0 matches nothing
+        need_reset(NULL), need_matrix(F16, SUB, 16, 16, 0);
+        CHECK(verdict(&need, &d, "of f16, 16x16"));
+        d.nflex = 0, d.flexible = 0;
+        d.entry[d.nentries++] = (Fsr4fiEntry){16, 16, 16, F16, F16, F32, F32, SUB, 0};
+        d.nflex = 5;   // flexible entries are not read while the feature is off
+        CHECK(verdict(&need, &d, NULL));
+
+        // ---- random plans and devices against the plain reference
+        static const char *const NAMES[] = {
+            "Shader", "ImageQuery", "StorageImageExtendedFormats", "VulkanMemoryModel", "Float16", "Int8", "Int64",
+            "VariablePointersStorageBuffer", "VariablePointers", "StorageImageWriteWithoutFormat", "Int64Atomics",
+            "Int64ImageEXT", "CooperativeMatrixKHR", "CooperativeMatrixConversionsNV", "Float8CooperativeMatrixEXT",
+            "Float8EXT", "Unknown"};
+        static const uint32_t COMPS[] = {F16, F32, S8, S16, S32, U8, U32};
+        static const uint32_t SIZES[] = {8, 16, 24, 32, 64, 2048};
+        int agree = 0, covered = 0, refused_n = 0;
+        for (int run = 0; run < 5000; run++) {
+            memset(&d, 0, sizeof d);
+            for (int f = 0; f < FSR4FI_FEATURES; f++) d.feature[f] = rnd(10) < 9;
+            d.nentries = (int)rnd(6);
+            for (int k = 0; k < d.nentries; k++) {
+                const uint32_t sz = rnd(4) ? 16 : SIZES[rnd(4)];
+                d.entry[k] = (Fsr4fiEntry){sz, rnd(3) ? sz : SIZES[rnd(4)], sz, COMPS[rnd(7)], COMPS[rnd(7)],
+                                           COMPS[rnd(7)], COMPS[rnd(7)], rnd(4) ? SUB : WG, rnd(3)};
+            }
+            d.flexible = rnd(2), d.max_dimension = (uint32_t[]){0, 32, 64, 1024}[rnd(4)];
+            d.nflex = (int)rnd(4);
+            for (int k = 0; k < d.nflex; k++) {
+                const uint32_t g = (uint32_t[]){0, 8, 16, 16}[rnd(4)];
+                d.flex[k] = (Fsr4fiEntry){g, g, g, COMPS[rnd(7)], COMPS[rnd(7)], COMPS[rnd(7)], COMPS[rnd(7)],
+                                          rnd(4) ? SUB : WG, rnd(2)};
+            }
+            need_reset(NULL);
+            for (int i = 0, n = 1 + (int)rnd(3); i < n; i++) {
+                const char *name = NAMES[rnd(10) ? rnd(15) : rnd(sizeof NAMES / sizeof NAMES[0])];
+                int dup = 0;
+                for (int j = 0; j < need.ncaps; j++) dup |= !strcmp(need.cap[j], name);
+                if (!dup) strcpy(need.cap[need.ncaps++], name);
+            }
+            for (int i = 0, n = (int)rnd(4); i < n; i++) {
+                const int from = d.nentries + d.nflex > 0 && rnd(4);
+                const Fsr4fiEntry *e = !from ? NULL : rnd(2) && d.nflex ? &d.flex[rnd((uint32_t)d.nflex)]
+                                       : d.nentries ? &d.entry[rnd((uint32_t)d.nentries)] : &d.flex[0];
+                if (e) {   // one of an entry's roles, its sizes now and then doubled
+                    const uint32_t role = rnd(4), x = rnd(3) ? 1 : 2;
+                    const uint32_t comp = role == 0 ? e->a : role == 1 ? e->b : role == 2 ? e->c : e->r;
+                    const uint32_t rows = (role == 1 ? e->k : e->m) * x, cols = (role == 0 ? e->k : e->n) * x;
+                    need_matrix(comp, rnd(8) ? e->scope : SUB + WG - e->scope, rows ? rows : 16, cols ? cols : 16,
+                                rnd(3));
+                } else {
+                    need_matrix(COMPS[rnd(7)], rnd(4) ? SUB : WG, SIZES[rnd(6)], SIZES[rnd(6)], rnd(3));
+                }
+            }
+            for (int i = 0, n = (int)rnd(3); i < n; i++) {
+                const int from = d.nentries + d.nflex > 0 && rnd(4);
+                const Fsr4fiEntry *e = !from ? NULL : rnd(2) && d.nflex ? &d.flex[rnd((uint32_t)d.nflex)]
+                                       : d.nentries ? &d.entry[rnd((uint32_t)d.nentries)] : &d.flex[0];
+                if (e) {   // an entry's multiply with the operands it asks for, now and then spoiled
+                    uint32_t o = (ref_signed(e->a) ? 1u : 0u) | (ref_signed(e->b) ? 2u : 0u) |
+                                 (ref_signed(e->c) ? 4u : 0u) | (ref_signed(e->r) ? 8u : 0u) |
+                                 (e->saturating ? 16u : 0u);
+                    const uint32_t x = rnd(3) ? 1 : 2;
+                    if (!rnd(5)) o ^= 1u << rnd(6);
+                    need_muladd(e->a, e->b, e->c, e->r, (e->m ? e->m : 16) * x, e->n ? e->n : 16,
+                                (e->k ? e->k : 16) * (rnd(2) ? 1 : x), rnd(6) ? e->scope : WG, o);
+                } else {
+                    need_muladd(COMPS[rnd(7)], COMPS[rnd(7)], COMPS[rnd(7)], COMPS[rnd(7)], SIZES[rnd(6)],
+                                SIZES[rnd(6)], SIZES[rnd(6)], rnd(4) ? SUB : WG, rnd(32));
+                }
+            }
+            char e2[160];
+            const int got = fsr4fi_device_covers(&need, &d, e2), want = ref_covers(&need, &d);
+            agree += got == want, covered += want, refused_n += !want;
+            if (got != want && run - agree < 5) printf("  random %d: %d, the reference %d (%s)\n", run, got, want, e2);
+        }
+        CHECK(agree == 5000);
+        CHECK(covered > 500 && refused_n > 500);   // both answers come up often enough to test
+        printf("  device covers: 5000 random plans, %d covered, %d refused\n", covered, refused_n);
     }
     printf("fsr4fi plan: %d checks, %d failures, %d written plans read\n", checks, fails, argc - 1);
     return fails != 0;

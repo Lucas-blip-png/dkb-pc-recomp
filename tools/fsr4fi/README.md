@@ -7,7 +7,9 @@ developer-only, in neither the menu nor `dkb.ini.example`: the host that records
 repository, so nobody can make a pack from the repository alone yet, and a pack someone else made must never be used.
 
 - `mkpack.py <recording> <pack folder> [--hudless <recording>]` makes the pack from a recording of the library at one
-  output size. It refuses a recording that breaks what the runtime assumes (see its header).
+  output size. It refuses a recording that breaks what the runtime assumes (see its header). It also removes the 8-bit
+  float capabilities and extension from every shader that has no 8-bit float type left (`fp8rewrite.py`
+  `drop_unused_float8`), and writes in `plan.txt` what the shaders need from the device.
 - `fp8rewrite.py`, `i64tex_rewrite.py`, `halfimage_rewrite.py` change the three things in AMD's shaders that a driver
   may not take: 8-bit float matrices (16-bit float matrices inside the shader, loaded and stored as bytes and converted
   in software by `fp8soft.py`; in a pack, the weights are loaded already decoded from a copy in `weights.bin`), a
@@ -33,7 +35,8 @@ under Wine.
 When the recording also has the shaders its own run compiled (`final-NNN.spv`), `mkpack.py` requires them to be
 byte-identical to its rewrite (without the weights copy, which AMD's library does not have). A change to the rewrites,
 such as the shorter 8-bit float decode and the 16-bit float matrices of 2026-12-09, changes those shaders, so a
-recording made before it is refused: record again with the new rewrite and make the pack from that.
+recording made before it is refused: record again with the new rewrite and make the pack from that. The removal of
+the unused 8-bit float declaration comes after that comparison, so it needs no new recording.
 
 ## The pack
 
@@ -45,7 +48,7 @@ three times the size of the weights (32 MB at 2560x1440) and the `buffer weights
 `runtime/fsr4fi_plan.h` reads `plan.txt` and refuses a file that is not of this form:
 
 ```
-fsr4fi-pack 1
+fsr4fi-pack 2
 size <output width> <output height>
 sampler S0 <mag filter> <min filter> <address mode>
 image I<n> <VkFormat> <width> <height>
@@ -55,6 +58,9 @@ imagedata I<n> i12.bin
 const tensor tensor.bin
 standin Hui I<n>
 pipeline <n> pNNN.spv <entry point> <subgroup size, 0 for none> <binding>:<descriptor type>[:S0] ...
+capability <SPIR-V capability name>
+matrix <component> <scope> <rows> <columns> <use>
+muladd <A> <B> <C> <result> <M> <N> <K> <scope> <operands>
 list 0
 clear I<n>
 copy <source> <destination> <width> <height>
@@ -69,13 +75,22 @@ The two lists are the operations of the even and the odd frames. A resource is o
 `Hmotion`, `Hout` (the frame being made), `Hscene` (the picture before the HUD when the frame has one, else the shown
 one) and `Hui` (the shown picture when the frame has one before the HUD, else the image the `standin` line names).
 
+The `capability`, `matrix` and `muladd` lines list, once each, what the pack's shaders need from the device: every
+`OpCapability`, every cooperative matrix type (component `f16`, `f32`, `f64`, `s8` to `s64` or `u8` to `u64`, the
+scope as SPIR-V numbers it, 3 for a subgroup, and the use `a`, `b` or `acc`) and every `OpCooperativeMatrixMulAddKHR`
+(its four component types, its sizes and scope, and its operand flags as a number). `runtime/vk_fsr4fi.c` refuses a
+pack whose needs the device does not cover (`fsr4fi_device_covers` in `runtime/fsr4fi_plan.h`, whose comment says
+what it checks and what it does not), and refuses a pack of version 1, which does not list them: make it again from
+the same recording.
+
 A pack is code for the GPU. Use only a pack you made yourself.
 
 ## Tests
 
 `tests/fsr4fi_pack_test.py` and `tests/fsr4fi_rewrite_test.py` (`fsr4fi-pack`, `fsr4fi-rewrite` in
 `tests/manifest.toml`) run on recordings and shaders they write themselves. `tests/fsr4fi_plan_test.py`
-(`fsr4fi-plan`) reads the plans the pack test expects with the runtime's reader. The rewrite test also runs the
+(`fsr4fi-plan`) reads the plans the pack test expects with the runtime's reader, and holds what a device covers to a
+case table and to a plain reference over random plans and devices. The rewrite test also runs the
 instructions `fp8soft.decode` and `fp8soft.encode` emit, one by one, over every byte and over floats at the edges of
 rounding, against the plain Python references, and runs small modules and their rewrites on model buffers: weights
 loaded through the copy against the bytes decoded, stores after a load and after a conversion, and the error each

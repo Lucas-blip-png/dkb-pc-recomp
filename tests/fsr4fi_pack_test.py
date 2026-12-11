@@ -15,12 +15,20 @@ without it. Without those tools that part is skipped and said so.
 A pack folder inside the repository but outside build/ is refused before anything is written: a case table of folders
 on a made-up repository root (mkpack.pack_folder_allowed), and make_pack itself into this repository's tools/fsr4fi.
 
+The plan lists what the shaders need (capability, matrix and muladd lines, mkpack.module_needs). Pipeline 193 is a
+small multiply that declares the 8-bit float capability and extension without an 8-bit float type, as 62 of AMD's
+shaders do: the pack's copy must lose exactly those two instructions (checked against a removal by words) and still
+pass spirv-val, while the check against the recorded run uses the module as recorded. module_needs is also run on
+written-out text, which needs no tools. make_pack runs spirv-dis on every shader, so without the SPIR-V tools only the
+parts that need none run, and the test says so.
+
 Usage: python tests/fsr4fi_pack_test.py
 """
 import math
 import os
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -34,6 +42,45 @@ import fsr4fi_rewrite_test as rewrite_test  # noqa: E402
 import mkpack  # noqa: E402
 
 EMPTY_MODULE = struct.pack('<5I', 0x07230203, 0x00010600, 0, 1, 0)
+# Pipeline 193: one multiply of u8 x s8 + s32 -> s32 (16x16x16, subgroup scope, the B, C and result signed:
+# operands 14), with the stale 8-bit float declaration and no 8-bit float type.
+STALE_TEXT = '''               OpCapability Shader
+               OpCapability Int8
+               OpCapability VulkanMemoryModel
+               OpCapability CooperativeMatrixKHR
+               OpCapability Float8CooperativeMatrixEXT
+               OpExtension "SPV_KHR_cooperative_matrix"
+               OpExtension "SPV_EXT_float8"
+               OpMemoryModel Logical Vulkan
+               OpEntryPoint GLCompute %main "main"
+               OpExecutionMode %main LocalSize 64 1 1
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+         %u8 = OpTypeInt 8 0
+         %s8 = OpTypeInt 8 1
+        %s32 = OpTypeInt 32 1
+       %uint = OpTypeInt 32 0
+     %uint_0 = OpConstant %uint 0
+     %uint_1 = OpConstant %uint 1
+     %uint_2 = OpConstant %uint 2
+     %uint_3 = OpConstant %uint 3
+    %uint_16 = OpConstant %uint 16
+       %u8_1 = OpConstant %u8 1
+       %s8_1 = OpConstant %s8 1
+      %s32_0 = OpConstant %s32 0
+         %ma = OpTypeCooperativeMatrixKHR %u8 %uint_3 %uint_16 %uint_16 %uint_0
+         %mb = OpTypeCooperativeMatrixKHR %s8 %uint_3 %uint_16 %uint_16 %uint_1
+         %mc = OpTypeCooperativeMatrixKHR %s32 %uint_3 %uint_16 %uint_16 %uint_2
+          %a = OpConstantComposite %ma %u8_1
+          %b = OpConstantComposite %mb %s8_1
+          %c = OpConstantComposite %mc %s32_0
+       %main = OpFunction %void None %fn
+          %l = OpLabel
+          %r = OpCooperativeMatrixMulAddKHR %mc %a %b %c OPERANDS
+               OpReturn
+               OpFunctionEnd
+'''.replace('OPERANDS', 'MatrixBSignedComponentsKHR|MatrixCSignedComponentsKHR|MatrixResultSignedComponentsKHR')
+STALE = rewrite_test.assemble(STALE_TEXT, True) if rewrite_test.TOOLS else None
 TENSOR, DILATE, FWDMV, FRAME = 0, 1472, 1552, 1696
 SPLAT = (1776, 1840, 1904)
 # Pass 0 as an 8-bit float pass when the SPIR-V tools are there: two weight loads from binding 0, inside the 64 words
@@ -116,6 +163,9 @@ def recording(folder, **kw):
         # pass 0 loads 8-bit float weights from binding 0; the recorded run compiled the rewrite without the copy
         (folder / 'pipe-000-pass0.spv').write_bytes(FP8_PASS)
         (folder / 'final-000.spv').write_bytes(rewritten(FP8_PASS))
+        # pass 193 needs no rewrite: the recorded run compiled it as recorded, the stale declaration still in it
+        (folder / 'pipe-193-main.spv').write_bytes(STALE)
+        (folder / 'final-193.spv').write_bytes(STALE)
     return str(folder)
 
 
@@ -138,10 +188,17 @@ def frame_list(a, b, marked):
             'copy %s I10 24 12' % scene]
 
 
+# What pass 0 (the 8-bit float pass, rewritten) and pass 193 (STALE, without its 8-bit float capability) need.
+NEEDS = (['capability ' + c for c in ('CooperativeMatrixKHR', 'Float16', 'Int8', 'Shader', 'VulkanMemoryModel')]
+         + ['matrix ' + m for m in ('f16 3 16 16 a', 'f16 3 16 16 b', 'f32 3 16 16 a', 'f32 3 16 16 b',
+                                    's32 3 16 16 acc', 's8 3 16 16 b', 'u8 3 16 16 a')]
+         + ['muladd u8 s8 s32 s32 16 16 16 3 14'])
+
+
 def expected(marked):
     fmts = [83] * 5 + [101] * 4 + [83, 37, 100, 16, 37]
     dims = [(8, 4)] * 10 + [(24, 12), (8, 4), (1, 1), (1, 1)]
-    p = ['fsr4fi-pack 1', 'size 24 12', 'sampler S0 0 0 2']
+    p = ['fsr4fi-pack 2', 'size 24 12', 'sampler S0 0 0 2']
     p += ['image I%d %d %d %d' % (i, f, w, h) for i, (f, (w, h)) in enumerate(zip(fmts, dims))]
     p += ['buffer scratch 640', 'buffer weights 768 weights.bin', 'imagedata I12 i12.bin', 'const tensor tensor.bin']
     p += ['standin Hui I13'] if marked else []
@@ -149,7 +206,7 @@ def expected(marked):
           'pipeline 191 p191.spv main 0 320:0:S0 0:2 1:2 128:3 256:6',
           'pipeline 192 p192.spv main 0 320:0:S0 0:2 128:3 256:6',
           'pipeline 193 p193.spv main 0 320:0:S0 0:2 128:3 256:6']
-    return p + ['list 0'] + frame_list('I5', 'I7', marked) + ['list 1'] + frame_list('I6', 'I8', marked)
+    return p + NEEDS + ['list 0'] + frame_list('I5', 'I7', marked) + ['list 1'] + frame_list('I6', 'I8', marked)
 
 
 def folder_rows(check):
@@ -213,6 +270,87 @@ def main():
             else:
                 check(name, False, '(packed, expected a refusal)')
 
+    if rewrite_test.TOOLS:
+        pack_rows(check, refused)
+    else:
+        print('fsr4fi pack: spirv-as, spirv-val or spirv-dis is not on PATH; make_pack was SKIPPED')
+    needs_rows(check)
+    folder_rows(check)
+    # needs(): which modules go through the text rewrites
+    hdr = [0x07230203, 0x00010600, 0, 9, 0]
+    f8 = struct.pack('<8I', *hdr, (3 << 16) | 22, 1, 8)
+    i64s = struct.pack('<18I', *hdr, (4 << 16) | 21, 1, 64, 0, (9 << 16) | 25, 2, 1, 1, 0, 0, 0, 1, 0)
+    i64w = struct.pack('<18I', *hdr, (4 << 16) | 21, 1, 64, 0, (9 << 16) | 25, 2, 1, 1, 0, 0, 0, 2, 0)
+    check('needs', (mkpack.needs(EMPTY_MODULE), mkpack.needs(f8), mkpack.needs(i64s), mkpack.needs(i64w))
+          == (set(), {'fp8'}, {'i64'}, set()))
+    print('fsr4fi pack: %d failures' % bad)
+    return 1 if bad else 0
+
+
+def without_words(module, drop):
+    """The module with the instructions drop(opcode, operand words) picks removed, word by word: the plain way."""
+    w = struct.unpack('<%dI' % (len(module) // 4), module)
+    out, i = list(w[:5]), 5
+    while i < len(w):
+        n = w[i] >> 16
+        if not drop(w[i] & 0xffff, w[i + 1:i + n]):
+            out += w[i:i + n]
+        i += n
+    return struct.pack('<%dI' % len(out), *out)
+
+
+def float8_declaration(op, words):
+    """OpCapability Float8CooperativeMatrixEXT (4213) and OpExtension "SPV_EXT_float8", by their words."""
+    text = struct.pack('<%dI' % len(words), *words)
+    return (op == 17 and words[0] == 4213) or (op == 10 and text.rstrip(b'\0') == b'SPV_EXT_float8')
+
+
+def validates(module):
+    with tempfile.TemporaryDirectory() as t:
+        (Path(t) / 'm.spv').write_bytes(module)
+        return subprocess.run(['spirv-val', '--target-env', 'vulkan1.3', str(Path(t) / 'm.spv')],
+                              capture_output=True).returncode == 0
+
+
+def needs_rows(check):
+    """mkpack.module_needs on written-out text, as spirv-dis --raw-id prints it."""
+    head = ('               OpCapability Shader\n               OpCapability CooperativeMatrixKHR\n'
+            '          %1 = OpTypeFloat 16\n          %2 = OpTypeFloat 32\n          %3 = OpTypeInt 32 0\n'
+            '          %4 = OpTypeInt 8 1\n          %5 = OpConstant %3 3\n          %6 = OpConstant %3 16\n'
+            '          %7 = OpConstant %3 0\n          %8 = OpConstant %3 1\n          %9 = OpConstant %3 2\n'
+            '         %10 = OpTypeCooperativeMatrixKHR %1 %5 %6 %6 %7\n'
+            '         %11 = OpTypeCooperativeMatrixKHR %1 %5 %6 %6 %8\n'
+            '         %12 = OpTypeCooperativeMatrixKHR %2 %5 %6 %6 %9\n'
+            '         %13 = OpConstantComposite %10 %20\n         %14 = OpLoad %11 %21\n'
+            '         %15 = OpFunctionParameter %12\n')
+    got = mkpack.module_needs(head + '         %16 = OpCooperativeMatrixMulAddKHR %12 %13 %14 %15\n'
+                              '         %17 = OpCooperativeMatrixMulAddKHR %12 %13 %14 %15 NoneKHR\n')
+    check('module_needs', got == {'capability Shader', 'capability CooperativeMatrixKHR', 'matrix f16 3 16 16 a',
+                                  'matrix f16 3 16 16 b', 'matrix f32 3 16 16 acc',
+                                  'muladd f16 f16 f32 f32 16 16 16 3 0'}, str(sorted(got)))
+    got = mkpack.module_needs(head + '         %16 = OpCooperativeMatrixMulAddKHR %12 %13 %14 %15 '
+                              'MatrixASignedComponentsKHR|SaturatingAccumulationKHR\n')
+    check('module_needs: the operand flags as a number', 'muladd f16 f16 f32 f32 16 16 16 3 17' in got, str(got))
+    for name, text, words in (
+            ('a component type a plan cannot name', head.replace('OpTypeFloat 16', 'OpTypeFloat 16 BFloat16KHR'),
+             'component type a plan cannot name'),
+            ('a size that is a specialization constant', head.replace('%6 = OpConstant', '%6 = OpSpecConstant'),
+             'not a constant'),
+            ('a use that is not one of the three', head.replace('%9 = OpConstant %3 2', '%9 = OpConstant %3 7'),
+             'not a constant'),
+            ('a multiply of something that is not a matrix',
+             head + '         %16 = OpCooperativeMatrixMulAddKHR %12 %13 %14 %5\n', 'does not read'),
+            ('an operand flag the tool does not know',
+             head + '         %16 = OpCooperativeMatrixMulAddKHR %12 %13 %14 %15 MatrixFooKHR\n', 'does not read')):
+        try:
+            mkpack.module_needs(text)
+        except mkpack.PackError as x:
+            check('module_needs refuses ' + name, words in str(x), '(refused with: %s)' % x)
+        else:
+            check('module_needs refuses ' + name, False, '(read, expected a refusal)')
+
+
+def pack_rows(check, refused):
     with tempfile.TemporaryDirectory() as t:
         t = Path(t)
         good = recording(t / 'good')
@@ -235,12 +373,15 @@ def main():
                           for b, v in enumerate(copy)), '%d bytes' % len(w))
             check('weights: 0x7F, 0xFF and 0x80 are 480, -480 and -0', copy[0x7F] == 480.0 and copy[0xFF] == -480.0
                   and copy[0x80] == 0.0 and math.copysign(1.0, copy[0x80]) == -1.0 if copy else False)
-            check('report', r == {'pipelines': 4, 'verified': 4, 'copying': 1 if FP8_PASS else 0,
-                                  'operations': [9, 9], 'hudless': marked}, str(r))
-            if FP8_PASS:
-                p0 = (out / 'p000.spv').read_bytes()
-                check('pass 0 loads the decoded weights (binding 0, copy at word 64)',
-                      p0 == rewritten(FP8_PASS, 0, 64) and p0 != rewritten(FP8_PASS))
+            check('report', r == {'pipelines': 4, 'verified': 4, 'copying': 1, 'operations': [9, 9],
+                                  'hudless': marked}, str(r))
+            p0 = (out / 'p000.spv').read_bytes()
+            check('pass 0 loads the decoded weights (binding 0, copy at word 64)',
+                  p0 == rewritten(FP8_PASS, 0, 64) and p0 != rewritten(FP8_PASS))
+            # the stale 8-bit float declaration: gone from the pack's pass 193, and nothing else changed
+            p193 = (out / 'p193.spv').read_bytes()
+            check('pass 193 without its 8-bit float declaration', p193 == without_words(STALE, float8_declaration)
+                  and p193 != STALE and validates(p193), '%d bytes against %d' % (len(p193), len(STALE)))
         # The assumptions the runtime replays on: one list per parity, one tensor block.
         refused('a frame off its parity list', 'frame 3 does not run the list of frame 1',
                 recording(t / 'parity', spoil='parity'))
@@ -268,22 +409,14 @@ def main():
                 recording(t / 'size', spoil='size'))
         refused('weights at two bindings of one pipeline', 'pipeline 0 binds the weights at 2 bindings',
                 recording(t / 'weights2', spoil='weights2'))
-        if FP8_PASS:
-            other = recording(t / 'final0')
-            (Path(other) / 'final-000.spv').write_bytes(rewritten(FP8_PASS, 0, 64))
-            refused('a recording of the rewrite with the copy', 'pipeline 0: our rewrite is not the shader', other)
-        else:
-            print('fsr4fi pack: spirv-as, spirv-val or spirv-dis is not on PATH; the 8-bit float pass was SKIPPED')
-    folder_rows(check)
-    # needs(): which modules go through the text rewrites
-    hdr = [0x07230203, 0x00010600, 0, 9, 0]
-    f8 = struct.pack('<8I', *hdr, (3 << 16) | 22, 1, 8)
-    i64s = struct.pack('<18I', *hdr, (4 << 16) | 21, 1, 64, 0, (9 << 16) | 25, 2, 1, 1, 0, 0, 0, 1, 0)
-    i64w = struct.pack('<18I', *hdr, (4 << 16) | 21, 1, 64, 0, (9 << 16) | 25, 2, 1, 1, 0, 0, 0, 2, 0)
-    check('needs', (mkpack.needs(EMPTY_MODULE), mkpack.needs(f8), mkpack.needs(i64s), mkpack.needs(i64w))
-          == (set(), {'fp8'}, {'i64'}, set()))
-    print('fsr4fi pack: %d failures' % bad)
-    return 1 if bad else 0
+        other = recording(t / 'final0')
+        (Path(other) / 'final-000.spv').write_bytes(rewritten(FP8_PASS, 0, 64))
+        refused('a recording of the rewrite with the copy', 'pipeline 0: our rewrite is not the shader', other)
+        # the recorded run's pass 193 without the stale declaration: the comparison is made before the drop
+        dropped = recording(t / 'final193')
+        (Path(dropped) / 'final-193.spv').write_bytes(without_words(STALE, float8_declaration))
+        refused('a recording whose shader lost the declaration', 'pipeline 193: our rewrite is not the shader',
+                dropped)
 
 
 if __name__ == '__main__':

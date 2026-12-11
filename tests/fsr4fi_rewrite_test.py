@@ -23,6 +23,9 @@ such type and no other type declared twice.
 The temporary text file each rewrite_file hands spirv-as (temp_file_tests): removed after spirv-as succeeds, kept and
 named in the error when it fails, never made for a module that needs no rewrite.
 
+fp8rewrite.drop_unused_float8 (drop_tests), which tools/fsr4fi/mkpack.py runs on every shader of a pack: the 8-bit
+float capabilities and extension go from a module with no 8-bit float type, and nothing else changes.
+
 Usage: python tests/fsr4fi_rewrite_test.py
 """
 import math
@@ -684,6 +687,49 @@ def temp_file_tests(check):
             tempfile.tempdir = saved
 
 
+# A module that declares the 8-bit float capabilities and extension but has no 8-bit float type, as 62 of AMD's frame
+# generation shaders do. FLOAT8_LINES are the lines fp8rewrite.drop_unused_float8 must remove, and only those.
+FLOAT8_LINES = ('               OpCapability Float8EXT\n', '               OpCapability Float8CooperativeMatrixEXT\n',
+                '               OpExtension "SPV_EXT_float8"\n')
+STALE = HEAD % ('''               OpCapability Float16
+''' + FLOAT8_LINES[0] + FLOAT8_LINES[1] + FLOAT8_LINES[2], '', '') + '''       %half = OpTypeFloat 16
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+               OpReturn
+               OpFunctionEnd
+'''
+
+
+def drop_tests(check):
+    """fp8rewrite.drop_unused_float8: the stale declaration goes and nothing else changes; a module with an 8-bit
+    float type, in either spelling of its id, keeps it; a module without the declaration and an extension whose name
+    only starts the same are left alone."""
+    plain = STALE
+    for line in FLOAT8_LINES:
+        plain = plain.replace(line, '')
+    got = fp8rewrite.drop_unused_float8(STALE)
+    check('drop: the stale declaration goes', got == plain and plain != STALE and 'Float8' not in got
+          and 'float8' not in got, got)
+    check('drop: a second run changes nothing', fp8rewrite.drop_unused_float8(got) == got)
+    typed = FP8.replace('EXTRA', '')
+    check('drop: a module with an 8-bit float type keeps it', fp8rewrite.drop_unused_float8(typed) == typed)
+    raw = STALE.replace('       %half = OpTypeFloat 16\n',
+                        '       %half = OpTypeFloat 16\n         %12 = OpTypeFloat 8\n')
+    check('drop: an 8-bit float type under a number', fp8rewrite.drop_unused_float8(raw) == raw)
+    other = STALE.replace('"SPV_EXT_float8"', '"SPV_EXT_float8_more"')
+    check('drop: an extension that only starts the same', 'SPV_EXT_float8_more' in fp8rewrite.drop_unused_float8(other))
+    half = HALF.replace('EXTRATYPES', '').replace('WRITTEN', '%v')
+    check('drop: a module without the declaration', fp8rewrite.drop_unused_float8(half) == half)
+    if TOOLS:
+        try:
+            assemble(STALE, True)
+            assemble(got, True)
+        except subprocess.CalledProcessError as x:
+            check('drop: before and after pass spirv-val', False, x.stderr.decode()[:300])
+    else:
+        print('fsr4fi rewrite: spirv-as or spirv-val is not on PATH; the dropped module was not validated')
+
+
 def main():
     bad = 0
 
@@ -725,6 +771,7 @@ def main():
         except subprocess.CalledProcessError as x:
             check('fp8 assembles', False, x.stderr.decode()[:300])
     memory_tests(check, stops)
+    drop_tests(check)
 
     # ---- a sampled image declared with a 64-bit integer type
     new, n = i64tex_rewrite.rewrite_text(I64.replace('EXTRA', ''))

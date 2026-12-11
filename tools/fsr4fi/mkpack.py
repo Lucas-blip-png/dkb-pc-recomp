@@ -12,7 +12,12 @@ What the pack maker does to the recording, and what it refuses:
   - Shaders go through the three rewrites a driver without 8-bit float needs (fp8rewrite, i64tex_rewrite,
     halfimage_rewrite). When the recording also has the shaders its own run compiled (final-NNN.spv), each must be
     byte-identical to ours, or the pack is refused: a recording made before a change to the rewrites must be made
-    again.
+    again. After that comparison, the 8-bit float declarations AMD's library leaves in shaders without an 8-bit float
+    type are dropped from the pack's copy (fp8rewrite.drop_unused_float8, drop_float8_declaration), so a recording
+    made before this step still compares.
+  - plan.txt lists what the pack's shaders need, each once: every SPIR-V capability, cooperative matrix type and
+    multiply (module_needs). vk_fsr4fi.c refuses a pack the device does not cover (runtime/fsr4fi_plan.h
+    fsr4fi_device_covers).
   - weights.bin is the recorded weights followed by a 16-bit copy of them, the 8-bit float each byte holds as a 16-bit
     float (fp8soft.reference_decode; 0x7F and 0xFF are +-480 there), and the plan sizes the buffer for both. The pack's
     shaders are rewritten so that a pass loads its 8-bit float weight matrices from that copy, already decoded
@@ -34,6 +39,7 @@ What the pack maker does to the recording, and what it refuses:
 import os
 import re
 import struct
+import subprocess
 import sys
 import tempfile
 
@@ -43,7 +49,7 @@ import fp8soft               # noqa: E402
 import halfimage_rewrite     # noqa: E402
 import i64tex_rewrite        # noqa: E402
 
-VERSION = 1
+VERSION = 2              # 2: plan.txt lists what the shaders need (runtime/fsr4fi_plan.h FSR4FI_PACK_VERSION)
 # The repository this file is in: tools/fsr4fi/mkpack.py, two folders above the one holding it.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BLOCK ={(191, 80): "dilate", (193, 144): "fwdmv"}        # by pipeline and size; 192 is the three splatting blocks
@@ -95,6 +101,84 @@ def rewrite_shader(src, dst, weights_binding=None, copy_at=None):
         applied.append("half")
     open(dst, "wb").write(data)
     return applied
+
+
+def drop_float8_declaration(path):
+    """Drops the stale 8-bit float declaration from the module at path (fp8rewrite.drop_unused_float8) and returns the
+    module's text (spirv-dis --raw-id) as it is now. When something is dropped the text is assembled again with its own
+    ids and SPIR-V version, and the header's generator and bound words are put back, so the dropped instructions are
+    the only difference."""
+    data = open(path, "rb").read()
+    text = subprocess.run(["spirv-dis", "--raw-id", path], capture_output=True, text=True, check=True).stdout
+    new = fp8rewrite.drop_unused_float8(text)
+    if new == text:
+        return text
+    version = struct.unpack_from("<I", data, 4)[0]
+    with tempfile.TemporaryDirectory() as t:
+        src, dst = os.path.join(t, "m.spvasm"), os.path.join(t, "m.spv")
+        open(src, "w").write(new)
+        r = subprocess.run(["spirv-as", "--preserve-numeric-ids", "--target-env",
+                            "spv%d.%d" % (version >> 16 & 0xff, version >> 8 & 0xff), "-o", dst, src],
+                           capture_output=True, text=True)
+        if r.returncode:
+            raise PackError("%s: spirv-as after dropping the 8-bit float declaration: %s"
+                            % (path, r.stderr.strip()[:300]))
+        out = bytearray(open(dst, "rb").read())
+    out[8:16] = data[8:16]
+    open(path, "wb").write(bytes(out))
+    return new
+
+
+# The component types of cooperative matrices by their type instruction, named as runtime/fsr4fi_plan.h reads them.
+COMPONENTS = {("OpTypeFloat", "16"): "f16", ("OpTypeFloat", "32"): "f32", ("OpTypeFloat", "64"): "f64",
+              ("OpTypeInt", "8", "1"): "s8", ("OpTypeInt", "16", "1"): "s16", ("OpTypeInt", "32", "1"): "s32",
+              ("OpTypeInt", "64", "1"): "s64", ("OpTypeInt", "8", "0"): "u8", ("OpTypeInt", "16", "0"): "u16",
+              ("OpTypeInt", "32", "0"): "u32", ("OpTypeInt", "64", "0"): "u64"}
+USES = {0: "a", 1: "b", 2: "acc"}
+OPERANDS = {"NoneKHR": 0, "MatrixASignedComponentsKHR": 1, "MatrixBSignedComponentsKHR": 2,
+            "MatrixCSignedComponentsKHR": 4, "MatrixResultSignedComponentsKHR": 8, "SaturatingAccumulationKHR": 16}
+
+
+def module_needs(text):
+    """The plan's lines for what one module (its spirv-dis --raw-id text) needs from the device: `capability <name>`
+    for each OpCapability, `matrix <component> <scope> <rows> <columns> <use>` for each OpTypeCooperativeMatrixKHR,
+    and `muladd <A> <B> <C> <result> <M> <N> <K> <scope> <operands>` for each OpCooperativeMatrixMulAddKHR. A matrix
+    whose component type the plan cannot name, or whose scope, size or use is not a constant, refuses the pack."""
+    out, comps, consts, mats, typeof, muladds = set(), {}, {}, {}, {}, []
+    for l in text.splitlines():
+        m = re.match(r"\s*OpCapability (\w+)\s*$", l)
+        if m:
+            out.add("capability " + m.group(1))
+            continue
+        m = re.match(r"\s*(%\d+) = (Op\w+)\s*(.*)$", l)
+        if not m:
+            continue
+        r, op, a = m.group(1), m.group(2), m.group(3).split()
+        if op in ("OpTypeFloat", "OpTypeInt"):
+            comps[r] = COMPONENTS.get((op,) + tuple(a))
+        elif op == "OpConstant" and len(a) == 2 and re.fullmatch(r"\d+", a[1]):
+            consts[r] = int(a[1])
+        elif op == "OpTypeCooperativeMatrixKHR":
+            if comps.get(a[0]) is None:
+                raise PackError("a cooperative matrix of a component type a plan cannot name: " + l.strip())
+            if any(x not in consts for x in a[1:]) or consts[a[4]] not in USES:
+                raise PackError("a cooperative matrix whose scope, size or use is not a constant: " + l.strip())
+            mats[r] = (comps[a[0]], consts[a[1]], consts[a[2]], consts[a[3]], consts[a[4]])
+            out.add("matrix %s %d %d %d %s" % (mats[r][:4] + (USES[mats[r][4]],)))
+        elif op == "OpCooperativeMatrixMulAddKHR":
+            muladds.append((l, a))
+        if not op.startswith("OpType") and a:
+            typeof[r] = a[0]
+    for l, a in muladds:
+        t = [mats.get(a[0])] + [mats.get(typeof.get(x)) for x in a[1:4]]
+        ops = a[4].split("|") if len(a) > 4 else []
+        if None in t or len({x[1] for x in t}) != 1 or any(o not in OPERANDS for o in ops):
+            raise PackError("a cooperative matrix multiply whose operands, scope or operand flags this tool does not "
+                            "read: " + l.strip())
+        res, ma, mb, mc = t
+        out.add("muladd %s %s %s %s %d %d %d %d %d" % (ma[0], mb[0], mc[0], res[0], ma[2], mb[3], ma[3], res[1],
+                                                       sum(OPERANDS[o] for o in ops)))
+    return out
 
 
 # The two bytes of the 16-bit float each byte decodes to, low and high: E4M3 values are all exact in 16 bits.
@@ -343,6 +427,7 @@ def make_pack(cap, out, hudless_cap=None):
     if any(" Hui" in l or "=Hui" in l for lst in lists for l in lst):
         plan.append(f"standin Hui {UI_STAND_IN}")
     verified = copying = 0
+    needs = set()
     for n in sorted(pipelines):
         entry, subgroup, specs = pipelines[n]
         src = [f for f in os.listdir(cap) if f.startswith("pipe-%03d-" % n) and f.endswith(".spv")]
@@ -361,8 +446,11 @@ def make_pack(cap, out, hudless_cap=None):
         if "fp8" in applied and n in bound:
             rewrite_shader(src, dst, bound[n], copy_at)
             copying += 1
+        needs |= module_needs(drop_float8_declaration(dst))
         specs = " ".join(re.sub(r":S\d+$", ":S0", s) for s in specs)
         plan.append("pipeline %d p%03d.spv %s %d %s" % (n, n, entry, subgroup, specs))
+    for kind in ("capability", "matrix", "muladd"):     # before the lists, which a cut-short file loses first
+        plan.extend(sorted(l for l in needs if l.startswith(kind + " ")))
     for i in (0, 1):
         plan.append("list %d" % i)
         plan.extend(lists[i])

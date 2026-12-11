@@ -567,9 +567,9 @@ static int create_device(void) {
 #endif
     // frame_gen_by = fsr4 as the game starts (vk_fsr4fi.c): the passes of AMD's frame generation multiply cooperative
     // matrices, so the extension and its feature are enabled, and only then: nothing else here uses them. The three
-    // after it are what the pack's shaders also declare (conversions between matrix types, 8-bit float matrices, a
-    // 64-bit integer image); each is enabled where the driver has it. RADV (Mesa 26.3) runs the passes with the first
-    // alone, which is the one vk_fsr4fi.c asks for.
+    // after it are what the pack's shaders may also declare (conversions between matrix types, 8-bit float matrices, a
+    // 64-bit integer image); each is enabled where the driver has it, and vk_fsr4fi.c refuses a pack whose shaders
+    // declare one the device was made without (fsr4fi_has below).
     int has_coop = 0;
 #ifdef VK_KHR_cooperative_matrix
     if (vk_fsr4fi_wants_cooperative_matrix() && has_ext(ep, ne, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME)) {
@@ -725,6 +725,28 @@ static int create_device(void) {
     g_vk.has_cooperative_matrix = has_coop && c->coop.cooperativeMatrix;
 #endif
     (void)has_coop;
+    // What the FSR 4 passes' shaders may need (vk.h fsr4fi_has): the chain enables everything the driver filled in, so
+    // a feature is on when it is set here. The extension structures are zero unless they were chained above.
+    memset(&g_vk.fsr4fi_has, 0, sizeof g_vk.fsr4fi_has);
+    g_vk.fsr4fi_has.vulkan_memory_model = !!c->f12.vulkanMemoryModel;
+    g_vk.fsr4fi_has.float16 = !!c->f12.shaderFloat16;
+    g_vk.fsr4fi_has.int8 = !!c->f12.shaderInt8;
+    g_vk.fsr4fi_has.int64 = !!h->shaderInt64;
+    g_vk.fsr4fi_has.variable_pointers_storage_buffer = !!c->f11.variablePointersStorageBuffer;
+    g_vk.fsr4fi_has.variable_pointers = !!c->f11.variablePointers;
+    g_vk.fsr4fi_has.write_without_format = !!h->shaderStorageImageWriteWithoutFormat;
+    g_vk.fsr4fi_has.buffer_int64_atomics = !!c->f12.shaderBufferInt64Atomics;
+    g_vk.fsr4fi_has.shared_int64_atomics = !!c->f12.shaderSharedInt64Atomics;
+#ifdef VK_EXT_shader_image_atomic_int64
+    g_vk.fsr4fi_has.image_int64_atomics = !!c->image_int64.shaderImageInt64Atomics;
+#endif
+#ifdef VK_NV_cooperative_matrix2
+    g_vk.fsr4fi_has.coop_conversions = !!c->coop2.cooperativeMatrixConversions;
+    g_vk.fsr4fi_has.coop_flexible = !!c->coop2.cooperativeMatrixFlexibleDimensions;
+#endif
+#ifdef VK_EXT_shader_float8
+    g_vk.fsr4fi_has.float8_coop = !!c->float8.shaderFloat8CooperativeMatrix;
+#endif
     g_vk.has_astc_ldr = h->textureCompressionASTC_LDR;
     {
         const char *e = cfg_get("DKB_FEEDBACK");

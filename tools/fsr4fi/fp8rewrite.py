@@ -64,6 +64,22 @@ class RewriteError(Exception):
     pass
 
 
+FLOAT8_DECLARATION = re.compile(r'\s*(?:OpCapability (?:Float8EXT|Float8CooperativeMatrixEXT)|'
+                                r'OpExtension "SPV_EXT_float8")\s*$')
+
+
+def drop_unused_float8(text):
+    """A module's text without its 8-bit float declarations (the Float8EXT and Float8CooperativeMatrixEXT capabilities
+    and the SPV_EXT_float8 extension) when it has no 8-bit float type, else the text as it is. AMD's library declares
+    them in shaders that use no such type, and a device without VK_EXT_shader_float8 cannot take the capability.
+    Assumption: a capability or extension that no type or instruction of the module needs changes nothing the driver
+    compiles. mkpack.py applies this to the shaders it writes into a pack; rewrite_text drops the same lines from a
+    module whose 8-bit float type it replaces."""
+    if re.search(r"^\s*%[\w.]+ = OpTypeFloat 8\b", text, re.M):
+        return text
+    return "".join(l for l in text.splitlines(keepends=True) if not FLOAT8_DECLARATION.match(l))
+
+
 def merge_types(lines):
     """Folds every type declaration that equals an earlier one (other than the aggregates and pointers SPIR-V lets a
     module repeat) into that earlier one: its line goes, its id becomes the earlier id everywhere, and its OpName goes.

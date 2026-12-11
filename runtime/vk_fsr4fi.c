@@ -13,8 +13,9 @@
 // recorded for every frame in a row, also for one whose made frame is not shown.
 //
 // A pack is code that runs on the GPU: only a pack the user made themselves belongs in the pack folder. What is
-// checked here is what this file relies on (the plan's shape, the files' sizes); the shaders go to the driver as they
-// are.
+// checked here is what this file relies on (the plan's shape, the files' sizes) and that the device was made with what
+// the plan says the shaders need (load, fsr4fi_device_covers, which says what it leaves out); the shaders themselves
+// go to the driver as they are.
 //
 // Loading: about two hundred pipelines, some of them large, take the driver seconds to build. A worker thread reads
 // the pack and builds them (with its own pipeline cache file in the pack folder) while the built-in interpolation makes
@@ -351,6 +352,62 @@ static void cache_close(const char *folder, VkPipelineCache cache) {
     vkDestroyPipelineCache(c->device, cache, NULL);
 }
 
+// What the device was made with, for fsr4fi_device_covers: the features (vk_device.c fills VkCtx.fsr4fi_has) and the
+// cooperative matrix property entries the driver lists. Entries past FSR4FI_MAX_ENTRIES are left out, which can only
+// refuse a pack, never pass one.
+static void device_needs(const VkCtx *c, Fsr4fiDevice *d) {
+    memset(d, 0, sizeof *d);
+    d->feature[FSR4FI_F_MEMORY_MODEL] = c->fsr4fi_has.vulkan_memory_model;
+    d->feature[FSR4FI_F_FLOAT16] = c->fsr4fi_has.float16;
+    d->feature[FSR4FI_F_INT8] = c->fsr4fi_has.int8;
+    d->feature[FSR4FI_F_INT64] = c->fsr4fi_has.int64;
+    d->feature[FSR4FI_F_VARIABLE_POINTERS_SB] = c->fsr4fi_has.variable_pointers_storage_buffer;
+    d->feature[FSR4FI_F_VARIABLE_POINTERS] = c->fsr4fi_has.variable_pointers;
+    d->feature[FSR4FI_F_WRITE_WITHOUT_FORMAT] = c->fsr4fi_has.write_without_format;
+    d->feature[FSR4FI_F_BUFFER_INT64_ATOMICS] = c->fsr4fi_has.buffer_int64_atomics;
+    d->feature[FSR4FI_F_SHARED_INT64_ATOMICS] = c->fsr4fi_has.shared_int64_atomics;
+    d->feature[FSR4FI_F_IMAGE_INT64_ATOMICS] = c->fsr4fi_has.image_int64_atomics;
+    d->feature[FSR4FI_F_COOPERATIVE_MATRIX] = (uint8_t)!!c->has_cooperative_matrix;
+    d->feature[FSR4FI_F_COOP_CONVERSIONS] = c->fsr4fi_has.coop_conversions;
+    d->feature[FSR4FI_F_FLOAT8_COOP] = c->fsr4fi_has.float8_coop;
+#ifdef VK_KHR_cooperative_matrix
+    PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR get = (PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR)
+        vkGetInstanceProcAddr(c->instance, "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR");
+    static VkCooperativeMatrixPropertiesKHR e[FSR4FI_MAX_ENTRIES];   // one loader thread at a time
+    uint32_t n = FSR4FI_MAX_ENTRIES;
+    for (uint32_t i = 0; i < n; i++) e[i] = (VkCooperativeMatrixPropertiesKHR){
+        .sType = VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR};
+    if (!c->has_cooperative_matrix || !get || get(c->phys, &n, e) < 0) n = 0;   // VK_INCOMPLETE: the first n
+    for (uint32_t i = 0; i < n; i++)
+        d->entry[i] = (Fsr4fiEntry){e[i].MSize, e[i].NSize, e[i].KSize, (uint32_t)e[i].AType, (uint32_t)e[i].BType,
+                                    (uint32_t)e[i].CType, (uint32_t)e[i].ResultType, (uint32_t)e[i].scope,
+                                    e[i].saturatingAccumulation};
+    d->nentries = (int)n;
+#endif
+#ifdef VK_NV_cooperative_matrix2
+    PFN_vkGetPhysicalDeviceCooperativeMatrixFlexibleDimensionsPropertiesNV flex =
+        (PFN_vkGetPhysicalDeviceCooperativeMatrixFlexibleDimensionsPropertiesNV)vkGetInstanceProcAddr(
+            c->instance, "vkGetPhysicalDeviceCooperativeMatrixFlexibleDimensionsPropertiesNV");
+    if (c->fsr4fi_has.coop_flexible && flex) {
+        VkPhysicalDeviceCooperativeMatrix2PropertiesNV p2nv = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_2_PROPERTIES_NV};
+        VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &p2nv};
+        vkGetPhysicalDeviceProperties2(c->phys, &p2);
+        static VkCooperativeMatrixFlexibleDimensionsPropertiesNV f[FSR4FI_MAX_ENTRIES];
+        uint32_t m = FSR4FI_MAX_ENTRIES;
+        for (uint32_t i = 0; i < m; i++) f[i] = (VkCooperativeMatrixFlexibleDimensionsPropertiesNV){
+            .sType = VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_FLEXIBLE_DIMENSIONS_PROPERTIES_NV};
+        if (flex(c->phys, &m, f) < 0) m = 0;
+        for (uint32_t i = 0; i < m; i++)
+            d->flex[i] = (Fsr4fiEntry){f[i].MGranularity, f[i].NGranularity, f[i].KGranularity, (uint32_t)f[i].AType,
+                                       (uint32_t)f[i].BType, (uint32_t)f[i].CType, (uint32_t)f[i].ResultType,
+                                       (uint32_t)f[i].scope, f[i].saturatingAccumulation};
+        d->flexible = 1, d->nflex = (int)m;
+        d->max_dimension = p2nv.cooperativeMatrixFlexibleDimensionsMaxDimension;
+    }
+#endif
+}
+
 static int load(void) {
     VkCtx *c = vk_ctx();
     char folder[1024], err[160];
@@ -367,6 +424,20 @@ static int load(void) {
     free(text);
     if (!parsed) return rt_log("fsr4fi: %s/plan.txt: %s", folder, err), 0;
     const Fsr4fiPlan *p = &L.plan;
+
+    // what the plan says the shaders need, against what the device was made with, before any Vulkan object is made
+    static Fsr4fiDevice dev;   // about 9 KB, off the loader thread's stack (one loader at a time)
+    device_needs(c, &dev);
+    if (!fsr4fi_device_covers(p, &dev, err)) {
+        rt_log("fsr4fi: %s: %s", folder, err);
+        int conversions = 0;
+        for (int i = 0; i < p->ncaps; i++) conversions |= !strcmp(p->cap[i], "CooperativeMatrixConversionsNV");
+        if (conversions && !dev.feature[FSR4FI_F_COOP_CONVERSIONS] && vk_caps.radv)
+            rt_log("fsr4fi: RADV lists VK_NV_cooperative_matrix2, which has cooperativeMatrixConversions, only "
+                   "when the game starts with radv_cooperative_matrix2_nv=true in its environment "
+                   "(docs/dkb-framegen.md)");
+        return 0;
+    }
 
     // the subgroup sizes the plan asks for, against what this device can be told to use in a compute stage
     VkPhysicalDeviceVulkan13Properties p13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};

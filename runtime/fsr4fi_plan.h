@@ -3,11 +3,12 @@
 //
 // A pack is made by tools/fsr4fi/mkpack.py from a recording of the user's own copy of AMD's frame generation library.
 // plan.txt lists the library's images, buffers and pipelines, and the two operation lists its frames alternate between
-// (clears, copies, dispatches with what each binds; tools/fsr4fi/README.md lists the lines). fsr4fi_plan_parse reads it
-// and refuses anything vk_fsr4fi.c could not replay safely: a file from another version, a resource or a pipeline a
-// line names that the plan does not have, a dispatch that leaves one of its pipeline's descriptors unbound or binds one
-// as another kind. The file comes from a folder the user points at, so every count and name in it is checked before it
-// is used.
+// (clears, copies, dispatches with what each binds; tools/fsr4fi/README.md lists the lines), and what the pipelines'
+// shaders need from the device: their SPIR-V capabilities, cooperative matrix types and multiplies. fsr4fi_plan_parse
+// reads it and refuses anything vk_fsr4fi.c could not replay safely: a file from another version, a resource or a
+// pipeline a line names that the plan does not have, a dispatch that leaves one of its pipeline's descriptors unbound
+// or binds one as another kind. The file comes from a folder the user points at, so every count and name in it is
+// checked before it is used. fsr4fi_device_covers then holds those needs against the device.
 #ifndef FSR4FI_PLAN_H
 #define FSR4FI_PLAN_H
 
@@ -17,13 +18,16 @@
 #include <string.h>
 
 enum {
-    FSR4FI_PACK_VERSION = 1,
+    FSR4FI_PACK_VERSION = 2,   // 2: the plan lists what its shaders need (capability, matrix and muladd lines)
     FSR4FI_MAX_IMAGES = 32,
     FSR4FI_MAX_PIPES = 256,
     FSR4FI_MAX_BINDS = 12,     // descriptors of one pipeline
     FSR4FI_MAX_OPS = 1024,     // operations of one frame
     FSR4FI_NAME = 48,
     FSR4FI_TENSOR_BYTES = 1472,
+    FSR4FI_MAX_CAPS = 32,      // capability lines
+    FSR4FI_MAX_MATRICES = 64,  // matrix lines
+    FSR4FI_MAX_MULADDS = 32,   // muladd lines
 };
 
 // What a binding or a copy names. The H ones are the caller's: the shown picture, the scene's depth and motion, the
@@ -70,6 +74,13 @@ typedef struct {
     int nbinds;
     struct { uint32_t binding; Fsr4fiRes res; uint8_t type; } bind[FSR4FI_MAX_BINDS];
 } Fsr4fiOp;
+// A cooperative matrix type and a multiply the pack's shaders declare (the matrix and muladd lines). comp and the four
+// types of a multiply are VkComponentTypeKHR numbers (fsr4fi_component); scope is the SPIR-V Scope number, which
+// VkScopeKHR shares (3 subgroup, 2 workgroup); use is the SPIR-V CooperativeMatrixUse (0 A, 1 B, 2 accumulator);
+// operands is the Cooperative Matrix Operands mask (1, 2, 4, 8: A, B, C, result signed; 16: saturating accumulation).
+typedef struct { uint32_t comp, scope, rows, cols, use; } Fsr4fiMatrix;
+typedef struct { uint32_t a, b, c, r, m, n, k, scope, operands; } Fsr4fiMulAdd;
+
 typedef struct {
     uint32_t out_w, out_h;
     uint32_t sampler_mag, sampler_min, sampler_address;   // VkFilter, VkFilter, VkSamplerAddressMode
@@ -85,6 +96,11 @@ typedef struct {
     Fsr4fiPipe pipe[FSR4FI_MAX_PIPES];
     Fsr4fiOp *list[2];
     int nops[2];
+    // what the shaders need from the device (fsr4fi_device_covers), each once: capabilities by SPIR-V name
+    int ncaps, nmatrices, nmuladds;
+    char cap[FSR4FI_MAX_CAPS][FSR4FI_NAME];
+    Fsr4fiMatrix matrix[FSR4FI_MAX_MATRICES];
+    Fsr4fiMulAdd muladd[FSR4FI_MAX_MULADDS];
 } Fsr4fiPlan;
 
 static inline void fsr4fi_plan_free(Fsr4fiPlan *p) {
@@ -136,6 +152,22 @@ static inline int fsr4fi_res(const Fsr4fiPlan *p, const char *s, Fsr4fiRes *out)
     return 0;
 }
 
+// The component types a plan names, in the order of their VkComponentTypeKHR numbers (FLOAT16 0 to UINT64 10), and
+// the uses (a, b, acc: the SPIR-V CooperativeMatrixUse 0, 1, 2). fsr4fi_component and fsr4fi_use give -1 for another
+// name.
+static inline const char *fsr4fi_component_name(uint32_t comp) {
+    static const char *const names[] = {"f16", "f32", "f64", "s8", "s16", "s32", "s64", "u8", "u16", "u32", "u64"};
+    return comp < sizeof names / sizeof names[0] ? names[comp] : "another type";
+}
+static inline int fsr4fi_component(const char *s) {
+    for (uint32_t i = 0; i <= 10; i++)
+        if (!strcmp(s, fsr4fi_component_name(i))) return (int)i;
+    return -1;
+}
+static inline int fsr4fi_use(const char *s) {
+    return !strcmp(s, "a") ? 0 : !strcmp(s, "b") ? 1 : !strcmp(s, "acc") ? 2 : -1;
+}
+
 // The descriptor types a resource can be bound as.
 static inline int fsr4fi_fits(uint8_t kind, uint8_t type) {
     switch (kind) {
@@ -183,6 +215,7 @@ static inline int fsr4fi_plan_parse(const char *text, size_t len, Fsr4fiPlan *ou
         if (line_no == 1) {
             if (nt != 2 || strcmp(tok[0], "fsr4fi-pack") || !fsr4fi_num(tok[1], 1u << 30, &v[0]))
                 FSR4FI_FAIL("line 1: not a pack's plan");
+            if (v[0] == 1) FSR4FI_FAIL("the pack was made before packs listed what they need: make it again");
             if (v[0] != FSR4FI_PACK_VERSION)
                 FSR4FI_FAIL("the pack is version %u, this build reads version %d: make the pack again", (unsigned)v[0],
                             FSR4FI_PACK_VERSION);
@@ -258,6 +291,37 @@ static inline int fsr4fi_plan_parse(const char *text, size_t len, Fsr4fiPlan *ou
                 q->slot[q->nslots].binding = (uint32_t)v[2], q->slot[q->nslots++].type = (uint8_t)v[3];
             }
             q->present = 1;
+        } else if (!strcmp(tok[0], "capability")) {
+            int plain = nt == 2 && strlen(tok[1]) < FSR4FI_NAME;   // a SPIR-V name: letters and digits
+            for (const char *s = plain ? tok[1] : ""; *s; s++)
+                plain &= (*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') || (*s >= '0' && *s <= '9');
+            for (int i = 0; plain && i < p->ncaps; i++) plain = strcmp(p->cap[i], tok[1]) != 0;
+            if (!plain) FSR4FI_FAIL("line %d: a malformed or repeated capability", line_no);
+            if (p->ncaps == FSR4FI_MAX_CAPS) FSR4FI_FAIL("line %d: too many capabilities", line_no);
+            strcpy(p->cap[p->ncaps++], tok[1]);
+        } else if (!strcmp(tok[0], "matrix")) {
+            const int comp = nt == 6 ? fsr4fi_component(tok[1]) : -1, use = nt == 6 ? fsr4fi_use(tok[5]) : -1;
+            if (comp < 0 || use < 0 || !fsr4fi_num(tok[2], 6, &v[0]) || !fsr4fi_num(tok[3], 65536, &v[1]) ||
+                !fsr4fi_num(tok[4], 65536, &v[2]) || !v[1] || !v[2])
+                FSR4FI_FAIL("line %d: a malformed matrix", line_no);
+            const Fsr4fiMatrix x = {(uint32_t)comp, (uint32_t)v[0], (uint32_t)v[1], (uint32_t)v[2], (uint32_t)use};
+            for (int i = 0; i < p->nmatrices; i++)
+                if (!memcmp(&p->matrix[i], &x, sizeof x)) FSR4FI_FAIL("line %d: a repeated matrix", line_no);
+            if (p->nmatrices == FSR4FI_MAX_MATRICES) FSR4FI_FAIL("line %d: too many matrices", line_no);
+            p->matrix[p->nmatrices++] = x;
+        } else if (!strcmp(tok[0], "muladd")) {
+            uint64_t d[5];
+            int comp[4], ok = nt == 10;
+            for (int i = 0; i < 4; i++) comp[i] = ok ? fsr4fi_component(tok[1 + i]) : -1, ok &= comp[i] >= 0;
+            for (int i = 0; ok && i < 3; i++) ok = fsr4fi_num(tok[5 + i], 65536, &d[i]) && d[i];
+            if (!ok || !fsr4fi_num(tok[8], 6, &d[3]) || !fsr4fi_num(tok[9], 0xFFFFFFFFu, &d[4]))
+                FSR4FI_FAIL("line %d: a malformed muladd", line_no);
+            const Fsr4fiMulAdd x = {(uint32_t)comp[0], (uint32_t)comp[1], (uint32_t)comp[2], (uint32_t)comp[3],
+                                    (uint32_t)d[0], (uint32_t)d[1], (uint32_t)d[2], (uint32_t)d[3], (uint32_t)d[4]};
+            for (int i = 0; i < p->nmuladds; i++)
+                if (!memcmp(&p->muladd[i], &x, sizeof x)) FSR4FI_FAIL("line %d: a repeated muladd", line_no);
+            if (p->nmuladds == FSR4FI_MAX_MULADDS) FSR4FI_FAIL("line %d: too many muladds", line_no);
+            p->muladd[p->nmuladds++] = x;
         } else if (!strcmp(tok[0], "list")) {
             if (nt != 2 || !fsr4fi_num(tok[1], 1, &v[0]) || seen_list[v[0]])
                 FSR4FI_FAIL("line %d: a malformed or repeated list", line_no);
@@ -339,6 +403,7 @@ static inline int fsr4fi_plan_parse(const char *text, size_t len, Fsr4fiPlan *ou
     if (!have_size || !have_sampler || !have_tensor || !have_scratch || !have_weights)
         FSR4FI_FAIL("the plan lacks its size, sampler, tensor block, scratch buffer or weights");
     if (!p->nops[0] || !p->nops[1]) FSR4FI_FAIL("the plan lacks one of its two lists (cut short?)");
+    if (!p->ncaps) FSR4FI_FAIL("the plan lists none of its shaders' capabilities (cut short?)");
     // The images that hold a copy of a picture: the destinations of copies from the pictures, then of copies from
     // those, until nothing changes (the lists run in turn for ever, so the order of the lines says nothing).
     for (int changed = 1; changed;) {
@@ -362,6 +427,151 @@ fail:
     fsr4fi_plan_free(p);
     memset(p, 0, sizeof *p);
     return 0;
+}
+
+// ---- whether the device covers what the pack's shaders need
+//
+// Capabilities: each must be one this build knows, with one of the features it needs enabled when the device was made
+// (fsr4fi_cap_rule, from the Vulkan specification's table of SPIR-V capabilities, vk.xml spirvcapability). A name this
+// build does not know is refused.
+//
+// Multiplies follow the specification's rule: VUID-RuntimeSpirv-OpCooperativeMatrixMulAddKHR-10060 says "the
+// operands must match a supported VkCooperativeMatrixPropertiesKHR": A of MSize x KSize and AType in the A use, B of
+// KSize x NSize and BType in the B use, C and the result of MSize x NSize and CType and ResultType in the accumulator
+// use; "if and only if" a type is a signed integer type, its Matrix{A,B,C,Result}SignedComponents operand is used;
+// "if and only if" saturatingAccumulation is VK_TRUE, SaturatingAccumulationKHR is used; and "the scope of all
+// cooperative matrix operands must match" the entry's scope. With cooperativeMatrixFlexibleDimensions enabled
+// (-10166), the operands may instead match "one of the supported VkCooperativeMatrixFlexibleDimensionsPropertiesNV" in
+// the same way, with each size a multiple of the entry's granularity for it.
+//
+// Matrix types do not follow the specification's rule in full, on purpose. VUID-RuntimeSpirv-OpTypeCooperativeMatrixKHR
+// -10163 matches a type by its use as well: an A matrix against AType and MSize x KSize, a B matrix against BType and
+// KSize x NSize, an accumulator against CType or ResultType and MSize x NSize. Here a type is covered when some entry
+// has a matrix of its component type, scope, rows and columns in any of those three roles; the use the plan records is
+// not compared. Our 8-bit float decode (tools/fsr4fi/fp8soft.py) declares u32 and f32 matrices in the B use, which no
+// RADV entry lists as BType, and AMD's own shaders convert B-use matrices to accumulator ones under
+// CooperativeMatrixConversionsNV, which the text of SPV_NV_cooperative_matrix2 does not allow (spirv-val refuses 45 of
+// the 195 shaders AMD's library recorded for it). A check by use would refuse the passes on the one driver they were
+// tested on, RADV on an RX 7900 XTX, which compiled and ran them with frames identical to AMD's library. This check
+// does not judge conversions at all.
+//
+// With cooperativeMatrixFlexibleDimensions enabled a type may also match a flexible entry in any role, its rows and
+// columns multiples of that role's granularities (-10165), and every dimension must be at most
+// cooperativeMatrixFlexibleDimensionsMaxDimension (-10167). A flexible entry of workgroup scope is never used: it
+// also needs the workgroup's invocation count, which the plan does not carry, so what only it would cover is refused.
+
+// The device's features a capability can need (Fsr4fiDevice.feature).
+enum {
+    FSR4FI_F_MEMORY_MODEL, FSR4FI_F_FLOAT16, FSR4FI_F_INT8, FSR4FI_F_INT64, FSR4FI_F_VARIABLE_POINTERS_SB,
+    FSR4FI_F_VARIABLE_POINTERS, FSR4FI_F_WRITE_WITHOUT_FORMAT, FSR4FI_F_BUFFER_INT64_ATOMICS,
+    FSR4FI_F_SHARED_INT64_ATOMICS, FSR4FI_F_IMAGE_INT64_ATOMICS, FSR4FI_F_COOPERATIVE_MATRIX,
+    FSR4FI_F_COOP_CONVERSIONS, FSR4FI_F_FLOAT8_COOP, FSR4FI_FEATURES
+};
+enum { FSR4FI_MAX_ENTRIES = 128, FSR4FI_SCOPE_WORKGROUP = 2 };
+typedef struct {
+    uint32_t m, n, k;          // MSize, NSize, KSize; for a flexible entry MGranularity, NGranularity, KGranularity
+    uint32_t a, b, c, r;       // AType, BType, CType, ResultType (VkComponentTypeKHR)
+    uint32_t scope;            // VkScopeKHR
+    uint32_t saturating;       // saturatingAccumulation
+} Fsr4fiEntry;
+typedef struct {
+    uint8_t feature[FSR4FI_FEATURES];   // 1: enabled when the device was made
+    int flexible;                       // cooperativeMatrixFlexibleDimensions enabled
+    uint32_t max_dimension;             // cooperativeMatrixFlexibleDimensionsMaxDimension, read with flexible
+    int nentries, nflex;                // vkGetPhysicalDeviceCooperativeMatrix{Properties,FlexibleDimensions...}
+    Fsr4fiEntry entry[FSR4FI_MAX_ENTRIES], flex[FSR4FI_MAX_ENTRIES];
+} Fsr4fiDevice;
+
+// A SPIR-V capability's rule: *any is the features one of which lets a shader declare it (0: none needed, Vulkan 1.0
+// has it), *needs names them for the log. 0 for a name this build does not know.
+static inline int fsr4fi_cap_rule(const char *name, uint32_t *any, const char **needs) {
+    static const struct { const char *name; uint32_t any; const char *needs; } t[] = {
+        {"Shader", 0, ""},
+        {"ImageQuery", 0, ""},
+        {"StorageImageExtendedFormats", 0, ""},
+        {"VulkanMemoryModel", 1u << FSR4FI_F_MEMORY_MODEL, "vulkanMemoryModel"},
+        {"Float16", 1u << FSR4FI_F_FLOAT16, "shaderFloat16"},
+        {"Int8", 1u << FSR4FI_F_INT8, "shaderInt8"},
+        {"Int64", 1u << FSR4FI_F_INT64, "shaderInt64"},
+        {"VariablePointersStorageBuffer", 1u << FSR4FI_F_VARIABLE_POINTERS_SB, "variablePointersStorageBuffer"},
+        {"VariablePointers", 1u << FSR4FI_F_VARIABLE_POINTERS, "variablePointers"},
+        {"StorageImageWriteWithoutFormat", 1u << FSR4FI_F_WRITE_WITHOUT_FORMAT, "shaderStorageImageWriteWithoutFormat"},
+        {"Int64Atomics", (1u << FSR4FI_F_BUFFER_INT64_ATOMICS) | (1u << FSR4FI_F_SHARED_INT64_ATOMICS) |
+                             (1u << FSR4FI_F_IMAGE_INT64_ATOMICS),
+         "shaderBufferInt64Atomics, shaderSharedInt64Atomics or shaderImageInt64Atomics"},
+        {"Int64ImageEXT", 1u << FSR4FI_F_IMAGE_INT64_ATOMICS, "shaderImageInt64Atomics"},
+        {"CooperativeMatrixKHR", 1u << FSR4FI_F_COOPERATIVE_MATRIX, "cooperativeMatrix"},
+        {"CooperativeMatrixConversionsNV", 1u << FSR4FI_F_COOP_CONVERSIONS,
+         "cooperativeMatrixConversions of VK_NV_cooperative_matrix2"},
+        {"Float8CooperativeMatrixEXT", 1u << FSR4FI_F_FLOAT8_COOP, "shaderFloat8CooperativeMatrix"},
+    };
+    for (size_t i = 0; i < sizeof t / sizeof t[0]; i++)
+        if (!strcmp(name, t[i].name)) return *any = t[i].any, *needs = t[i].needs, 1;
+    return 0;
+}
+
+static inline int fsr4fi_signed(uint32_t comp) { return comp >= 3 && comp <= 6; }   // SINT8 to SINT64
+// A size of the plan against an entry's: the same for a fixed entry, a multiple of the granularity for a flexible one.
+static inline int fsr4fi_dim(uint32_t want, uint32_t have, int flexible) {
+    return flexible ? have && want % have == 0 : want == have;
+}
+// Whether an entry has the plan's matrix type in any of its roles (the comment above says why not by use).
+static inline int fsr4fi_entry_has_matrix(const Fsr4fiEntry *e, int flexible, const Fsr4fiMatrix *x) {
+    if (e->scope != x->scope || (flexible && x->scope == FSR4FI_SCOPE_WORKGROUP)) return 0;
+    return (e->a == x->comp && fsr4fi_dim(x->rows, e->m, flexible) && fsr4fi_dim(x->cols, e->k, flexible)) ||
+           (e->b == x->comp && fsr4fi_dim(x->rows, e->k, flexible) && fsr4fi_dim(x->cols, e->n, flexible)) ||
+           ((e->c == x->comp || e->r == x->comp) && fsr4fi_dim(x->rows, e->m, flexible) &&
+            fsr4fi_dim(x->cols, e->n, flexible));
+}
+// Whether an entry has the plan's multiply: the four types, the sizes, the scope, and exactly the operands the entry
+// asks for (a signedness bit for each signed type, the saturation bit when it saturates, nothing else).
+static inline int fsr4fi_entry_has_muladd(const Fsr4fiEntry *e, int flexible, const Fsr4fiMulAdd *x) {
+    const uint32_t operands = (fsr4fi_signed(e->a) ? 1u : 0u) | (fsr4fi_signed(e->b) ? 2u : 0u) |
+                              (fsr4fi_signed(e->c) ? 4u : 0u) | (fsr4fi_signed(e->r) ? 8u : 0u) |
+                              (e->saturating ? 16u : 0u);
+    return e->a == x->a && e->b == x->b && e->c == x->c && e->r == x->r && e->scope == x->scope &&
+           !(flexible && x->scope == FSR4FI_SCOPE_WORKGROUP) && fsr4fi_dim(x->m, e->m, flexible) &&
+           fsr4fi_dim(x->n, e->n, flexible) && fsr4fi_dim(x->k, e->k, flexible) && x->operands == operands;
+}
+
+// 1 when the device covers everything the plan lists; 0 with the first thing it does not cover in err.
+static inline int fsr4fi_device_covers(const Fsr4fiPlan *p, const Fsr4fiDevice *d, char err[160]) {
+    const int nk = d->nentries < FSR4FI_MAX_ENTRIES ? d->nentries : FSR4FI_MAX_ENTRIES;
+    const int nf = d->flexible ? (d->nflex < FSR4FI_MAX_ENTRIES ? d->nflex : FSR4FI_MAX_ENTRIES) : 0;
+    err[0] = 0;
+    for (int i = 0; i < p->ncaps; i++) {
+        uint32_t any = 0, have = 0;
+        const char *needs = "";
+        if (!fsr4fi_cap_rule(p->cap[i], &any, &needs))
+            return snprintf(err, 160, "the pack needs %s, which this build does not know", p->cap[i]), 0;
+        for (int f = 0; f < FSR4FI_FEATURES; f++) have |= d->feature[f] ? 1u << f : 0u;
+        if (any && !(any & have))
+            return snprintf(err, 160, "the pack needs %s, and the device was made without %s", p->cap[i], needs), 0;
+    }
+    for (int i = 0; i < p->nmatrices; i++) {
+        const Fsr4fiMatrix *x = &p->matrix[i];
+        int ok = !d->flexible || (x->rows <= d->max_dimension && x->cols <= d->max_dimension);
+        int found = 0;
+        for (int k = 0; ok && !found && k < nk; k++) found = fsr4fi_entry_has_matrix(&d->entry[k], 0, x);
+        for (int k = 0; ok && !found && k < nf; k++) found = fsr4fi_entry_has_matrix(&d->flex[k], 1, x);
+        if (!found)
+            return snprintf(err, 160, "the device has no cooperative matrix of %s, %ux%u, scope %u, in any role%s",
+                            fsr4fi_component_name(x->comp), x->rows, x->cols, x->scope,
+                            ok ? "" : ", or none that large"), 0;
+    }
+    for (int i = 0; i < p->nmuladds; i++) {
+        const Fsr4fiMulAdd *x = &p->muladd[i];
+        int ok = !d->flexible || (x->m <= d->max_dimension && x->n <= d->max_dimension && x->k <= d->max_dimension);
+        int found = 0;
+        for (int k = 0; ok && !found && k < nk; k++) found = fsr4fi_entry_has_muladd(&d->entry[k], 0, x);
+        for (int k = 0; ok && !found && k < nf; k++) found = fsr4fi_entry_has_muladd(&d->flex[k], 1, x);
+        if (!found)
+            return snprintf(err, 160,
+                            "the device cannot multiply %s x %s + %s -> %s at %ux%ux%u, scope %u, operands %u",
+                            fsr4fi_component_name(x->a), fsr4fi_component_name(x->b), fsr4fi_component_name(x->c),
+                            fsr4fi_component_name(x->r), x->m, x->n, x->k, x->scope, x->operands), 0;
+    }
+    return 1;
 }
 
 // Whether a frame is one the pack's passes can be given. The pack is for one output size (w x h here against the
