@@ -566,7 +566,9 @@ the line `input: RenHDrum loaded (...)`, `input: RenHDrum not used (<reason>)` o
   The bridge claims the pad after SDL accepts a silent HD Rumble 2 report. DKB skips two-motor rumble while the
   bridge owns the pad. DKB's virtual Bluetooth Switch 2 pads keep their native rumble path.
 - On a DualSense or DualSense Edge, the bridge's trigger director uses the game's rumble strength to drive
-  the L2/R2 adaptive triggers.
+  the L2/R2 adaptive triggers. `renhdrum_speaker` (`DKB_RENHDRUM_SPEAKER`, F1 > Controls > Controller > Controller
+  speaker volume (DualSense); `0..100`, default `60`, live) sets the DualSense controller speaker volume for
+  RenHDrum's detailed haptics; `0` mutes the speaker while keeping haptic vibration and adaptive triggers.
 - RenHDrum sends HD packets to any 057E:2009 pad regardless of `rumble_hd`; a third-party Switch Pro pad that drops with
   `rumble_hd = auto` will do the same here, so set `renhdrum = off`.
 - On Linux the bridge needs a DualSense or Switch Pro Controller as a `/dev/hidraw*` device (the `steam-devices`

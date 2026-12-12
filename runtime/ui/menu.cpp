@@ -1254,6 +1254,9 @@ static void rows_controller(void) {
     {   // input.c loads the RenHDrum library once at startup (input_init), so the change applies at the next start
         static const UiTextId names[] = {UI_MENU_AUTO, UI_MENU_OFF};
         opt_choice("DKB_RENHDRUM", UI_MENU_RENHDRUM, names, 2, UI_MENU_RENHDRUM_DESC);
+        if (strcmp(cfg_value("DKB_RENHDRUM"), "off") != 0)
+            opt_slider("DKB_RENHDRUM_SPEAKER", UI_MENU_RENHDRUM_SPEAKER, 0, 100, UI_MENU_RENHDRUM_SPEAKER_DESC, 5,
+                       "%.0f %%");
     }
 #endif
     opt_toggle("DKB_SWITCH2", UI_MENU_SWITCH2, UI_MENU_SWITCH2_DESC);   // switch2.c, at the next start
