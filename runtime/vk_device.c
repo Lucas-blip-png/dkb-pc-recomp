@@ -262,7 +262,7 @@ static int create_instance(void) {
                                .enabledLayerCount = validate ? 1 : 0, .ppEnabledLayerNames = layers};
 #ifndef _WIN32
     {   // RADV offers what the FSR 4 passes' shaders declare only with this option (fsr4fi_plan.h)
-        char now[16];
+        char now[256];   // plat_getenv leaves it empty for a longer value, which would then be overwritten
         now[0] = 0;
         plat_getenv("radv_cooperative_matrix2_nv", now, sizeof now);
         if (fsr4fi_sets_radv_option(vk_fsr4fi_wants_cooperative_matrix(), now) &&

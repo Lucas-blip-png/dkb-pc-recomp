@@ -781,11 +781,17 @@ static void rows_frame_gen(void) {
         opt_choice("DKB_FRAME_GEN_BY", UI_MENU_FRAME_GEN_BY, by, 3, UI_MENU_FRAME_GEN_BY_DESC, needs);
 #else
         // NVIDIA's route is D3D12 (vk_dlssg.cpp), so dlss is left out; set in dkb.ini the row shows it as "dlss".
+        // fsr4 only on Linux, the one system setup makes its pack on (installer/fsr4fi.py platform).
         static const char *const by_values[] = {"builtin", "fsr3", "fsr4"};
         const char *by_names[] = {menu_text(UI_MENU_FRAME_GEN_BUILTIN), menu_text(UI_MENU_FRAME_GEN_FSR3),
                                   menu_text(UI_MENU_FRAME_GEN_FSR4)};
-        opt_choice_list("DKB_FRAME_GEN_BY", UI_MENU_FRAME_GEN_BY, by_values, by_names, 3, UI_MENU_FRAME_GEN_BY_DESC, -1,
-                        needs);
+#ifdef __linux__
+        const int n_by = 3;
+#else
+        const int n_by = 2;
+#endif
+        opt_choice_list("DKB_FRAME_GEN_BY", UI_MENU_FRAME_GEN_BY, by_values, by_names, n_by, UI_MENU_FRAME_GEN_BY_DESC,
+                        -1, needs);
 #endif
     }
 }
