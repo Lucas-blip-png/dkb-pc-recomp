@@ -257,6 +257,9 @@
 # dlss_mode = auto
 # Run DLSS on the linear HDR scene buffer before bloom and tonemapping (0 = legacy post-tonemap, 1 = pre-tonemap HDR).
 # dlss_pre_tonemap = 0
+# Which DLSS model upscales: auto (K, and L in Ultra Performance), j, k, l or m. J and K are DLSS 4's transformers, L and M
+# DLSS 4.5's; M is sharper but costs about three times the GPU time of K. Applies at the next upscale.
+# dlss_preset = auto
 # Depth of field timing when dlss_pre_tonemap = 1 (pre = run at render resolution before DLSS, post = defer after DLSS).
 # dlss_pre_tonemap_dof = pre
 # A set of defaults for a class of PC (output_res, scene_res, upscaler, astc_bc, fps_limit, frame_gen): custom (nothing

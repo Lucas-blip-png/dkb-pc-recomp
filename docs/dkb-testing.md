@@ -447,8 +447,7 @@ and the display divided by 2.25 is about that input (1138x640 at 2560x1440), so 
 and the 1.5x stretch of two thirds, HUD included, is gone (#649). The game's control was measured not to move under the
 recomp (0 size changes after the first in four heavy runs). The ratio is read at start, so a change of upscaler in the
 menu applies to it at the next start; with the game's own upscaler `auto` keeps the game's two-thirds image, and 1.0.0
-is unchanged. `dlss_preset` stays `auto|k|m` (the NGX headers
-used here define the render presets K, L and M only). `dkb.log` says `Bananza resolution: dlss_mode = ...`.
+is unchanged. `dlss_preset` takes `auto|j|k|l|m` (F1 > Display, "DLSS model"). `dkb.log` says `Bananza resolution: dlss_mode = ...`.
 
 `preset` (`DKB_PRESET`, `custom|recommended|1|2|3|4|5|lowspec`, read at start, F1 "Performance preset") is a defaults table
 layered like the device profiles (`cfg.c` `PRESETS`): below the environment and `dkb.ini`, above the built-in

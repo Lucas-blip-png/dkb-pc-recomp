@@ -197,6 +197,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_DLSS_MODE_DLAA] = "DLAA (native)", [UI_MENU_DLSS_MODE_QUALITY] = "Quality",
     [UI_MENU_DLSS_MODE_BALANCED] = "Balanced", [UI_MENU_DLSS_MODE_PERFORMANCE] = "Performance",
     [UI_MENU_DLSS_MODE_ULTRA_PERF] = "Ultra Performance",
+    [UI_MENU_DLSS_PRESET] = "DLSS model",
+    [UI_MENU_DLSS_PRESET_DESC] = "Which DLSS model upscales. Automatic uses the transformer model K, and L in Ultra Performance. J and K are DLSS 4's transformer models, L and M DLSS 4.5's; M is sharper but costs about three times the GPU time of K. Applies at the next upscale.",
     [UI_MENU_DLSS_PRE_TONEMAP] = "Pre-tonemap DLSS",
     [UI_MENU_DLSS_PRE_TONEMAP_DESC] = "Upscales the raw 3D lighting before bloom, glow and color grading, then runs those effects cleanly at full screen resolution. "
                                       "Cuts down on shimmering highlights, sparkles and dark halos in both SDR and HDR, using slightly more GPU and VRAM.",
@@ -769,6 +771,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_DLSS_MODE_DLAA] = "DLAA (нативно)", [UI_MENU_DLSS_MODE_QUALITY] = "Качество",
     [UI_MENU_DLSS_MODE_BALANCED] = "Баланс", [UI_MENU_DLSS_MODE_PERFORMANCE] = "Производительность",
     [UI_MENU_DLSS_MODE_ULTRA_PERF] = "Ультра-производительность",
+    [UI_MENU_DLSS_PRESET] = "Модель DLSS",
+    [UI_MENU_DLSS_PRESET_DESC] = "Какая модель DLSS выполняет апскейл. «Автоматически» берёт трансформерную модель K, а в режиме «Ультра-производительность» — L. J и K — трансформерные модели DLSS 4, L и M — DLSS 4.5; M чётче, но занимает примерно втрое больше времени GPU, чем K. Применяется при следующем апскейле.",
     [UI_MENU_DLSS_PRE_TONEMAP] = "DLSS до тонемаппинга",
     [UI_MENU_DLSS_PRE_TONEMAP_DESC] = "Масштабирует чистое 3D-освещение до свечения (bloom) и цветокоррекции, а затем выполняет эти эффекты в полном разрешении вывода. "
                                       "Уменьшает мерцание бликов и ореолы вокруг контрастных краёв в SDR и HDR ценой небольшой дополнительной нагрузки на GPU и видеопамять.",
@@ -1373,6 +1377,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_DLSS_MODE_BALANCED] = "均衡",
     [UI_MENU_DLSS_MODE_PERFORMANCE] = "性能",
     [UI_MENU_DLSS_MODE_ULTRA_PERF] = "超高性能",
+    [UI_MENU_DLSS_PRESET] = "DLSS 模型",
+    [UI_MENU_DLSS_PRESET_DESC] = "选择由哪个 DLSS 模型进行超分。“自动”使用 Transformer 模型 K，超高性能模式下使用 L。J 和 K 是 DLSS 4 的 Transformer 模型，L 和 M 是 DLSS 4.5 的；M 更锐利，但 GPU 耗时约为 K 的三倍。下次超分时生效。",
     [UI_MENU_DLSS_PRE_TONEMAP] = "色调映射前 DLSS",
     [UI_MENU_DLSS_PRE_TONEMAP_DESC] = "在泛光与色调映射之前直接超分原始 3D 光照画面，再以完整输出分辨率运行后续特效。可减少 SDR 与 HDR 下的高光闪烁、噪点与暗边拖影，代价是略微增加 GPU 与显存开销。",
     [UI_MENU_DLSS_PRE_TONEMAP_DOF] = "背景虚化（景深）",
@@ -2084,6 +2090,8 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_DLSS_MODE_DLAA] = "DLAA (nativo)", [UI_MENU_DLSS_MODE_QUALITY] = "Qualidade",
     [UI_MENU_DLSS_MODE_BALANCED] = "Equilibrado", [UI_MENU_DLSS_MODE_PERFORMANCE] = "Desempenho",
     [UI_MENU_DLSS_MODE_ULTRA_PERF] = "Ultra Desempenho",
+    [UI_MENU_DLSS_PRESET] = "Modelo do DLSS",
+    [UI_MENU_DLSS_PRESET_DESC] = "Qual modelo do DLSS faz a ampliação. Automático usa o modelo transformer K, e o L em Ultra Desempenho. J e K são os modelos transformer do DLSS 4, L e M os do DLSS 4.5; o M é mais nítido, mas custa cerca de três vezes o tempo de GPU do K. Vale a partir da próxima ampliação.",
     [UI_MENU_DLSS_PRE_TONEMAP] = "DLSS antes do mapeamento de tons",
     [UI_MENU_DLSS_PRE_TONEMAP_DESC] = "Amplia a iluminação 3D bruta antes do bloom, do brilho e da correção de cor, e depois aplica esses efeitos "
         "na resolução cheia da tela. Reduz o cintilar de reflexos, faíscas e halos escuros em SDR e HDR, com um pouco mais de uso de GPU e VRAM.",

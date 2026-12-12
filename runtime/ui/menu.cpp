@@ -881,6 +881,8 @@ static void rows_render_options(const MenuTarget &target) {
     }
 #if CFG_HAS_DLSS
     if (!rt_game_version && !strcmp(requested, "dlss")) {
+        const char *pv[] = {"auto", "j", "k", "l", "m"}, *pn[] = {menu_text(UI_MENU_AUTO), "J", "K", "L", "M"};
+        opt_choice_list("DKB_DLSS_PRESET", UI_MENU_DLSS_PRESET, pv, pn, 5, UI_MENU_DLSS_PRESET_DESC);
         opt_toggle("DKB_DLSS_PRE_TONEMAP", UI_MENU_DLSS_PRE_TONEMAP, UI_MENU_DLSS_PRE_TONEMAP_DESC);
         if (cfg_bool("DKB_DLSS_PRE_TONEMAP")) {
             static const UiTextId dof[] = {UI_MENU_DLSS_PRE_TONEMAP_DOF_PRE, UI_MENU_DLSS_PRE_TONEMAP_DOF_POST};
