@@ -851,6 +851,20 @@ def space_free_tmpdir(posix=os.name != 'nt'):
     return Path(tempfile.mkdtemp(prefix='dkb-tmp-', dir=root)) if root else None
 
 
+def homebrew_link_dirs(darwin=sys.platform == 'darwin', prefixes=(Path('/opt/homebrew'), Path('/usr/local'))):
+    """Homebrew's library folders that hold OpenSSL and Brotli, on macOS. Homebrew's dotnet@10 builds NativeAOT to link
+    with -lssl -lcrypto -lbrotlienc -lbrotlidec -lbrotlicommon (Microsoft's own .NET does not), and its openssl@3 is
+    keg-only, so neither clang nor ld64 finds those libraries unless LIBRARY_PATH names the folders (#708)."""
+    if not darwin:
+        return []
+    dirs = []
+    for prefix in prefixes:
+        for d, lib in ((prefix / 'opt' / 'openssl@3' / 'lib', 'libssl.dylib'), (prefix / 'lib', 'libbrotlienc.dylib')):
+            if (d / lib).exists() and d not in dirs:
+                dirs.append(d)
+    return dirs
+
+
 def nuget_fallback_root(posix=os.name != 'nt'):
     """The first folder without a space that we can write to, for NuGet's packages when the setup's own folder has a
     space: the system temporary folder, then a per-user cache folder, then (POSIX) /var/tmp or (Windows) the drive root.
@@ -1266,6 +1280,10 @@ class Translator(Step):
                 command += ['--llvm', ctx.layout.llvm]
                 if ctx.layout.sysroot:
                     command += ['--sysroot', ctx.layout.sysroot]
+            brew = homebrew_link_dirs()
+            if brew:
+                env['LIBRARY_PATH'] = os.pathsep.join([*map(str, brew), *filter(None, [os.environ.get('LIBRARY_PATH')])])
+                ctx.reporter.log(f'translator: the linker also searches {", ".join(map(str, brew))} (Homebrew\'s .NET)')
             tmp = space_free_tmpdir()
             if tmp:
                 ctx.reporter.log(f'translator: the temporary folder has a space, so MSBuild uses {tmp}')
