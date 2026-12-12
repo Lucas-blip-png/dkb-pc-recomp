@@ -760,10 +760,11 @@ static const char *present_note(void) {
 // 2x to 8x, live; the names follow the order of cfg.c's list of values. It makes no frames in VSync (fifo) mode, which
 // the note under the value says while both are chosen. "Made by" (frame_gen_by: vk_fsr3fi.c, vk_dlssg.cpp) is shown at
 // 2x only, the one multiplier AMD's interpolation and NVIDIA's DLSS Frame Generation make frames for; its note says
-// what they need while one is chosen. NVIDIA's is offered on Windows only, where its D3D12 route exists. fsr4
-// (vk_fsr4fi.c) is developer-only and never offered: it is last in cfg.c's values, so the first names still match, and
-// set in dkb.ini the row shows the raw value "fsr4" (opt_choice_list finds no offered choice for it), as the PRESET row
-// does with lowspec; a step left or right from it picks Built-in.
+// what they need while one is chosen. NVIDIA's is offered on Windows only, where its D3D12 route exists. AMD's
+// machine-learning frame generation (fsr4, vk_fsr4fi.c) is offered off Windows only, where DKB's setup makes its pack
+// (installer/fsr4fi.py): there the row is a list of its own values, since dlss stands before fsr4 in cfg.c's. On
+// Windows fsr4 is last in cfg.c's values, so the three names still match the first three, and set in dkb.ini the row
+// shows the raw value "fsr4", as the PRESET row does with lowspec; a step left or right from it picks Built-in.
 static void rows_frame_gen(void) {
     static const UiTextId names[] = {UI_MENU_OFF, UI_MENU_AUTO, UI_MENU_FRAME_GEN_2X, UI_MENU_FRAME_GEN_3X,
                                      UI_MENU_FRAME_GEN_4X, UI_MENU_FRAME_GEN_5X, UI_MENU_FRAME_GEN_6X,
@@ -773,14 +774,19 @@ static void rows_frame_gen(void) {
     opt_choice("DKB_FRAME_GEN", UI_MENU_FRAME_GEN, names, 9, UI_MENU_FRAME_GEN_DESC,
                idle ? menu_text(UI_MENU_FRAME_GEN_VSYNC) : nullptr);
     if (!strcmp(mode, "2x")) {
-        static const UiTextId by[] = {UI_MENU_FRAME_GEN_BUILTIN, UI_MENU_FRAME_GEN_FSR3, UI_MENU_FRAME_GEN_DLSS};
+        const char *needs =
+            strcmp(cfg_value("DKB_FRAME_GEN_BY"), "builtin") ? menu_text(UI_MENU_FRAME_GEN_BY_NEEDS) : nullptr;
 #ifdef _WIN32
-        const int n_by = 3;
+        static const UiTextId by[] = {UI_MENU_FRAME_GEN_BUILTIN, UI_MENU_FRAME_GEN_FSR3, UI_MENU_FRAME_GEN_DLSS};
+        opt_choice("DKB_FRAME_GEN_BY", UI_MENU_FRAME_GEN_BY, by, 3, UI_MENU_FRAME_GEN_BY_DESC, needs);
 #else
-        const int n_by = 2;   // NVIDIA's route is D3D12 (vk_dlssg.cpp)
+        // NVIDIA's route is D3D12 (vk_dlssg.cpp), so dlss is left out; set in dkb.ini the row shows it as "dlss".
+        static const char *const by_values[] = {"builtin", "fsr3", "fsr4"};
+        const char *by_names[] = {menu_text(UI_MENU_FRAME_GEN_BUILTIN), menu_text(UI_MENU_FRAME_GEN_FSR3),
+                                  menu_text(UI_MENU_FRAME_GEN_FSR4)};
+        opt_choice_list("DKB_FRAME_GEN_BY", UI_MENU_FRAME_GEN_BY, by_values, by_names, 3, UI_MENU_FRAME_GEN_BY_DESC, -1,
+                        needs);
 #endif
-        opt_choice("DKB_FRAME_GEN_BY", UI_MENU_FRAME_GEN_BY, by, n_by, UI_MENU_FRAME_GEN_BY_DESC,
-                   strcmp(cfg_value("DKB_FRAME_GEN_BY"), "builtin") ? menu_text(UI_MENU_FRAME_GEN_BY_NEEDS) : nullptr);
     }
 }
 

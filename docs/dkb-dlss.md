@@ -260,6 +260,9 @@ needs AMD's library, which this project does not ship:
   Without the extension the library refuses its context and `dkb.log` says so.
   The device also enables `VK_KHR_compute_shader_derivatives` with `computeDerivativeGroupLinear` when both are
   supported. The fsr4-vk 4.1.1 INT8 and Auto providers fall back to FSR 3.1 if this feature was left disabled.
+  This library is the upscaler only. AMD's frame generation (`frame_gen_by = fsr4`) loads no library: it runs a pack,
+  which the Linux setup makes from AMD's frame generation DLL file (docs/dkb-framegen.md). Whether it runs with
+  `upscaler = fsr3` and no such library on the machine is not yet run.
 
 The folder is the one `fsr_dir` names (in `dkb.ini`), and when the library is not there the folder of the program (`dkb.exe`
 or `dkb`). `dkb.log` has `fsr4: loaded <path>` for the file that was taken.

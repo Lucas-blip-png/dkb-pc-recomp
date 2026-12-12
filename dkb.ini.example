@@ -296,8 +296,9 @@
 # frame_gen = off
 # What makes the frames of frame_gen = 2x (experimental): builtin, the default, from the picture alone; fsr3, AMD FSR 3.1's
 # frame interpolation, which also uses the scene's depth and motion; dlss (Windows only), NVIDIA's DLSS Frame Generation
-# from the same inputs, on an RTX 40 or newer (NGX decides)
-# (docs/dkb-framegen.md). fsr3 and dlss run only while a temporal upscaler (upscaler =
+# from the same inputs, on an RTX 40 or newer (NGX decides); fsr4, AMD's machine-learning frame generation from a pack
+# made from your own copy of AMD's library (by the Linux setup, or by hand with tools/fsr4fi), which takes effect after
+# a restart (docs/dkb-framegen.md). fsr3 and dlss run only while a temporal upscaler (upscaler =
 # dlss, fsr3 or fsr4) draws the 3D below the output size, at 2x, with the display's refresh over twice the game's rate; a
 # frame they cannot make (no depth or motion, a camera cut, the first frame after a gap) gets the built-in one, and the other
 # frame_gen values always use the built-in one, as does the game's own HDR picture (hdr_native), which neither
@@ -305,6 +306,10 @@
 # scene. Changes while the game runs take effect at once.
 # The menu's Frame generation made by row shows while frame_gen is 2x.
 # frame_gen_by = builtin
+# The pack folder of frame_gen_by = fsr4 ("~" expands): what the Linux setup made (a plan for each of its sizes) or
+# what tools/fsr4fi/mkpack.py wrote for your output size. Empty, the default, is the folder fsr4fi-pack beside the
+# executable, where setup makes it. Read once, when the first 2x frame is made, for that frame's output size.
+# fsr4fi_pack =
 # Picture shape when the window's shape differs from the game resolution's (a 16:9 picture in a 21:9 fullscreen
 # window): fit, the default, keeps the shape, with black bars at the sides or above and below, so a 16:9 game in a wider
 # window is no longer stretched as it used to be; stretch fills the window. Changes while the game runs take effect at
