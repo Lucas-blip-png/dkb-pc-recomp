@@ -130,6 +130,7 @@ name = "release-fsr4fi"
 tier = 0
 area = "installer"
 cmd = ["{python}", "tests/release_fsr4fi_test.py"]
+platform = "linux"   # setup makes the FSR 4 frame generation pack on Linux only (installer/fsr4fi.py)
 paths = ["tools/fsr4fi/*", "tools/linux/Dockerfile"]
 
 [[test]]
@@ -143,6 +144,7 @@ name = "installer-fsr4fi"
 tier = 0
 area = "installer"
 cmd = ["{python}", "tests/installer_fsr4fi_test.py"]
+platform = "linux"   # setup makes the FSR 4 frame generation pack on Linux only (installer/fsr4fi.py)
 paths = ["tools/fsr4fi/*", "tests/fsr4fi_describe_test.py"]
 
 [[test]]
@@ -764,6 +766,7 @@ name = "fsr4fi-static"
 tier = 0
 area = "shaders"
 cmd = ["{python}", "tests/fsr4fi_static_test.py"]
+platform = "linux"   # setup makes the FSR 4 frame generation pack on Linux only (installer/fsr4fi.py)
 paths = ["tools/fsr4fi/*", "tests/fsr4fi_static_test.py", "tests/fsr4fi_describe_test.py", "tests/fsr4fi_pack_test.py",
          "tests/fsr4fi_rewrite_test.py"]
 

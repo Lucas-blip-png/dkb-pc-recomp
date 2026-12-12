@@ -172,13 +172,14 @@ class Static(unittest.TestCase):
         menu = (ROOT/'runtime/ui/menu.cpp').read_text(encoding='utf-8')
         body = menu[menu.index('static void rows_frame_gen(void)'):]
         body = body[:body.index('\n}\n')]
-        win, other = re.search(r'#ifdef _WIN32\n(.*?)#else\n(.*?)#endif', body, re.S).groups()
+        win, other = re.search(r'#ifdef _WIN32\n(.*?)#else\n(.*)#endif', body, re.S).groups()
         win_names = [n.lower() for n in re.findall(r'UI_MENU_FRAME_GEN_([A-Z0-9]+)', re.search(
             r'static const UiTextId by\[\] = \{([^}]*)\}', win).group(1))]
         list_values = re.findall(r'"(\w+)"', re.search(r'by_values\[\] = \{([^}]*)\}', other).group(1))
         list_names = [n.lower() for n in re.findall(r'UI_MENU_FRAME_GEN_([A-Z0-9]+)', re.search(
             r'by_names\[\] = \{([^}]*)\}', other).group(1))]
-        count = re.search(r'opt_choice_list\("DKB_FRAME_GEN_BY",\s*\w+,\s*by_values,\s*by_names,\s*(\d+),', other)
+        count = re.search(r'opt_choice_list\("DKB_FRAME_GEN_BY",\s*\w+,\s*by_values,\s*by_names,\s*(\d+|n_by),', other)
+        n_by = re.search(r'#ifdef __linux__\s*const int n_by = (\d+);\s*#else\s*const int n_by = (\d+);', other)
         ini = (ROOT/'dkb.ini.example').read_text(encoding='utf-8')
         with self.subTest('fsr4 is the last value, so the Windows names match the first values'):
             self.assertEqual(values[-1], 'fsr4')
@@ -193,9 +194,12 @@ class Static(unittest.TestCase):
             self.assertLessEqual(set(list_values), set(values))
         with self.subTest('off Windows: each value has its own name, in the same order'):
             self.assertEqual(list_names, list_values)
-        with self.subTest('off Windows: the row offers all of its list'):
+        with self.subTest('Linux: the row offers all of its list; macOS, where setup makes no pack, all but fsr4'):
             self.assertIsNotNone(count)
-            self.assertEqual(int(count.group(1)), len(list_values))
+            self.assertEqual(count.group(1), 'n_by')
+            self.assertIsNotNone(n_by)
+            self.assertEqual(int(n_by.group(1)), len(list_values))
+            self.assertEqual(int(n_by.group(2)), list_values.index('fsr4'))
         with self.subTest('off Windows: no opt_choice row'):
             self.assertNotRegex(other, r'\bopt_choice\(')
         with self.subTest('ui_text.h has UI_MENU_FRAME_GEN_FSR4'):
