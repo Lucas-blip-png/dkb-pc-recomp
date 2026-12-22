@@ -482,7 +482,10 @@
 # pad_prompts = auto
 # Gamepad stick dead zone in percent of full deflection (0 to 50). Raise it for a stick that drifts: inside the circle
 # the stick reads centred, and the rest of its travel is scaled to start there.
+# Legacy shared value, inherited by either stick unless its independent setting is present.
 # stick_deadzone = 8
+# stick_deadzone_left = 8
+# stick_deadzone_right = 8
 # How far ZL and ZR must be pressed, in percent of their travel (5 to 95), to count as the Switch's digital buttons.
 # trigger_threshold = 50
 # Mouse camera sensitivity (0 to 10; 0 = no mouse camera and no cursor capture).
