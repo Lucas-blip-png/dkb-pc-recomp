@@ -301,7 +301,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_FPS_LIMIT_DESC] = "The most frames per second the game draws. Above 60 is experimental and needs Game speed "
                                "follows the clock. Unlimited is experimental.",
     [UI_MENU_FPS_30] = "30 FPS", [UI_MENU_FPS_40] = "40 FPS", [UI_MENU_FPS_45] = "45 FPS",
-    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS",
+    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS", [UI_MENU_FPS_240] = "240 FPS",
     // the monitor's refresh rate; printf format with the rate in Hz when it is known
     [UI_MENU_FPS_DISPLAY] = "Monitor refresh", [UI_MENU_FPS_DISPLAY_HZ] = "Monitor refresh (%.0f Hz)",
     // the monitor's rate divided evenly (frame_rate.c match_hz); printf format with that frame rate when it is known
@@ -897,7 +897,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_FPS_LIMIT_DESC] = "Наибольшее число кадров в секунду. Выше 60 — экспериментальный режим, нужна «Скорость "
                                "игры по часам». «Без ограничения» — экспериментально.",
     [UI_MENU_FPS_30] = "30 FPS", [UI_MENU_FPS_40] = "40 FPS", [UI_MENU_FPS_45] = "45 FPS",
-    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS",
+    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS", [UI_MENU_FPS_240] = "240 FPS",
     [UI_MENU_FPS_DISPLAY] = "Частота экрана", [UI_MENU_FPS_DISPLAY_HZ] = "Частота экрана (%.0f Гц)",
     [UI_MENU_FPS_MATCH] = "Кратно частоте экрана", [UI_MENU_FPS_MATCH_HZ] = "Кратно частоте экрана (%.0f FPS)",
     [UI_MENU_FPS_UNLIMITED] = "Без ограничения",
@@ -1551,7 +1551,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_FPS_60] = "60 FPS",
     [UI_MENU_FPS_90] = "90 FPS",
     [UI_MENU_FPS_120] = "120 FPS",
-    [UI_MENU_FPS_144] = "144 FPS",
+    [UI_MENU_FPS_144] = "144 FPS", [UI_MENU_FPS_240] = "240 FPS",
     [UI_MENU_FPS_DISPLAY] = "跟随显示器刷新",
     [UI_MENU_FPS_DISPLAY_HZ] = "跟随显示器刷新（%.0f Hz）",
     [UI_MENU_FPS_MATCH] = "匹配显示器（整除）",
@@ -2283,7 +2283,7 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_FPS_LIMIT_DESC] = "O máximo de quadros por segundo que o jogo desenha. Acima de 60 é experimental e requer que a Velocidade do jogo "
                                "siga o relógio. Ilimitado é experimental.",
     [UI_MENU_FPS_30] = "30 FPS", [UI_MENU_FPS_40] = "40 FPS", [UI_MENU_FPS_45] = "45 FPS",
-    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS",
+    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS", [UI_MENU_FPS_240] = "240 FPS",
     // the monitor's refresh rate; printf format with the rate in Hz when it is known
     [UI_MENU_FPS_DISPLAY] = "Taxa do monitor", [UI_MENU_FPS_DISPLAY_HZ] = "Taxa do monitor (%.0f Hz)",
     [UI_MENU_FPS_MATCH] = "Igualar ao monitor", [UI_MENU_FPS_MATCH_HZ] = "Igualar ao monitor (%.0f FPS)",
@@ -2905,7 +2905,7 @@ static const char *const text_it[UI_TEXT_COUNT] = {
     [UI_MENU_FPS_LIMIT_DESC] = "Il massimo di frame al secondo disegnati dal gioco. Oltre 60 è sperimentale e richiede Velocità di gioco "
                                "legata all'orologio. Illimitato è sperimentale.",
     [UI_MENU_FPS_30] = "30 FPS", [UI_MENU_FPS_40] = "40 FPS", [UI_MENU_FPS_45] = "45 FPS",
-    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS",
+    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS", [UI_MENU_FPS_240] = "240 FPS",
     // the monitor's refresh rate; printf format with the rate in Hz when it is known
     [UI_MENU_FPS_DISPLAY] = "Frequenza del monitor", [UI_MENU_FPS_DISPLAY_HZ] = "Frequenza del monitor (%.0f Hz)",
     // the monitor's rate divided evenly (frame_rate.c match_hz); printf format with that frame rate when it is known
@@ -3551,7 +3551,7 @@ static const char *const text_ja[UI_TEXT_COUNT] = {
     [UI_MENU_FPS_LIMIT_DESC] = "ゲームが1秒間に描画するフレーム数の上限です。60を超える設定は試験的で、「ゲームの速度を時計に合わせる」が必要です。"
                                "「無制限」は試験的です。",
     [UI_MENU_FPS_30] = "30 FPS", [UI_MENU_FPS_40] = "40 FPS", [UI_MENU_FPS_45] = "45 FPS",
-    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS",
+    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS", [UI_MENU_FPS_240] = "240 FPS",
     // the monitor's refresh rate; printf format with the rate in Hz when it is known
     [UI_MENU_FPS_DISPLAY] = "モニターの更新レート", [UI_MENU_FPS_DISPLAY_HZ] = "モニターの更新レート (%.0f Hz)",
     // the monitor's rate divided evenly (frame_rate.c match_hz); printf format with that frame rate when it is known
@@ -4182,7 +4182,7 @@ static const char *const text_fr[UI_TEXT_COUNT] = {
     [UI_MENU_FPS_LIMIT_DESC] = "Le nombre maximal d'images par seconde que dessine le jeu. Au-delà de 60, c'est expérimental et cela nécessite que la vitesse du jeu "
                                "suive l'horloge. Illimitée est expérimental.",
     [UI_MENU_FPS_30] = "30 FPS", [UI_MENU_FPS_40] = "40 FPS", [UI_MENU_FPS_45] = "45 FPS",
-    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS",
+    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS", [UI_MENU_FPS_240] = "240 FPS",
     // the monitor's refresh rate; printf format with the rate in Hz when it is known
     [UI_MENU_FPS_DISPLAY] = "Fréquence de l'écran", [UI_MENU_FPS_DISPLAY_HZ] = "Fréquence de l'écran (%.0f Hz)",
     // the monitor's rate divided evenly (frame_rate.c match_hz); printf format with that frame rate when it is known
@@ -4861,7 +4861,7 @@ static const char *const text_de[UI_TEXT_COUNT] = {
     [UI_MENU_FPS_LIMIT_DESC] = "Die höchste Zahl an Bildern pro Sekunde, die das Spiel zeichnet. Über 60 ist experimentell und "
                                "erfordert „Spieltempo folgt der Uhr“. „Unbegrenzt“ ist experimentell.",
     [UI_MENU_FPS_30] = "30 FPS", [UI_MENU_FPS_40] = "40 FPS", [UI_MENU_FPS_45] = "45 FPS",
-    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS",
+    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS", [UI_MENU_FPS_240] = "240 FPS",
     // the monitor's refresh rate; printf format with the rate in Hz when it is known
     [UI_MENU_FPS_DISPLAY] = "Monitor-Bildwiederholrate", [UI_MENU_FPS_DISPLAY_HZ] = "Monitor-Bildwiederholrate (%.0f Hz)",
     // the monitor's rate divided evenly (frame_rate.c match_hz); printf format with that frame rate when it is known
@@ -5549,7 +5549,7 @@ static const char *const text_es[UI_TEXT_COUNT] = {
     [UI_MENU_FPS_LIMIT_DESC] = "El máximo de fotogramas por segundo que dibuja el juego. Por encima de 60 es experimental y necesita que la velocidad del juego "
                                "siga al reloj. Ilimitado es experimental.",
     [UI_MENU_FPS_30] = "30 FPS", [UI_MENU_FPS_40] = "40 FPS", [UI_MENU_FPS_45] = "45 FPS",
-    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS",
+    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS", [UI_MENU_FPS_240] = "240 FPS",
     // the monitor's refresh rate; printf format with the rate in Hz when it is known
     [UI_MENU_FPS_DISPLAY] = "Frecuencia del monitor", [UI_MENU_FPS_DISPLAY_HZ] = "Frecuencia del monitor (%.0f Hz)",
     // the monitor's rate divided evenly (frame_rate.c match_hz); printf format with that frame rate when it is known
@@ -6170,7 +6170,7 @@ static const char *const text_nl[UI_TEXT_COUNT] = {
     [UI_MENU_FPS_LIMIT_DESC] = "Het maximale aantal frames per seconde dat het spel tekent. Boven 60 is experimenteel en vereist dat Spelsnelheid "
                                "de klok volgt. Onbeperkt is experimenteel.",
     [UI_MENU_FPS_30] = "30 FPS", [UI_MENU_FPS_40] = "40 FPS", [UI_MENU_FPS_45] = "45 FPS",
-    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS",
+    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS", [UI_MENU_FPS_240] = "240 FPS",
     // the monitor's refresh rate; printf format with the rate in Hz when it is known
     [UI_MENU_FPS_DISPLAY] = "Verversing van monitor", [UI_MENU_FPS_DISPLAY_HZ] = "Verversing van monitor (%.0f Hz)",
     // the monitor's rate divided evenly (frame_rate.c match_hz); printf format with that frame rate when it is known
@@ -6812,7 +6812,7 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_FPS_LIMIT_DESC] = "遊戲每秒最多繪製的影格數。超過 60 屬於實驗性，且需要開啟「遊戲速度依時鐘」。"
                                "無限制屬於實驗性。",
     [UI_MENU_FPS_30] = "30 FPS", [UI_MENU_FPS_40] = "40 FPS", [UI_MENU_FPS_45] = "45 FPS",
-    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS",
+    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS", [UI_MENU_FPS_240] = "240 FPS",
     // the monitor's refresh rate; printf format with the rate in Hz when it is known
     [UI_MENU_FPS_DISPLAY] = "螢幕更新率", [UI_MENU_FPS_DISPLAY_HZ] = "螢幕更新率 (%.0f Hz)",
     // the monitor's rate divided evenly (frame_rate.c match_hz); printf format with that frame rate when it is known
@@ -7453,7 +7453,7 @@ static const char *const text_ko[UI_TEXT_COUNT] = {
     [UI_MENU_FPS_LIMIT_DESC] = "게임이 초당 그리는 최대 프레임 수예요. 60 초과는 실험적이며 게임 속도가 "
                                "시계를 따르도록 해야 해요. 무제한은 실험적이에요.",
     [UI_MENU_FPS_30] = "30 FPS", [UI_MENU_FPS_40] = "40 FPS", [UI_MENU_FPS_45] = "45 FPS",
-    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS",
+    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS", [UI_MENU_FPS_240] = "240 FPS",
     // the monitor's refresh rate; printf format with the rate in Hz when it is known
     [UI_MENU_FPS_DISPLAY] = "모니터 주사율", [UI_MENU_FPS_DISPLAY_HZ] = "모니터 주사율 (%.0f Hz)",
     // the monitor's rate divided evenly (frame_rate.c match_hz); printf format with that frame rate when it is known
@@ -8088,7 +8088,7 @@ static const char *const text_pl[UI_TEXT_COUNT] = {
     [UI_MENU_FPS_LIMIT_DESC] = "Największa liczba klatek na sekundę, jaką rysuje gra. Powyżej 60 jest eksperymentalne i wymaga opcji Szybkość gry "
                                "podąża za zegarem. Bez limitu jest eksperymentalne.",
     [UI_MENU_FPS_30] = "30 FPS", [UI_MENU_FPS_40] = "40 FPS", [UI_MENU_FPS_45] = "45 FPS",
-    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS",
+    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS", [UI_MENU_FPS_240] = "240 FPS",
     // the monitor's refresh rate; printf format with the rate in Hz when it is known
     [UI_MENU_FPS_DISPLAY] = "Odświeżanie monitora", [UI_MENU_FPS_DISPLAY_HZ] = "Odświeżanie monitora (%.0f Hz)",
     // the monitor's rate divided evenly (frame_rate.c match_hz); printf format with that frame rate when it is known
@@ -8719,7 +8719,7 @@ static const char *const text_th[UI_TEXT_COUNT] = {
     [UI_MENU_FPS_LIMIT_DESC] = "จำนวนเฟรมต่อวินาทีสูงสุดที่เกมวาด เกิน 60 เป็นการทดลองและต้องเปิด ความเร็วเกม "
                                "ตามนาฬิกา ไม่จำกัดเป็นการทดลอง",
     [UI_MENU_FPS_30] = "30 FPS", [UI_MENU_FPS_40] = "40 FPS", [UI_MENU_FPS_45] = "45 FPS",
-    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS",
+    [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS", [UI_MENU_FPS_240] = "240 FPS",
     // the monitor's refresh rate; printf format with the rate in Hz when it is known
     [UI_MENU_FPS_DISPLAY] = "ตามอัตรารีเฟรมของจอ", [UI_MENU_FPS_DISPLAY_HZ] = "ตามอัตรารีเฟรมของจอ (%.0f Hz)",
     // the monitor's rate divided evenly (frame_rate.c match_hz); printf format with that frame rate when it is known

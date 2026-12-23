@@ -36,7 +36,8 @@ generation is added. CPU and GPU performance determine the achievable rate.
 
 With the real-time step the pacer holds Bananza to a ceiling whatever the limit
 (`DKB_REALTIME_MAX_FPS`, default 120; 30 to 240 sets it, `0` or anything above
-240 means 240). The ceiling cannot be lifted: issue #411's reporter played the
+240 means 240). A number above 120 in `fps_limit` raises the default ceiling to
+that number, 240 at most (#813); **Monitor refresh** and unlimited keep 120. The ceiling cannot be lifted: issue #411's reporter played the
 3.2.0 Emerald Rush challenge through at ceilings of 144, 180, 200, 220 and 240
 FPS, and crashed in the draw-record merge job (`main+0xa68f80`) only with no
 ceiling, although that run averaged fewer FPS than the 200 FPS ceiling. Without
