@@ -165,7 +165,6 @@ typedef struct {
     float cam[44];          // camera block rows 0-10: view, view-projection, projection
     VkImage color;          // the first colour target the scene was drawn into
     int dx, dy;             // pixels the finished picture was moved by in color since (vk_scene_moved)
-    int moved;              // a helper's part moved color without a scene draw of its own (SH only)
 } Scene;
 static Scene S;
 // A helper thread (vk_spec.h) translates a part of a run while the replay thread translates the draws before it, and
@@ -175,6 +174,11 @@ static Scene S;
 // a part that is dropped notes nothing.
 static Scene SH[VK_SPEC_HELPERS];
 static int used_h[VK_SPEC_HELPERS];
+// The pictures a helper's part moved before any scene draw of its own (vk_scene_moved): the scene they may belong to is
+// noted in an earlier part, so which target is the scene's is only known when the part is taken. One entry per target.
+#define MOVED_MAX 16
+typedef struct { int n; struct { VkImage color; int dx, dy; } t[MOVED_MAX]; } Moved;
+static Moved MH[VK_SPEC_HELPERS];
 
 // The jitter of the scene's draws and the camera of the last evaluation. Draws into the depth image the last temporal
 // evaluation used are jittered by a Halton(2,3) sub-pixel offset of the viewport; the offset moves on at each
@@ -869,19 +873,31 @@ int vk_dlss_scene_draw(const VkExec *ex) {
     s->zfmt = z->format, s->zlevel = z->level, s->zlayer = z->base_layer;
     s->z.width = z->width, s->z.height = z->height;   // of the level drawn
     s->have = 1, s->serial = ex->pass_serial;
-    s->color = ex->color[0].image, s->dx = s->dy = s->moved = 0;
+    s->color = ex->color[0].image, s->dx = s->dy = 0;
     vk_texture_unlock();
     return 1;
 }
 
 // The game drew a copy of the finished picture back into target, dx, dy pixels from where it was. The wardrobe does this
 // to make room for its list: DK and Pauline are drawn in the middle and the picture is then moved to the right (278
-// pixels at 1920x1080), while the depth stays where it was drawn. Kept with the scene when target is its colour target.
+// pixels at 1920x1080), while the depth stays where it was drawn. Kept with the scene when target is its colour target;
+// a helper whose part has no scene draw yet keeps the move of every target for vk_dlss_part_taken.
 void vk_scene_moved(VkImage target, int dx, int dy) {
     Scene *s = vk_spec_helper() ? &SH[vk_spec_here - 1] : &S;
     vk_texture_lock();
-    if (vk_spec_helper() && !s->have && !s->moved) s->color = target, s->dx = s->dy = 0, s->moved = 1;
-    if ((s->have || s->moved) && s->color == target) s->dx += dx, s->dy += dy;
+    if (s->have) {
+        if (s->color == target) s->dx += dx, s->dy += dy;
+    } else if (vk_spec_helper()) {
+        Moved *m = &MH[vk_spec_here - 1];
+        int i = 0;
+        while (i < m->n && m->t[i].color != target) i++;
+        if (i == m->n && i < MOVED_MAX) m->n++, m->t[i].color = target, m->t[i].dx = m->t[i].dy = 0;
+        if (i < m->n) m->t[i].dx += dx, m->t[i].dy += dy;
+        else {
+            static int logged;
+            if (!logged++) rt_log("ao: more than %d moved pictures in a helper's part; the occlusion may miss one", MOVED_MAX);
+        }
+    }
     vk_texture_unlock();
 }
 
@@ -925,21 +941,23 @@ int vk_scene_depth(uint32_t w, uint32_t h, VkImageView *zv, float proj[16], int 
 }
 
 void vk_dlss_part_begin(int k) {
-    if (!SH[k].have && !SH[k].moved && !used_h[k]) return;
+    if (!SH[k].have && !MH[k].n && !used_h[k]) return;
     vk_texture_lock();
-    SH[k].have = SH[k].moved = 0, used_h[k] = 0;
+    SH[k].have = MH[k].n = 0, used_h[k] = 0;
     vk_texture_unlock();
 }
 
 // A helper's pass serials are its own: the replay thread goes on with a serial above both (vk_exec.c par_join), so
 // its next scene draw notes again.
 void vk_dlss_part_taken(int k) {
-    if (!SH[k].have && !SH[k].moved && !used_h[k]) return;
+    if (!SH[k].have && !MH[k].n && !used_h[k]) return;
     vk_texture_lock();
     if (SH[k].have) S = SH[k];
-    else if (SH[k].moved && S.have && S.color == SH[k].color) S.dx += SH[k].dx, S.dy += SH[k].dy;
+    else if (S.have)
+        for (int i = 0; i < MH[k].n; i++)
+            if (MH[k].t[i].color == S.color) S.dx += MH[k].t[i].dx, S.dy += MH[k].t[i].dy;
     if (used_h[k]) J.used = 1;
-    SH[k].have = SH[k].moved = 0, used_h[k] = 0;
+    SH[k].have = MH[k].n = 0, used_h[k] = 0;
     vk_texture_unlock();
 }
 
