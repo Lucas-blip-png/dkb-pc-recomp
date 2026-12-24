@@ -163,6 +163,9 @@ typedef struct {
     VkFormat zfmt;
     uint32_t zlevel, zlayer;
     float cam[44];          // camera block rows 0-10: view, view-projection, projection
+    VkImage color;          // the first colour target the scene was drawn into
+    int dx, dy;             // pixels the finished picture was moved by in color since (vk_scene_moved)
+    int moved;              // a helper's part moved color without a scene draw of its own (SH only)
 } Scene;
 static Scene S;
 // A helper thread (vk_spec.h) translates a part of a run while the replay thread translates the draws before it, and
@@ -866,8 +869,20 @@ int vk_dlss_scene_draw(const VkExec *ex) {
     s->zfmt = z->format, s->zlevel = z->level, s->zlayer = z->base_layer;
     s->z.width = z->width, s->z.height = z->height;   // of the level drawn
     s->have = 1, s->serial = ex->pass_serial;
+    s->color = ex->color[0].image, s->dx = s->dy = s->moved = 0;
     vk_texture_unlock();
     return 1;
+}
+
+// The game drew a copy of the finished picture back into target, dx, dy pixels from where it was. The wardrobe does this
+// to make room for its list: DK and Pauline are drawn in the middle and the picture is then moved to the right (278
+// pixels at 1920x1080), while the depth stays where it was drawn. Kept with the scene when target is its colour target.
+void vk_scene_moved(VkImage target, int dx, int dy) {
+    Scene *s = vk_spec_helper() ? &SH[vk_spec_here - 1] : &S;
+    vk_texture_lock();
+    if (vk_spec_helper() && !s->have && !s->moved) s->color = target, s->dx = s->dy = 0, s->moved = 1;
+    if ((s->have || s->moved) && s->color == target) s->dx += dx, s->dy += dy;
+    vk_texture_unlock();
 }
 
 // The projection's x and y scales the scene's draws used, from the view-projection rows: with an orthonormal view,
@@ -890,9 +905,10 @@ void vk_scale_from_vp(const float vp[16], float proj[16]) {
 }
 
 // The ambient occlusion's input (vk_gtao.c): the scene noted since the last evaluation when its depth is w x h, as a
-// depth view (kept for the image's life, vk_exec_target_view) and the projection rows. Without a temporal upscaler
-// nothing else takes the note, so it is used up here and a frame without the scene (a menu) finds none.
-int vk_scene_depth(uint32_t w, uint32_t h, VkImageView *zv, float proj[16]) {
+// depth view (kept for the image's life, vk_exec_target_view), the projection rows and the pixels the picture has been
+// moved by since that depth was drawn (vk_scene_moved). Without a temporal upscaler nothing else takes the note, so it
+// is used up here and a frame without the scene (a menu) finds none.
+int vk_scene_depth(uint32_t w, uint32_t h, VkImageView *zv, float proj[16], int moved[2]) {
     __atomic_store_n(&ao_w, w, __ATOMIC_RELAXED), __atomic_store_n(&ao_h, h, __ATOMIC_RELAXED);
     vk_texture_lock();
     int ok = S.have && S.z.width == w && S.z.height == h && (S.z.usage & VK_IMAGE_USAGE_SAMPLED_BIT);
@@ -900,6 +916,7 @@ int vk_scene_depth(uint32_t w, uint32_t h, VkImageView *zv, float proj[16]) {
         *zv = vk_exec_target_view(&S.z, S.zfmt, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT, S.zlevel, S.zlayer, 1, 0);
         memcpy(proj, S.cam + 28, 16 * sizeof *proj);
         vk_scale_from_vp(S.cam + 12, proj);
+        moved[0] = S.dx, moved[1] = S.dy;
         ok = *zv != VK_NULL_HANDLE;
     }
     if (!vk_temporal_wanted() && !vk_reflex2_wanted()) S.have = 0;
@@ -908,20 +925,21 @@ int vk_scene_depth(uint32_t w, uint32_t h, VkImageView *zv, float proj[16]) {
 }
 
 void vk_dlss_part_begin(int k) {
-    if (!SH[k].have && !used_h[k]) return;
+    if (!SH[k].have && !SH[k].moved && !used_h[k]) return;
     vk_texture_lock();
-    SH[k].have = 0, used_h[k] = 0;
+    SH[k].have = SH[k].moved = 0, used_h[k] = 0;
     vk_texture_unlock();
 }
 
 // A helper's pass serials are its own: the replay thread goes on with a serial above both (vk_exec.c par_join), so
 // its next scene draw notes again.
 void vk_dlss_part_taken(int k) {
-    if (!SH[k].have && !used_h[k]) return;
+    if (!SH[k].have && !SH[k].moved && !used_h[k]) return;
     vk_texture_lock();
     if (SH[k].have) S = SH[k];
+    else if (SH[k].moved && S.have && S.color == SH[k].color) S.dx += SH[k].dx, S.dy += SH[k].dy;
     if (used_h[k]) J.used = 1;
-    SH[k].have = 0, used_h[k] = 0;
+    SH[k].have = SH[k].moved = 0, used_h[k] = 0;
     vk_texture_unlock();
 }
 
