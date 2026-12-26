@@ -48,6 +48,9 @@ class SetupDotnetTest(unittest.TestCase):
         self.program('stubs/sw_vers', 'echo 27.2')
         for name in ('clang', 'spirv-as', 'uv', 'git'):
             self.program(f'stubs/{name}', ':')
+        # The only system programs the check runs. /usr/bin itself stays off PATH: it may hold a real dotnet.
+        for name in ('dirname', 'grep'):
+            self.program(f'stubs/{name}', f'exec /usr/bin/{name} "$@"')
         self.program(f'{HOMEBREW}/ninja', 'echo "ninja: homebrew"')
         self.program('usr/local/bin/ninja', 'echo "ninja: usr-local"')
         for header in ('SDL3/SDL.h', 'opus/opus.h', 'vpx/vpx_decoder.h', 'zstd.h', 'vulkan/vulkan.h',
@@ -70,8 +73,8 @@ class SetupDotnetTest(unittest.TestCase):
                      f'case "$1" in --list-sdks) {lines} ;; which) echo "dotnet: {folder}" ;; esac')
 
     def check(self):
-        # The stand-ins go in front inside sh, whose PATH has another form than Python's on Windows.
-        proc = subprocess.run([find_sh(), '-c', 'PATH="$PWD/stubs:/usr/bin:/bin"; export PATH; exec sh ./setup.command --check'],
+        # PATH holds the stand-ins only, and is set inside sh: on Windows it has another form there than in Python.
+        proc = subprocess.run([find_sh(), '-c', 'PATH="$PWD/stubs"; export PATH; exec /bin/sh ./setup.command --check'],
                               cwd=self.root, capture_output=True, text=True, timeout=60)
         return proc.returncode, proc.stdout + proc.stderr
 
