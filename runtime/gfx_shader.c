@@ -1518,8 +1518,24 @@ static int build_code_hash(int stage, const uint8_t *control, const uint8_t *cod
     if ((stage == GFX_STAGE_GS && (!geometry_input || geometry_input >= COUNT(geometry_names))) ||
         (stage != GFX_STAGE_GS && geometry_input)) return 0;
     size_t total = 4 + CONTROL_SIZE + 8 + (size_t)code_size + 4 + c1_len + (stage == GFX_STAGE_GS ? 12 : 0);
-    uint8_t *buf = malloc(total), *p = buf;
-    if (!buf) return 0;
+    static _Thread_local uint8_t *tbuf;
+    static _Thread_local size_t tcap;
+    int heap = 0;
+    uint8_t *buf;
+    if (total <= (1u << 20)) {
+        if (total > tcap) {
+            size_t nc = total < 65536 ? 65536 : total;
+            uint8_t *nb = realloc(tbuf, nc);
+            if (!nb) return 0;
+            tbuf = nb, tcap = nc;
+        }
+        buf = tbuf;
+    } else {
+        buf = malloc(total);
+        if (!buf) return 0;
+        heap = 1;
+    }
+    uint8_t *p = buf;
     put_u32(&p, (uint32_t)stage);
     memcpy(p, control, CONTROL_SIZE), p += CONTROL_SIZE;
     memcpy(p, &code_size, 8), p += 8;
@@ -1530,11 +1546,11 @@ static int build_code_hash(int stage, const uint8_t *control, const uint8_t *cod
     if (stage == GFX_STAGE_GS) {
         memcpy(p, "TKGS", 4), p += 4;
         int metadata = nvn_geometry_control_get(control, CONTROL_SIZE, code, code_size, NULL);
-        if (metadata < 0) return free(buf), 0;
+        if (metadata < 0) { if (heap) free(buf); return 0; }
         put_u32(&p, metadata ? GFX_GEOMETRY_PASSTHROUGH_VERSION : GFX_GEOMETRY_VERSION), put_u32(&p, geometry_input);
     }
     rt_sha256(buf, total, hash);
-    free(buf);
+    if (heap) free(buf);
     return 1;
 }
 

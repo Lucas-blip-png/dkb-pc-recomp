@@ -330,6 +330,11 @@ WEAK void vk_exec_op_draw(VkExec *ex, uint32_t op, const void *payload) {
     rt_fatal("vk: op %s is not replayed yet", nvn_op_name(op));
 }
 
+WEAK void vk_exec_draw_h_op_draw(VkExec *ex, uint32_t op, const void *payload) { vk_exec_op_draw(ex, op, payload); }
+WEAK int vk_exec_draw_h_merge(VkExec *ex, const op_hdr *const *ops, int n, int *draws) {
+    return vk_exec_draw_merge(ex, ops, n, draws);
+}
+
 WEAK void vk_exec_draw_slices_begin(int threads, int snap) { (void)threads, (void)snap; }
 WEAK void vk_exec_draw_slice_view(struct DrawCtx *c, int snap) { (void)c, (void)snap; }
 WEAK struct DrawCtx *vk_exec_draw_slice_ctx(int k) { return (void)k, NULL; }
@@ -1933,19 +1938,22 @@ static int par_no_split;   // DKB_REPLAY_PAR=check: the draws being compared sta
 static uint64_t split_ns, part_t0;
 static uint64_t n_parts, n_subs;
 
+static void split_init(void) {
+    if (split_n >= 0) return;
+    split_n = cfg_int("DKB_SPLIT_DRAWS");
+    if (split_n < 0) split_n = 0;
+    int us = cfg_int("DKB_SPLIT_US");
+    // With the replay recorded on several threads (DKB_REPLAY_THREADS above 1) the default is 300 us: in the
+    // hills region on eight threads, parts of at least 300 us gave 47-49 fps against 43-47 with 1000 us and 45-47
+    // with none, since the GPU starts sooner on the big passes the game waits for within the frame.
+    if (!cfg_is_set("DKB_SPLIT_US") && par_threads() > 1) us = 300;
+    split_ns = us > 0 ? (uint64_t)us * 1000 : 0;
+    rt_log("vk: replay command buffer split every %d draws between passes, parts of at least %d us%s", split_n,
+           us > 0 ? us : 0, split_n ? "" : " (off)");
+}
+
 static void maybe_split(VkExec *ex) {
-    if (split_n < 0) {
-        split_n = cfg_int("DKB_SPLIT_DRAWS");
-        if (split_n < 0) split_n = 0;
-        int us = cfg_int("DKB_SPLIT_US");
-        // With the replay recorded on several threads (DKB_REPLAY_THREADS above 1) the default is 300 us: in the
-        // hills region on eight threads, parts of at least 300 us gave 47-49 fps against 43-47 with 1000 us and 45-47
-        // with none, since the GPU starts sooner on the big passes the game waits for within the frame.
-        if (!cfg_is_set("DKB_SPLIT_US") && par_threads() > 1) us = 300;
-        split_ns = us > 0 ? (uint64_t)us * 1000 : 0;
-        rt_log("vk: replay command buffer split every %d draws between passes, parts of at least %d us%s", split_n,
-               us > 0 ? us : 0, split_n ? "" : " (off)");
-    }
+    if (split_n < 0) split_init();
     if (!split_n || ex->in_pass || split_draws < split_n || par_no_split) return;
     if (split_ns && kern_now_ns() - part_t0 < split_ns) return;   // split_draws stays: the next draw asks again
     if (!par_settle_ready(ex)) return;   // a held part goes first, once its slices are recorded; the next op asks again
@@ -3092,7 +3100,7 @@ static void par_op(VkExec *ex, uint32_t op, const void *a) {   // replay of one 
     case OP_COPY_STRIDE: case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL:
         state_op(ex, op, a);
         break;
-    default: vk_exec_op_draw(ex, op, a); break;
+    default: vk_exec_draw_h_op_draw(ex, op, a); break;
     }
 }
 
@@ -3342,7 +3350,7 @@ static void par_record(int i, ParPool *pp, VkExec *w, struct DrawCtx *dc) {
     const op_hdr **const ops = PC.ops;
     for (int k = PC.start[i], end = PC.end[i]; k < end; k++) {
         if (k + 4 < end) __builtin_prefetch(ops[k + 4], 0, 0);
-        int draws, used = merge && ops[k]->op == OP_DRAW_IDX ? vk_exec_draw_merge(w, ops + k, end - k, &draws) : 0;
+        int draws, used = merge && ops[k]->op == OP_DRAW_IDX ? vk_exec_draw_h_merge(w, ops + k, end - k, &draws) : 0;
         if (used) k += used - 1;   // the collection counted the run's draws (par_take)
         else par_op(w, ops[k]->op, nvn_op_payload(ops[k]));
     }
@@ -3401,7 +3409,9 @@ static int par_ready(int i) { return pss0[i] <= pw_prefix; }   // pw_lock
 static void par_slice_done(int i) {   // pw_lock
     __atomic_store_n(&pdone[i], 1, __ATOMIC_RELEASE);
     pw_done++;
-    while (pw_prefix < pw_next && pdone[pw_prefix]) pw_prefix++;
+    int p = pw_prefix;
+    while (p < pw_next && pdone[p]) p++;
+    if (p != pw_prefix) __atomic_store_n(&pw_prefix, p, __ATOMIC_RELEASE);
     plat_cond_broadcast(&pw_idle);   // the walk waits for slices (par_wait_range, vk_exec_held_wait), workers for a pass
 }
 
@@ -3660,10 +3670,8 @@ static void par_defer(VkExec *ex) {
     n_parts++, par_deferred++;
 }
 
-static int par_range_done(int s0, int s1) {
-    for (int i = s0; i < s1; i++)
-        if (!__atomic_load_n(&pdone[i], __ATOMIC_ACQUIRE)) return 0;
-    return 1;
+static inline int par_range_done(int s0, int s1) {
+    return s0 >= s1 || __atomic_load_n(&pw_prefix, __ATOMIC_ACQUIRE) >= s1;
 }
 
 int vk_exec_held_pending(void) {
@@ -3748,7 +3756,8 @@ static void par_room(VkExec *ex) {
     if (pd_n) return;
     if (par_unmerged) vk_exec_draw_slices_end(par_nworkers + 1), par_unmerged = 0;
     plat_mutex_lock(&pw_lock);
-    pw_pub = pw_next = pw_done = pw_prefix = 0;
+    pw_pub = pw_next = pw_done = 0;
+    __atomic_store_n(&pw_prefix, 0, __ATOMIC_RELEASE);
     plat_mutex_unlock(&pw_lock);
     PC.nslices = PC.nops = 0;
     rec_capture_reset();
@@ -3892,8 +3901,8 @@ static int merge_walk(VkExec *ex, const op_hdr **hp) {
     if (!used) return 0;
     vk_exec_frame.draws_seen += (uint64_t)draws, split_draws += draws, draws_total += draws;
     if (ex->in_pass) pass_draws += draws;
-    if (pd_n) par_settle_ready(ex);   // as walk does after every op, so a held part does not wait out the run
-    if (split_draws >= split_n) maybe_split(ex);
+    if (pd_n) par_settle_ready(ex);   // as walk does after work ops, so a held part does not wait out the run
+    if (!ex->in_pass && split_n > 0 && split_draws >= split_n) maybe_split(ex);
     *hp = nvn_op_next(ops[used - 1]);
     return 1;
 }
@@ -4041,8 +4050,13 @@ static inline int fe_halted(const VkExec *ex);   // DKB_FENCE_EARLY, below
 static const op_hdr *par_collect_walk(VkExec *ex, const op_hdr *h, int d0, int *resumed) {
     int depth = d0, nops = PC.nops;
     int slice_draws = PC.slice_draws, slice_size = PC.slice_size, draws = PC.draws;
+    const int draws0 = draws;
     uint8_t dlss_done = PC.dlss_done;
     const uint8_t inline_binds = PC.inline_binds;
+    const int dump_armed = vk_dump_armed;
+    const int par_ind = par_indirect();
+    const int objmv_on = vk_objmv_on;
+    const int scene_want = vk_scene_wanted();
     const op_hdr **const ops = PC.ops;
     const p_bind_vattr *last_vattr = NULL;
     const p_bind_vstream *last_vstream = NULL;
@@ -4092,25 +4106,31 @@ static const op_hdr *par_collect_walk(VkExec *ex, const op_hdr *h, int d0, int *
             }
             if (last_vattr) apply_vattr_inline(ex->pipe.vattr, last_vattr);
             if (last_vstream) apply_vstream_inline(ex->pipe.vstream, last_vstream);
+            {
+                int d_add = draws - draws0;
+                vk_exec_frame.draws_seen += (uint64_t)d_add;
+                draws_total += (uint64_t)d_add;
+                pass_draws += d_add;
+            }
             PC.nops = nops, PC.slice_draws = slice_draws, PC.slice_size = slice_size, PC.draws = draws;
             PC.dlss_done = dlss_done;
             if (ex == &X) walk_at = h, walk_depth = d0;
             *resumed = 0;
             return h;
         case OP_SET_RT:
-            if (nops < PAR_MAX_OPS && !vk_dump_armed && !memcmp(&ex->rt, a, sizeof ex->rt)) {
+            if (nops < PAR_MAX_OPS && !dump_armed && !memcmp(&ex->rt, a, sizeof ex->rt)) {
                 h = (const op_hdr *)((const uint8_t *)h + sz);
                 continue;
             }
             goto stop;
         case OP_WAIT_SYNC:
-            if (nops < PAR_MAX_OPS && !vk_dump_armed) {
+            if (nops < PAR_MAX_OPS && !dump_armed) {
                 h = (const op_hdr *)((const uint8_t *)h + sz);
                 continue;
             }
             goto stop;
         case OP_BIND_UBO:
-            if (__builtin_expect(nops == PAR_MAX_OPS || vk_dump_armed, 0)) goto stop;
+            if (__builtin_expect(nops == PAR_MAX_OPS || dump_armed, 0)) goto stop;
             if (__builtin_expect(inline_binds, 1)) {
                 const p_bind_buf *b = a;
                 if (__builtin_expect((unsigned)b->stage < 6u && (unsigned)b->index < 18u, 1)) {
@@ -4124,7 +4144,7 @@ static const op_hdr *par_collect_walk(VkExec *ex, const op_hdr *h, int d0, int *
             h = (const op_hdr *)((const uint8_t *)h + sz);
             continue;
         case OP_BIND_SSBO:
-            if (__builtin_expect(nops == PAR_MAX_OPS || vk_dump_armed, 0)) goto stop;
+            if (__builtin_expect(nops == PAR_MAX_OPS || dump_armed, 0)) goto stop;
             if (__builtin_expect(inline_binds, 1)) {
                 const p_bind_buf *b = a;
                 if (__builtin_expect((unsigned)b->stage < 6u && (unsigned)b->index < 16u, 1)) {
@@ -4140,7 +4160,7 @@ static const op_hdr *par_collect_walk(VkExec *ex, const op_hdr *h, int d0, int *
             h = (const op_hdr *)((const uint8_t *)h + sz);
             continue;
         case OP_BIND_TEX:
-            if (__builtin_expect(nops == PAR_MAX_OPS || vk_dump_armed, 0)) goto stop;
+            if (__builtin_expect(nops == PAR_MAX_OPS || dump_armed, 0)) goto stop;
             if (__builtin_expect(inline_binds, 1)) {
                 const p_bind_handles *b = a;
                 int st = b->stage, first = b->first, n = b->n;
@@ -4163,7 +4183,7 @@ static const op_hdr *par_collect_walk(VkExec *ex, const op_hdr *h, int d0, int *
             h = (const op_hdr *)((const uint8_t *)h + sz);
             continue;
         case OP_BIND_SAMP:
-            if (__builtin_expect(nops == PAR_MAX_OPS || vk_dump_armed, 0)) goto stop;
+            if (__builtin_expect(nops == PAR_MAX_OPS || dump_armed, 0)) goto stop;
             if (__builtin_expect(inline_binds, 1)) {
                 const p_bind_handles *b = a;
                 int st = b->stage, first = b->first, n = b->n;
@@ -4186,7 +4206,7 @@ static const op_hdr *par_collect_walk(VkExec *ex, const op_hdr *h, int d0, int *
             h = (const op_hdr *)((const uint8_t *)h + sz);
             continue;
         case OP_BIND_VBUF:
-            if (__builtin_expect(nops == PAR_MAX_OPS || vk_dump_armed, 0)) goto stop;
+            if (__builtin_expect(nops == PAR_MAX_OPS || dump_armed, 0)) goto stop;
             if (__builtin_expect(inline_binds, 1)) {
                 const p_bind_vbuf *b = a;
                 int first = b->first, n = b->n;
@@ -4207,7 +4227,7 @@ static const op_hdr *par_collect_walk(VkExec *ex, const op_hdr *h, int d0, int *
             h = (const op_hdr *)((const uint8_t *)h + sz);
             continue;
         case OP_BIND_PROGRAM:
-            if (__builtin_expect(nops == PAR_MAX_OPS || vk_dump_armed, 0)) goto stop;
+            if (__builtin_expect(nops == PAR_MAX_OPS || dump_armed, 0)) goto stop;
             if (__builtin_expect(inline_binds, 1)) {
                 const p_bind_program *b = a;
                 ex->prog = b->prog, ex->prog_stages = b->stages;
@@ -4218,7 +4238,7 @@ static const op_hdr *par_collect_walk(VkExec *ex, const op_hdr *h, int d0, int *
             h = (const op_hdr *)((const uint8_t *)h + sz);
             continue;
         case OP_BIND_STATE:
-            if (__builtin_expect(nops == PAR_MAX_OPS || vk_dump_armed, 0)) goto stop;
+            if (__builtin_expect(nops == PAR_MAX_OPS || dump_armed, 0)) goto stop;
             if (__builtin_expect(inline_binds, 1)) {
                 const p_bind_state *b = a;
                 blend_st bs;
@@ -4242,7 +4262,7 @@ static const op_hdr *par_collect_walk(VkExec *ex, const op_hdr *h, int d0, int *
             h = (const op_hdr *)((const uint8_t *)h + sz);
             continue;
         case OP_BIND_VATTR:
-            if (__builtin_expect(nops == PAR_MAX_OPS || vk_dump_armed, 0)) goto stop;
+            if (__builtin_expect(nops == PAR_MAX_OPS || dump_armed, 0)) goto stop;
             if (__builtin_expect(inline_binds, 1)) {
                 const p_bind_vattr *b = a;
                 if (__builtin_expect((unsigned)b->first <= 16u && (unsigned)b->n <= 16u - (unsigned)b->first, 1))
@@ -4254,7 +4274,7 @@ static const op_hdr *par_collect_walk(VkExec *ex, const op_hdr *h, int d0, int *
             h = (const op_hdr *)((const uint8_t *)h + sz);
             continue;
         case OP_BIND_VSTREAM:
-            if (__builtin_expect(nops == PAR_MAX_OPS || vk_dump_armed, 0)) goto stop;
+            if (__builtin_expect(nops == PAR_MAX_OPS || dump_armed, 0)) goto stop;
             if (__builtin_expect(inline_binds, 1)) {
                 const p_bind_vstream *b = a;
                 if (__builtin_expect((unsigned)b->first <= 16u && (unsigned)b->n <= 16u - (unsigned)b->first, 1))
@@ -4266,7 +4286,7 @@ static const op_hdr *par_collect_walk(VkExec *ex, const op_hdr *h, int d0, int *
             h = (const op_hdr *)((const uint8_t *)h + sz);
             continue;
         case OP_BIND_IMG: case OP_PUSH_CONST:
-            if (__builtin_expect(nops == PAR_MAX_OPS || vk_dump_armed, 0)) goto stop;
+            if (__builtin_expect(nops == PAR_MAX_OPS || dump_armed, 0)) goto stop;
             if (__builtin_expect(inline_binds, 1)) par_bind_op(ex, op, a);
             else vk_exec_op_draw(ex, op, a);
             ops[nops++] = h;
@@ -4275,13 +4295,13 @@ static const op_hdr *par_collect_walk(VkExec *ex, const op_hdr *h, int d0, int *
         case OP_VIEWPORTS: case OP_SCISSOR: case OP_DEPTH_RANGE: case OP_STENCIL: case OP_POLY_OFFSET:
         case OP_BLEND_COLOR: case OP_DEPTH_CLAMP: case OP_RASTER_DISCARD: case OP_PRIM_RESTART:
         case OP_COPY_STRIDE: case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL:
-            if (__builtin_expect(nops == PAR_MAX_OPS || vk_dump_armed, 0)) goto stop;
+            if (__builtin_expect(nops == PAR_MAX_OPS || dump_armed, 0)) goto stop;
             state_op(ex, op, a);
             ops[nops++] = h;
             h = (const op_hdr *)((const uint8_t *)h + sz);
             continue;
         case OP_DRAW: case OP_DRAW_IDX: case OP_DRAW_IDX_IND:
-            if (__builtin_expect(nops == PAR_MAX_OPS || vk_dump_armed || (op == OP_DRAW_IDX_IND && !par_indirect()), 0)) goto stop;
+            if (__builtin_expect(nops == PAR_MAX_OPS || dump_armed || (op == OP_DRAW_IDX_IND && !par_ind), 0)) goto stop;
             if (__builtin_expect(PC.fbchk, 0)) {
                 PC.draws = draws;   // par_fb_check reads it
                 if (par_fb_check(ex)) goto stop;
@@ -4305,11 +4325,9 @@ static const op_hdr *par_collect_walk(VkExec *ex, const op_hdr *h, int d0, int *
             }
             if (__builtin_expect(PC.fbchk, 0) && PC.fbd != PC.fball) PC.fbd |= vk_exec_draw_fb_writes(ex, PC.fball & ~PC.fbd);
             slice_draws++, draws++;
-            vk_exec_frame.draws_seen++;
-            draws_total++, pass_draws++;
-            if (__builtin_expect(!dlss_done && ex->depth.image && vk_scene_wanted(), 0))
+            if (__builtin_expect(!dlss_done && scene_want && ex->depth.image, 0))
                 dlss_done = (uint8_t)vk_dlss_scene_draw(ex);
-            if (__builtin_expect(vk_objmv_on, 0)) {   // as in par_take
+            if (__builtin_expect(objmv_on, 0)) {   // as in par_take
                 // The motion pass reads the draw's vertex attributes (vk_objmv.c geo_note, skin_note): the binds held
                 // back above are made now rather than at the slice's end, which leaves ex the same afterwards. Only for
                 // a draw the store notes (vk_objmv_live: a temporal upscaler takes the vectors): it reads sub_live, the
@@ -4332,6 +4350,12 @@ static const op_hdr *par_collect_walk(VkExec *ex, const op_hdr *h, int d0, int *
 stop:
     if (last_vattr) apply_vattr_inline(ex->pipe.vattr, last_vattr);
     if (last_vstream) apply_vstream_inline(ex->pipe.vstream, last_vstream);
+    {
+        int d_add = draws - draws0;
+        vk_exec_frame.draws_seen += (uint64_t)d_add;
+        draws_total += (uint64_t)d_add;
+        pass_draws += d_add;
+    }
     PC.nops = nops, PC.slice_draws = slice_draws, PC.slice_size = slice_size, PC.draws = draws;
     PC.dlss_done = dlss_done;
     par_end_op[h->op]++;
@@ -4352,7 +4376,7 @@ stop:
         walk(ex, h, depth);
         if (fe_halted(ex)) break;   // DKB_FENCE_EARLY: the walk stopped before the upscaler; the rest is the tail's
         if (pd_n) par_settle_ready(ex);
-        if (split_draws >= split_n) maybe_split(ex);
+        if (!ex->in_pass && split_n > 0 && split_draws >= split_n) maybe_split(ex);
         h = ret[--depth];
     }
     *resumed = 1;
@@ -4495,6 +4519,7 @@ static void walk(VkExec *ex, const op_hdr *h, int depth) {
                 vk_sync_mark(ex->cb, 2 | (h->op == OP_DISPATCH || h->op == OP_DISPATCH_IND ? 251 : (uint64_t)h->op) << 2);
             default: break;
             }
+        int work_op = 0;
         switch (h->op) {
         case OP_END: return;
         case OP_BEGIN: break;
@@ -4505,12 +4530,13 @@ static void walk(VkExec *ex, const op_hdr *h, int depth) {
             walk(ex, nvn_op_first(((const p_jump *)a)->target), depth + 1);
             if (fe_halted(ex)) return;   // DKB_FENCE_EARLY: stopped inside the call
             break;
-        case OP_SET_RT: set_rt(ex, a); break;
-        case OP_CLEAR_COLOR: clear_color(ex, a); break;
-        case OP_CLEAR_DS: clear_ds(ex, a); break;
-        case OP_BARRIER: vk_exec_barrier_cs(ex), ex->game_barrier = 1; break;   // between dispatches, a compute barrier
+        case OP_SET_RT: set_rt(ex, a); work_op = 1; break;
+        case OP_CLEAR_COLOR: clear_color(ex, a); work_op = 1; break;
+        case OP_CLEAR_DS: clear_ds(ex, a); work_op = 1; break;
+        case OP_BARRIER: vk_exec_barrier_cs(ex), ex->game_barrier = 1; work_op = 1; break;   // between dispatches, a compute barrier
         case OP_WAIT_SYNC: break;   // submit preparation waited before any replay/snapshot; source may be gone
         case OP_DRAW: case OP_DRAW_IDX: case OP_DISPATCH: case OP_UPDATE_UB: case OP_DRAW_IDX_IND: case OP_DISPATCH_IND:
+            work_op = 1;
             if ((VK_EYE_RIGHT || (pass_rates_init(), pass_rates.on)) && h->op != OP_DISPATCH && h->op != OP_DISPATCH_IND && h->op != OP_UPDATE_UB) {
                 resolve_rt(ex);
                 if (ex->skip_shadow) break;   // a pass left out this frame: its draws are not counted or recorded
@@ -4534,6 +4560,7 @@ static void walk(VkExec *ex, const op_hdr *h, int depth) {
             // fall through
         case OP_SIGNAL_EVENT: case OP_REPORT_COUNTER: case OP_RESET_COUNTER: case OP_RENDER_ENABLE: case OP_RENDER_COND:
         case OP_CLEAR_BUF:
+            work_op = 1;
             // DKB_FENCE_EARLY: in the tail, an op whose result the guest can see (a buffer written, a report, an event, a
             // render condition read from guest memory) makes it dirty; image copies and clears are left to
             // gpu_written_entry (mirrored storage), buffer-to-image copies read through the shadow guard.
@@ -4554,9 +4581,11 @@ static void walk(VkExec *ex, const op_hdr *h, int depth) {
         }
         if ((h->op == OP_DRAW || h->op == OP_DRAW_IDX || h->op == OP_DRAW_IDX_IND) && ex->in_pass) pass_draws++;
         // A held part goes to the queue as soon as its slices are recorded, not only at the next sliced pass or split:
-        // the GPU waits for it meanwhile.
-        if (pd_n) par_settle_ready(ex);
-        if (split_draws >= split_n) maybe_split(ex);
+        // the GPU waits for it meanwhile. Checked on work/pass-end/barrier ops, not every bind or state op.
+        if (work_op) {
+            if (pd_n) par_settle_ready(ex);
+            if (!ex->in_pass && (split_n < 0 || (split_n > 0 && split_draws >= split_n))) maybe_split(ex);
+        }
         h = nvn_op_next(h);
     }
 }

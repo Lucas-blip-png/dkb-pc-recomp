@@ -251,6 +251,15 @@ static void *rec(cmd_t *o, uint32_t op, size_t payload) {
     else if (op == OP_SET_TEX_POOL) rec_track_set_scan(o, COPY_SCAN_CS_BIND);
     return p + 8;
 }
+// An unzeroed payload of one record: caller writes every payload byte; only 0..7 tail alignment bytes are zeroed.
+static void *rec_raw(cmd_t *o, uint32_t op, size_t payload) {
+    uint32_t sz = (uint32_t)((8 + payload + 7) & ~(size_t)7);
+    uint8_t *p = cmd_alloc(o, sz);
+    put_hdr(p, op, sz);
+    size_t tail = (size_t)sz - (8 + payload);
+    if (tail) memset(p + 8 + payload, 0, tail);
+    return p + 8;
+}
 #define REC(o, OP, T) ((T *)rec((o), (OP), sizeof(T)))
 // Array-carrying binds take the prefix fields plus n elements; the replay reads only the first n.
 #define RECN(o, OP, T, ARR, N) ((T *)rec((o), (OP), offsetof(T, ARR) + sizeof(((T *)0)->ARR[0]) * (size_t)(N)))
@@ -551,9 +560,11 @@ struct rec_track {
     size_t nubos, cubos;
     copy_prefix **callees;
     uint32_t ncallees, cap_callees;
+    uint32_t *def_offs;
+    uint32_t ndef, cap_def;
     const copy_prefix *last_cp;
     uint16_t flags, depth;
-    uint8_t valid, ubo_ok, deferred, seen_on;
+    uint8_t valid, ubo_ok, deferred, seen_on, def_ok;
     uint32_t gen;
     uint32_t seen_gen[1u << UBO_SEEN_BITS];
     nvn_range seen[1u << UBO_SEEN_BITS];
@@ -569,6 +580,7 @@ static void rec_track_free(rec_track *tr) {
     if (!tr) return;
     free(tr->ubos);
     free(tr->callees);
+    free(tr->def_offs);
     free(tr);
 }
 
@@ -579,6 +591,7 @@ static void rec_track_begin(cmd_t *o) {
     if (!tr) tr = pf->u.track = rec_track_new();
     tr->nubos = 0;
     tr->ncallees = 0;
+    tr->ndef = 0;
     tr->last_cp = NULL;
     tr->flags = 0;
     tr->depth = 0;
@@ -586,6 +599,7 @@ static void rec_track_begin(cmd_t *o) {
     tr->ubo_ok = (uint8_t)(ubo_lists_cached() ? 1u | (ubo_obj_cached() ? TRACK_UBO_OBJ : 0u) : 0u);
     tr->deferred = 0;
     tr->seen_on = 0;
+    tr->def_ok = 1;
 }
 
 static inline rec_track *rec_track_of(const cmd_t *o) {
@@ -750,6 +764,45 @@ static inline void track_compose_ubo(rec_track *tr, const copy_prefix *cp) {
         return;
     }
     for (uint64_t j = 0; j < cl->n; j++) track_ubo_add(tr, cl->r[j]);
+}
+
+static inline void track_def_add(rec_track *tr, size_t off) {
+    tr->deferred = 1;
+    if (!tr->def_ok) return;
+    if (off > UINT32_MAX) {
+        tr->def_ok = 0;
+        return;
+    }
+    if (tr->ndef == tr->cap_def) {
+        uint32_t c = tr->cap_def ? tr->cap_def * 2 : 32;
+        uint32_t *v = realloc(tr->def_offs, c * sizeof *v);
+        if (!v) rt_fatal("nvn: out of memory (deferred record offsets)");
+        tr->def_offs = v, tr->cap_def = c;
+    }
+    tr->def_offs[tr->ndef++] = (uint32_t)off;
+}
+
+static void track_def_inline(rec_track *tr, const copy_prefix *pf, size_t base) {
+    if (pf->deferred == 1) return;
+    if (pf->deferred == 2) {
+        tr->deferred = 1;
+        if (!tr->def_ok) return;
+        const def_off_list *dl = pf->def_list;
+        if (!dl) {
+            tr->def_ok = 0;
+            return;
+        }
+        for (uint32_t j = 0; j < dl->n; j++) {
+            size_t off = base + (size_t)dl->offs[j] - 8;
+            if (off > UINT32_MAX) {
+                tr->def_ok = 0;
+                return;
+            }
+            track_def_add(tr, off);
+        }
+    } else {
+        tr->def_ok = 0;
+    }
 }
 
 // Appends normalized range r to the recording thread's scratch buffer. Small leaf recordings stay under UBO_SEEN_MIN
@@ -1369,8 +1422,15 @@ static uint8_t *take_recording(cmd_t *o) {
         }
         uint64_t block = pf->block;
         uint32_t nc = tr->ncallees;
+        def_off_list *dl = NULL;
+        if (tr->deferred && tr->ndef && tr->def_ok && cmd_rec_fast()) {
+            dl = malloc(sizeof *dl + (size_t)tr->ndef * sizeof *dl->offs);
+            if (!dl) rt_fatal("nvn: out of memory (deferred record list of %u)", tr->ndef);
+            dl->n = tr->ndef;
+            memcpy(dl->offs, tr->def_offs, (size_t)tr->ndef * sizeof *dl->offs);
+        }
         *pf = (copy_prefix){COPY_MAGIC, n, 0, 0, call_ref() ? (uint64_t)(tr->deferred ? 2 : 1) : 0, block, 0,
-                            (uint16_t)((tr->flags & (COPY_CALLS | COPY_WAITS | COPY_SCAN_ALL)) | COPY_CALLEES), tr->depth, NULL, NULL,
+                            (uint16_t)((tr->flags & (COPY_CALLS | COPY_WAITS | COPY_SCAN_ALL)) | COPY_CALLEES), tr->depth, NULL, dl,
                             nc, 0, {NULL}, {{0}}};
         if (nc <= 4) {
             if (nc) memcpy(pf->u.callee_inl, tr->callees, nc * sizeof *pf->u.callee_inl);
@@ -1958,7 +2018,7 @@ static void inline_recording(cmd_t *o, uint64_t handle, const char *what) {
             }
             if (tr) {
                 tr->flags |= (uint16_t)(pf->flags & (COPY_WAITS | COPY_SCAN_ALL));
-                if (pf->deferred == 2) tr->deferred = 1;
+                if (pf->deferred == 2) track_def_inline(tr, pf, (size_t)(o->cur - o->seg));
                 else if (pf->deferred == 0) tr->valid = 0;
                 if (tr->valid) track_compose_ubo(tr, pf);
             }
@@ -1979,6 +2039,7 @@ static void inline_recording(cmd_t *o, uint64_t handle, const char *what) {
     if (tr) {
         const copy_prefix *pf = (const copy_prefix *)(uintptr_t)handle - 1;
         tr->flags |= (uint16_t)(pf->flags & (COPY_WAITS | COPY_SCAN_ALL));
+        track_def_inline(tr, pf, (size_t)(o->cur - o->seg));
         track_compose_ubo(tr, pf);
     }
     o->cur += body;
@@ -2071,7 +2132,7 @@ static void call_commands_fast(cmd_t *o, const uint64_t *h, int n, const char *w
                     }
                     if (tr) {
                         tr->flags |= (uint16_t)(pf->flags & (COPY_WAITS | COPY_SCAN_ALL));
-                        if (pf->deferred == 2) tr->deferred = 1;
+                        if (pf->deferred == 2) track_def_inline(tr, pf, (size_t)(o->cur - o->seg));
                         else if (pf->deferred == 0) tr->valid = 0, tr = NULL;
                         if (tr) track_compose_ubo(tr, pf);
                     }
@@ -2160,7 +2221,7 @@ static void call_commands_sharded(cmd_t *o, const uint64_t *h, int n, const char
                 }
                 if (tr) {
                     tr->flags |= (uint16_t)(pf->flags & (COPY_WAITS | COPY_SCAN_ALL));
-                    if (pf->deferred == 2) tr->deferred = 1;
+                    if (pf->deferred == 2) track_def_inline(tr, pf, (size_t)(o->cur - o->seg));
                     else if (pf->deferred == 0) tr->valid = 0, tr = NULL;
                     if (tr) track_compose_ubo(tr, pf);
                 }
@@ -2234,7 +2295,7 @@ NVN_API(nvnCommandBufferUpdateUniformBuffer) {
     uint64_t dst = arg_x(c, 1) + arg_x(c, 3), n = arg_x(c, 4);
     const void *data = arg_p(c, 5);
     if (n > (16u << 20)) rt_fatal("nvn: UpdateUniformBuffer of %#llx bytes", (unsigned long long)n);
-    p_update_ub *r = rec(cmd_of(c), OP_UPDATE_UB, offsetof(p_update_ub, data) + n);
+    p_update_ub *r = rec_raw(cmd_of(c), OP_UPDATE_UB, offsetof(p_update_ub, data) + n);
     r->dst = dst;
     r->size = n;
     memcpy(r->data, data, n);
@@ -2280,7 +2341,7 @@ static void set_viewports(cmd_t *o, int first, int n, const float *v) {
         rt_log("nvn: SetViewports first %d n %d", first, n);
         return;
     }
-    p_viewports *r = REC(o, OP_VIEWPORTS, p_viewports);
+    p_viewports *r = RECN(o, OP_VIEWPORTS, p_viewports, v, n);
     r->first = first;
     r->n = n;
     for (int i = 0; i < n; i++) memcpy(r->v[i], v + 4 * i, 16);
@@ -2475,7 +2536,7 @@ static void push_constants(const Cpu *c, int compute, int deferred) {
     if (!deferred) memcpy(r->w, arg_p(c, 4), n * 4);
     else if (r->src) {
         rec_track *tr = rec_track_of(o);
-        if (tr) tr->deferred = 1;
+        if (tr) track_def_add(tr, (size_t)((uint8_t *)r - 8 - o->seg));
     }
     hw_fix(o, 4 * ((size_t)n + 2));   // method header, selector or macro parameter, n words
 }
@@ -2497,7 +2558,7 @@ static void bind_handles(cmd_t *o, uint32_t op, int st, int first, int n, const 
     memcpy(r->h, h, 8 * (size_t)n);
     if (r->src) {
         rec_track *tr = rec_track_of(o);
-        if (tr) tr->deferred = 1;
+        if (tr) track_def_add(tr, (size_t)((uint8_t *)r - 8 - o->seg));
     }
     if (st == NVN_SHADER_STAGE_COMPUTE &&
         ((op == OP_BIND_TEX && first <= 0 && first + n > 0) || (op == OP_BIND_IMG && first <= 1 && first + n > 1)))

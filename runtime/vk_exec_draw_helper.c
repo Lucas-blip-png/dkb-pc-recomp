@@ -3,6 +3,7 @@
 // copy on draw_main, which it addresses directly. vk_exec_draw.c (the head of the file) lists what the copies share
 // and how the replay thread's entry points pass a helper's VkExec on to this copy's (vk_exec_draw_h_*).
 #define VK_EXEC_DRAW_HELPER 1
+#define VK_REC_DIRECT 1
 // What only the replay thread runs is still compiled here (the stand-in setup, the depth twins of dispatches): unused.
 #pragma GCC diagnostic ignored "-Wunused-function"
 #pragma GCC diagnostic ignored "-Wunused-variable"

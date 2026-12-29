@@ -232,6 +232,7 @@ _Thread_local int vk_spec_here;
 int vk_eye;   // one view: stereoscopic 3D is off (vk_stereo.h)
 uint64_t vk_sync_fence_done(void) { return mock_done_fence; }
 int vk_mem_kept_overlaps(uint64_t addr, uint64_t size) { (void)addr; (void)size; return 0; }
+int vk_mem_kept_overlaps_pool(void *pool, uint64_t addr, uint64_t size) { (void)pool; return vk_mem_kept_overlaps(addr, size); }
 void vk_completion_add(uint64_t fence, void (*fn)(void *), void *arg) {
     (void)fence;
     last_comp_fn = fn;

@@ -224,6 +224,26 @@ static void pcache_fetch_end(void) {
 static Layout *layouts[LAYOUT_BUCKETS];
 static Pipe *pipes[PIPE_BUCKETS];
 
+typedef struct {                       // normalized: zero where the state is dynamic or unused
+    const GfxShader *vs, *fs, *gs;
+    uint32_t color[8], depth, stencil; // VkFormat
+    uint8_t n_color, samples, topo_class, minus_w;
+    uint8_t clamp, poly_mode, a2c, logic_op;   // logic_op: VkLogicOp + 1 when enabled
+    uint8_t blend_en, dsb, fbl, alpha;  // dsb: an enabled target blends with a SRC1 factor; fbl: VkPipeState.feedback;
+                                       // alpha: NVN_ALPHA_FUNC_* of an alpha test (spirv_alpha_test), else 0
+    uint32_t wmask;
+    uint8_t indep;                     // P.indep when built: the probe draws through both layouts
+    uint8_t geometry_input, pad2[2];
+    float alpha_ref;                   // 0 without an alpha test
+    uint8_t blend[8][6];               // src, dst, op, src alpha, dst alpha, alpha op (VkBlendFactor / VkBlendOp)
+    // Vertex-input tail: always zero when P.dyn_vi is true; omitted from gkey_fill/hash/compare via gkey_size().
+    uint32_t attr_fmt[32], attr_off[32];
+    uint8_t attr_bind[32];
+    uint8_t rate[17];                  // per binding: 0 unused, 1 vertex, 2 instance
+} GKey;
+
+static inline size_t gkey_size(void) { return P.dyn_vi ? offsetof(GKey, attr_fmt) : sizeof(GKey); }
+
 static uint64_t fnv(uint64_t h, const void *p, size_t n) {
     const uint8_t *b = p;
     for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 0x100000001b3ull;
@@ -232,8 +252,12 @@ static uint64_t fnv(uint64_t h, const void *p, size_t n) {
 #define FNV0 0xcbf29ce484222325ull
 
 // Hash of a pipeline table key, 8 bytes per step: a draw hashes its whole GKey, and byte-wise FNV over it cost more
-// than the lookup. Only the in-memory table uses it; the key file keeps fnv.
-static uint64_t key_hash(const void *k, size_t n) { return nvn_hm_hash(k, (uint32_t)n); }
+// than the lookup. Only the in-memory table uses it; the key file keeps fnv. When P.dyn_vi is true, skip the
+// always-zero vertex-input tail of GKey.
+static uint64_t key_hash(const void *k, size_t n) {
+    if (n == sizeof(GKey) && P.dyn_vi) n = offsetof(GKey, attr_fmt);
+    return nvn_hm_hash(k, (uint32_t)n);
+}
 
 // The cache file lives next to dkb.exe, so every build dir (the main build and each private fork) has its own:
 // forks that shared build\v121's cache broke each other's runs (2026-10-22).
@@ -1626,6 +1650,7 @@ static uint32_t vs_outs(const GfxShader *vs, const GfxShader *fs, GfxShaderIo io
 // ---- pipeline cache table
 
 static Pipe *pipe_find(const void *key, size_t size, uint64_t h) {
+    if (size == sizeof(GKey) && P.dyn_vi) size = offsetof(GKey, attr_fmt);
     for (Pipe *p = pipes[h % PIPE_BUCKETS]; p; p = p->next)
         if (p->hash == h && p->key_size == size && !memcmp(p->key, key, size)) return p;
     return NULL;
@@ -1657,23 +1682,6 @@ static Pipe *pipe_add(const void *key, size_t size, uint64_t h, VkPipeline pipel
 }
 
 // ---- graphics pipelines
-
-typedef struct {                       // normalized: zero where the state is dynamic or unused
-    const GfxShader *vs, *fs, *gs;
-    uint32_t color[8], depth, stencil; // VkFormat
-    uint8_t n_color, samples, topo_class, minus_w;
-    uint8_t clamp, poly_mode, a2c, logic_op;   // logic_op: VkLogicOp + 1 when enabled
-    uint8_t blend_en, dsb, fbl, alpha;  // dsb: an enabled target blends with a SRC1 factor; fbl: VkPipeState.feedback;
-                                       // alpha: NVN_ALPHA_FUNC_* of an alpha test (spirv_alpha_test), else 0
-    uint32_t wmask;
-    uint8_t blend[8][6];               // src, dst, op, src alpha, dst alpha, alpha op (VkBlendFactor / VkBlendOp)
-    uint32_t attr_fmt[32], attr_off[32];
-    uint8_t attr_bind[32];
-    uint8_t rate[17];                  // per binding: 0 unused, 1 vertex, 2 instance
-    uint8_t indep;                     // P.indep when built: the probe draws through both layouts
-    uint8_t geometry_input, pad2;
-    float alpha_ref;                   // 0 without an alpha test
-} GKey;
 
 static int blendable(VkFormat f) {
     return f != VK_FORMAT_UNDEFINED && (format_features(f, 1) & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT);
@@ -1741,7 +1749,7 @@ static float alpha_ref_step(float ref) {
 }
 
 static void gkey_fill(const VkPipeState *s, GKey *k) {
-    memset(k, 0, sizeof *k);
+    memset(k, 0, gkey_size());
     k->vs = s->vs, k->fs = s->fs, k->gs = s->gs;
     k->indep = s->gs ? 0 : (uint8_t)P.indep;
     k->geometry_input = s->gs ? vk_geometry_input(s->prim) : 0;
@@ -2273,8 +2281,10 @@ static void libs_destroy(void) {
 static void lib_keys(const VkPipeState *s, const GKey *k, ViKey *v, PrKey *pk, FsKey *fk, FoKey *ok) {
     memset(v, 0, sizeof *v);
     v->kind = LIB_VI, v->topo_class = k->topo_class;
-    memcpy(v->attr_fmt, k->attr_fmt, sizeof v->attr_fmt), memcpy(v->attr_off, k->attr_off, sizeof v->attr_off);
-    memcpy(v->attr_bind, k->attr_bind, sizeof v->attr_bind), memcpy(v->rate, k->rate, sizeof v->rate);
+    if (!P.dyn_vi) {
+        memcpy(v->attr_fmt, k->attr_fmt, sizeof v->attr_fmt), memcpy(v->attr_off, k->attr_off, sizeof v->attr_off);
+        memcpy(v->attr_bind, k->attr_bind, sizeof v->attr_bind), memcpy(v->rate, k->rate, sizeof v->rate);
+    }
     memset(pk, 0, sizeof *pk);
     GfxShaderIo fin[32];
     pk->kind = LIB_PR, pk->vs = s->vs, pk->clamp = k->clamp, pk->poly_mode = k->poly_mode, pk->minus_w = k->minus_w;
@@ -2723,7 +2733,8 @@ static Pipe *pipe_miss(const VkPipeState *s, const GKey *k, uint64_t h, int mode
     VkPipeline pipe = VK_NULL_HANDLE;
     Job *j = NULL;
     if (!why && mode && workers_start() && (j = calloc(1, sizeof *j))) {
-        *j = (Job){.l = l, .fs_off = fs_off, .low = mode == 2, .prebuild = mode == 2, .worker = -1, .s = *s, .k = *k};
+        *j = (Job){.l = l, .fs_off = fs_off, .low = mode == 2, .prebuild = mode == 2, .worker = -1, .s = *s};
+        memcpy(&j->k, k, gkey_size());
     } else if (!why && !(pipe = create_graphics(s, k, l, fs_off))) {
         why = "pipeline creation failed";
     }
@@ -2734,7 +2745,7 @@ static Pipe *pipe_miss(const VkPipeState *s, const GKey *k, uint64_t h, int mode
         P.stats.graphics++;
         if (mode != 2 && !P.guessing) keys_note(s);
     }
-    Pipe *p = pipe_add(k, sizeof *k, h, pipe, l, l ? &B : NULL, VK_PIPELINE_BIND_POINT_GRAPHICS, gfx_shader_inputs(s->vs, NULL));
+    Pipe *p = pipe_add(k, gkey_size(), h, pipe, l, l ? &B : NULL, VK_PIPELINE_BIND_POINT_GRAPHICS, gfx_shader_inputs(s->vs, NULL));
     if (p && P.guessing) p->guess = 1, P.g.la_queued++;
     if (!j || !p) {
         free(j);
@@ -2827,7 +2838,8 @@ static void lib_wait(const VkPipeState *s, const GKey *k, Layout *l, double end)
             free(j);
             return;
         }
-        *j = (LibJob){.b = b[i], .kind = i ? LIB_FS : LIB_PR, .l = l, .s = *s, .k = *k};
+        *j = (LibJob){.b = b[i], .kind = i ? LIB_FS : LIB_PR, .l = l, .s = *s};
+        memcpy(&j->k, k, gkey_size());
         b[i]->job = j;
         if (U.tail) U.tail->next = j;
         else U.head = j;
@@ -3106,12 +3118,13 @@ void vk_pipeline_prewarm(void) {
         memcpy(&s, r[i].state, sizeof r[i].state);
         s.vs = vs, s.fs = fs;
         GKey k;
+        size_t ksz = gkey_size();
         gkey_fill(&s, &k);
         pr_hist[(k.clamp & 1) | (k.poly_mode & 3) << 1 | (k.minus_w & 1) << 3]++;
         fs_hist[k.samples >= 8 ? 3 : k.samples >= 4 ? 2 : k.samples >= 2 ? 1 : 0]++;
-        uint64_t h = key_hash(&k, sizeof k);
+        uint64_t h = key_hash(&k, ksz);
         int q = 0;
-        if (pipe_find(&k, sizeof k, h)) known++;
+        if (pipe_find(&k, ksz, h)) known++;
         else pipe_miss(&s, &k, h, 2, &q), queued += (uint32_t)q;
     }
     K.loading = 0;
@@ -3271,8 +3284,19 @@ VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info) {
     if (!cs || !ensure_init()) return VK_NULL_HANDLE;
     struct { const GfxShader *cs; uint32_t compute; } k = {cs, 1};
     uint64_t h = key_hash(&k, sizeof k);
-    plat_mutex_lock(&P.lock);
+    plat_mutex_lock_shared(&P.lock);
     Pipe *p = pipe_find(&k, sizeof k, h);
+    if (p) {
+        __atomic_fetch_add(&P.stats.hits, 1, __ATOMIC_RELAXED);
+        VkPipeline pipe = p->info.pipeline;
+        const VkPipeInfo *pi = &p->info;
+        plat_mutex_unlock_shared(&P.lock);
+        if (info) *info = pi;
+        return pipe;
+    }
+    plat_mutex_unlock_shared(&P.lock);
+    plat_mutex_lock(&P.lock);
+    p = pipe_find(&k, sizeof k, h);
     if (p) {
         __atomic_fetch_add(&P.stats.hits, 1, __ATOMIC_RELAXED);
     } else {
