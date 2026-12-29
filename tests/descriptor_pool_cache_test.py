@@ -157,6 +157,7 @@ static const RsList *rs_list(const VkExec *ex,const VkPipeInfo *info) {
         'static uint8_t type_of_handle(', 'static int in_fbl(', 'static SubRange sub_of(',
         'static uint32_t attached_as(', 'static void descriptor_state(VkExec *ex) {', 'static void answers_for(',
         'static SubRange sampled_sub(', 'static uint32_t feedback_scan(', 'static void tex_info_lookup(',
+        'static inline uint8_t clamp32(', 'static inline int eq_u64_hi(',
         'static void memo_key(', 'static int memo_match(', 'static int bind_sig(')]
     # These are the exact production replay cases, not a replacement pool setter. Only the cases that set a pool:
     # vk_exec.c par_run_op lists both ops on one line among others, which says only that they may join a run.
@@ -186,6 +187,7 @@ int main(void) {
     static VkExec ex; prog_t prog={.serial=17}; VkPipeInfo info={0};
     ex.draw=&ctx;
     ex.prog=&prog; ex.tex[NVN_STAGE_FS][0]=HANDLE; ex.img[NVN_STAGE_FS][0]=HANDLE;
+    ex.tex_hi[NVN_STAGE_FS]=ex.img_hi[NVN_STAGE_FS]=1;   // one past the highest slot bound, as OP_BIND_TEX keeps it
     ex.pass_ncolor=2;
     ex.color[0]=(VkExecTarget){.image=images[0].image,.layers=1};
     ex.color[1]=(VkExecTarget){.image=images[1].image,.layers=1};
@@ -195,6 +197,7 @@ int main(void) {
     expect(&ex,GFX_TEX_1D,101,303,1);
     GfxShaderAnswers vertex;
     ex.tex[NVN_STAGE_VS][0]=HANDLE; ex.img[NVN_STAGE_VS][0]=HANDLE;
+    ex.tex_hi[NVN_STAGE_VS]=ex.img_hi[NVN_STAGE_VS]=1;
     answers_for(&ex,NVN_STAGE_VS,NULL,1,&vertex);
     CHECK(vertex.tex_type[0]==GFX_TEX_1D && vertex.img_type[0]==GFX_TEX_1D,"vertex stage warms its independent texture-type cache");
     unsigned lookups=lookup_count,builds=full_count;
@@ -203,6 +206,13 @@ int main(void) {
     CHECK(!bind_sig(&ex,&info) && bind_sig(&ex,&info),"graphics signature warms then reuses unchanged inputs");
     memo_key(&ex,7,&ctx.SM.k); ctx.SM.valid=1;
     CHECK(memo_match(&ex,7,&ctx.SM.k),"shader memo reuses unchanged table state");
+    // Only the slots below the marks are kept: one bound above them counts, an empty one above them does not.
+    ex.tex_hi[NVN_STAGE_FS]=6; ex.tex_serial++;
+    CHECK(memo_match(&ex,7,&ctx.SM.k),"a higher mark over empty slots keeps the shader memo");
+    ex.tex[NVN_STAGE_FS][5]=HANDLE; ex.tex_serial++;
+    CHECK(!memo_match(&ex,7,&ctx.SM.k),"a handle bound above the recorded slots invalidates the shader memo");
+    ex.tex[NVN_STAGE_FS][5]=0; ex.tex_serial++;
+    CHECK(memo_match(&ex,7,&ctx.SM.k),"the shader memo matches again without it");
 
     select_table(&ex,OP_SET_TEX_POOL,table_b);
     CHECK(!memo_match(&ex,7,&ctx.SM.k),"table B invalidates shader memo despite unchanged numeric handles");

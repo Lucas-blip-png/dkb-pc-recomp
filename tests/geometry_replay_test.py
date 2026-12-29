@@ -61,6 +61,15 @@ const GfxShader *gfx_shader_get_async(int stage,const uint8_t *ctl,const uint8_t
 const GfxShader *gfx_shader_await(int stage,const uint8_t *ctl,const uint8_t *code,uint64_t len,const GfxShaderAnswers *a) {
     awaits++;return gfx_shader_get(stage,ctl,code,len,NULL,a);
 }
+// The table the recording threads share: empty here, so shader_for always asks the translator above.
+const GfxShader *vk_exec_shared_shader_get(uint64_t serial,int st,const uint8_t *ctl,const uint8_t *code,uint32_t len,
+                                           uint64_t h,const GfxShaderAnswers *a) {
+    (void)serial;(void)st;(void)ctl;(void)code;(void)len;(void)h;(void)a;return NULL;
+}
+void vk_exec_shared_shader_put(uint64_t serial,int st,const uint8_t *ctl,const uint8_t *code,uint32_t len,
+                               uint64_t h,const GfxShaderAnswers *a,const GfxShader *s) {
+    (void)serial;(void)st;(void)ctl;(void)code;(void)len;(void)h;(void)a;(void)s;
+}
 @WARNINGS@
 '''
     warning = draw.index('enum { W_PROGRAM')
@@ -240,7 +249,7 @@ int main(int argc,char **argv) {
     CHECK(s && present && !pending && last_stage==GFX_STAGE_GS && last_answers.geometry_input==GFX_GEOMETRY_POINTS &&
           !last_answers.local[0],"GS maps explicitly and uses draw input instead of compute answers");
     int before=translations;CHECK(shader_for(&ex,NVN_STAGE_GS,&present,&pending,0)==s && translations==before,"shader table reuses identical GS answers");
-    ex.tex_pool=table_a;ex.tex[NVN_STAGE_GS][0]=HANDLE;remapped=0;memory_generation++;
+    ex.tex_pool=table_a;ex.tex[NVN_STAGE_GS][0]=HANDLE;ex.tex_hi[NVN_STAGE_GS]=1;remapped=0;memory_generation++;
     ctx.geometry_input=GFX_GEOMETRY_LINES;CHECK(shader_for(&ex,NVN_STAGE_GS,&present,&pending,0)==s && translations==before+1 &&
           last_answers.geometry_input==GFX_GEOMETRY_LINES && last_answers.tex_type[0]==GFX_TEX_1D,
           "new topology relearns queried texture slots instead of inheriting the points use mask");
@@ -248,7 +257,7 @@ int main(int argc,char **argv) {
     translate_fail=0;program.serial++;async_on=1;translate_pending=1;
     CHECK(!shader_for(&ex,NVN_STAGE_GS,&present,&pending,0) && present && pending,"pending GS is not usable");
     translate_pending=0;CHECK(shader_for(&ex,NVN_STAGE_GS,&present,NULL,1) && awaits==1,"await translates required GS");async_on=0;
-    ex.tex_pool=table_a;ex.samp_pool=sampler_a;ex.tex[NVN_STAGE_GS][0]=HANDLE;ex.img[NVN_STAGE_GS][0]=HANDLE;
+    ex.tex_pool=table_a;ex.samp_pool=sampler_a;ex.tex[NVN_STAGE_GS][0]=HANDLE;ex.img[NVN_STAGE_GS][0]=HANDLE;ex.tex_hi[NVN_STAGE_GS]=ex.img_hi[NVN_STAGE_GS]=1;
     remapped=0;memory_generation++;descriptor_state(&ex);
     memo_key(&ex,7,&ctx.SM.k);ctx.SM.valid=1;CHECK(memo_match(&ex,7,&ctx.SM.k),"GS shader memo warms");
     ex.tex[NVN_STAGE_GS][0]=0;ex.tex_serial++;CHECK(!memo_match(&ex,7,&ctx.SM.k),"GS texture handle invalidates memo");
@@ -258,7 +267,7 @@ int main(int argc,char **argv) {
     CHECK(feedback_scan(&ex,(const GfxShader *)&gs_shader)==1,"GS samples its own stage handles when detecting unsafe attachment feedback");
     CHECK(!geometry_feedback_safe(&ex,(const GfxShader *)&vs_shader,(const GfxShader *)&gs_shader),"GS attachment feedback rejects the draw");
     ex.tex[NVN_STAGE_GS][0]=0;ex.tex_serial++;CHECK(!feedback_scan(&ex,(const GfxShader *)&gs_shader),"unbound GS stage cannot inherit FS attachment handles");
-    ex.tex[NVN_STAGE_VS][0]=HANDLE;CHECK(feedback_scan(&ex,(const GfxShader *)&vs_shader)==1,"VS attachment dependency detected for GS draw rejection");
+    ex.tex[NVN_STAGE_VS][0]=HANDLE;ex.tex_hi[NVN_STAGE_VS]=1;CHECK(feedback_scan(&ex,(const GfxShader *)&vs_shader)==1,"VS attachment dependency detected for GS draw rejection");
     CHECK(!geometry_feedback_safe(&ex,(const GfxShader *)&vs_shader,(const GfxShader *)&gs_shader),"VS attachment feedback also rejects a GS draw");
     ex.tex[NVN_STAGE_VS][0]=0;ex.tex_serial++;
     CHECK(geometry_feedback_safe(&ex,(const GfxShader *)&vs_shader,(const GfxShader *)&gs_shader),"no pre-raster attachment dependency permits normal GS resources");
