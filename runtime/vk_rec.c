@@ -26,9 +26,19 @@ static CacheLine head_line, tail_line;
 static volatile int32_t sleeping;        // the recorder waits for wake_ev
 static PlatEvent wake_ev;              // auto-reset
 static uint64_t put_h;                 // producer: words written (published up to head)
-static VkCommandBuffer rec_cb;         // the part being recorded: stored by the producer before its first packet
-static int rec_live;                   // producer: rec_begin started the recorder for rec_cb (stored atomically: OWNED
-                                       // is also asked from the helper translators, vk_spec.h)
+// Read by OWNED(cb) from every recording thread (including slice workers in vk_pipeline.c), written only at
+// part/capture boundaries: kept on its own 64-byte cache line away from per-packet producer state (put_h, unpub,
+// capturing, RS_).
+typedef struct {
+    _Alignas(64) int rec_live;         // producer: rec_begin started the recorder for rec_cb (stored atomically)
+    VkCommandBuffer rec_cb;            // the part being recorded: stored by the producer before its first packet
+    VkCommandBuffer cap_cb;            // a capture without the recorder (rec_capture_begin_for), NULL otherwise
+} OwnLine;
+_Static_assert(sizeof(OwnLine) == 64, "OwnLine occupies one full cache line");
+static OwnLine own_line;
+#define rec_live own_line.rec_live
+#define rec_cb own_line.rec_cb
+#define cap_cb own_line.cap_cb
 static PlatThread *rec_thread;
 
 // Producer statistics, logged by rec_stats_log.
@@ -144,9 +154,6 @@ static uint64_t cap[CAP_WORDS];
 static uint64_t cap_n;
 static int capturing;
 static void (*spill_fn)(void);
-// A capture without the recorder (rec_capture_begin_for): the command buffer whose calls it takes, NULL otherwise.
-// OWNED reads it from every thread that records (the slice workers record their own secondaries), so atomically.
-static VkCommandBuffer cap_cb;
 
 void rec_capture_spill(void (*fn)(void)) { spill_fn = fn; }
 int rec_capture_room(uint32_t words) { return cap_n + words <= CAP_WORDS; }

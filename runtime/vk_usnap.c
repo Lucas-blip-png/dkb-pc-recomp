@@ -76,7 +76,8 @@ static struct {
     Rng *col;                   // collected ranges
     int ncol, ccol;
     Reg *reg;                   // merged, sorted by lo, disjoint
-    int nreg, creg;
+    uint64_t *hi;               // compact copy of reg[i].hi for cache-friendly binary search in first_above()
+    int nreg, creg, chi;
     Wrote *wr;                  // GPU writes of submissions not known to be complete
     int nwr, cwr;
     // since the last summary
@@ -576,7 +577,7 @@ static void wr_prune(void) {
                     out[m++] = *w;
                 }
             }
-            memcpy(U.wr, out, (size_t)m * sizeof *out);
+            if (m) memcpy(U.wr, out, (size_t)m * sizeof *out);
             U.nwr = nwr_sorted = m;
             return;
         }
@@ -634,7 +635,7 @@ static void wr_prune(void) {
             }
         }
     }
-    memcpy(U.wr, out, (size_t)m * sizeof *out);
+    if (m) memcpy(U.wr, out, (size_t)m * sizeof *out);
     U.nwr = nwr_sorted = m;
 }
 static int wr_hits(uint64_t lo, uint64_t hi) {   // wr_prune ran: disjoint, sorted
@@ -822,7 +823,7 @@ static void usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
         }
         // A GPU write kept in the mirror (vk_mem_gpu_kept) never reaches guest memory, which stays stale there.
         int hit;
-        if (U.opt) {
+        if (U.fast || U.opt) {
             while (wr_cur < U.nwr && U.wr[wr_cur].hi <= lo) wr_cur++;
             hit = wr_cur < U.nwr && U.wr[wr_cur].lo < hi;
         } else {
@@ -833,8 +834,10 @@ static void usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
             continue;
         }
         if (U.nreg == U.creg) U.reg = grow(U.reg, &U.creg, sizeof *U.reg);
+        if (U.nreg == U.chi) U.hi = grow(U.hi, &U.chi, sizeof *U.hi);
         uint64_t coff = (fl & cpu_mask) ? cpu_total : REG_NO_CPU;
         if (coff != REG_NO_CPU) cpu_total += hi - lo;
+        U.hi[U.nreg] = hi;
         U.reg[U.nreg++] = (Reg){lo, hi, total, coff, 0};
         total += (hi - lo + ALIGN - 1) & ~(uint64_t)(ALIGN - 1);
     }
@@ -899,31 +902,37 @@ void vk_usnap_end(uint64_t fence) {
 // for an address in the same 64 KiB block (fa_hint, per thread) before the binary search: every uniform binding of a
 // draw asks (vk_exec_draw.c ubo_info), about 100,000 times a frame in the heavy part of -200, mostly for addresses
 // next to the previous draw's. A hint left by an earlier submission's table fails the test like any wrong guess.
-static _Thread_local int fa_hint[64];
+static _Thread_local struct {
+    int fa_last;
+    int find_quiet;
+    uint64_t find_upto;   // vk_usnap_view: only drops numbered below it count; 0 every drop
+    int fa_hint[1024];
+} usnap_tl;
 
 static int first_above(uint64_t a) {
-    int *hint = &fa_hint[(a >> 16) & 63], i = *hint, nreg = U.nreg;
-    if (i <= nreg && (i == 0 || U.reg[i - 1].hi <= a) && (i == nreg || U.reg[i].hi > a)) return i;
+    int nreg = U.nreg, i = usnap_tl.fa_last;
+    const uint64_t *ha = U.hi;
+    if (i <= nreg && (i == 0 || ha[i - 1] <= a) && (i == nreg || ha[i] > a)) return i;
+    int *hint = &usnap_tl.fa_hint[((a >> 8) ^ (a >> 18)) & 1023];
+    i = *hint;
+    if (i <= nreg && (i == 0 || ha[i - 1] <= a) && (i == nreg || ha[i] > a)) return usnap_tl.fa_last = i;
     int lo = 0, hi = nreg;
     while (lo < hi) {
-        int m = (lo + hi) / 2;
-        if (U.reg[m].hi <= a) lo = m + 1;
+        int m = (lo + hi) >> 1;
+        if (ha[m] <= a) lo = m + 1;
         else hi = m;
     }
-    return *hint = lo;
+    return usnap_tl.fa_last = *hint = lo;
 }
 
-static _Thread_local int find_quiet;
-static _Thread_local uint64_t find_upto;   // vk_usnap_view: only drops numbered below it count; 0 every drop
-
-void vk_usnap_quiet(int on) { find_quiet = on; }
+void vk_usnap_quiet(int on) { usnap_tl.find_quiet = on; }
 
 // A slice of a sliced pass whose end is held back (vk_exec.c par_defer) may be recorded after the walk has gone on
 // past its pass and dropped copies with the GPU writes of later ops (a dispatch's storage buffer, an inline update):
 // the slice then bound live memory, which the game rewrites for its next frame, and models flickered black. Its
 // bindings follow the drops made before its pass started, as the walk's did.
 uint64_t vk_usnap_drops(void) { return __atomic_load_n(&U.dseq, __ATOMIC_ACQUIRE); }
-void vk_usnap_view(uint64_t upto) { find_upto = upto; }
+void vk_usnap_view(uint64_t upto) { usnap_tl.find_upto = upto; }
 
 static const Reg *usnap_lookup(uint64_t addr, uint64_t n, uint64_t align, uint64_t *delta_out) {
     if (!U.on || !n) return NULL;
@@ -931,10 +940,13 @@ static const Reg *usnap_lookup(uint64_t addr, uint64_t n, uint64_t align, uint64
     if (i >= U.nreg) return NULL;
     const Reg *r = &U.reg[i];
     uint64_t d = __atomic_load_n(&r->dropped, __ATOMIC_ACQUIRE);
-    if ((d && (!find_upto || d < find_upto)) || addr < r->lo || addr + n > r->hi) return NULL;
+    uint64_t upto = usnap_tl.find_upto;
+    if ((d && (!upto || d < upto)) || addr < r->lo || addr + n > r->hi) return NULL;
     uint64_t delta = addr - r->lo;
-    if ((r->off + delta) % align) return NULL;
-    if (!vk_spec_helper() && !find_quiet) U.hits++;   // the replay thread's count: helpers and slices only read the table
+    uint64_t off = r->off + delta;
+    if (align > 1 && (__builtin_expect((align & (align - 1)) == 0, 1) ? (off & (align - 1)) : (off % align)))
+        return NULL;
+    if (!vk_spec_helper() && !usnap_tl.find_quiet) U.hits++;   // the replay thread's count: helpers and slices only read the table
     *delta_out = delta;
     return r;
 }
@@ -970,7 +982,8 @@ const void *vk_usnap_bytes_aligned(uint64_t addr, uint64_t n, uint64_t align) {
 // 1 when a copy made for this submission overlaps [addr, addr+n): only then does a drop of that range change what a
 // later binding gets, and with it depend on the draw order. Reads what vk_usnap_begin set up; any recording thread.
 int vk_usnap_covers(uint64_t addr, uint64_t n) {
-    if (!U.on || !n) return 0;
+    if (!U.on || !n || !U.nreg || addr >= U.reg[U.nreg - 1].hi || (n <= U.reg[0].lo && addr <= U.reg[0].lo - n))
+        return 0;
     int i = first_above(addr);
     return i < U.nreg && U.reg[i].lo < addr + n;
 }
@@ -995,7 +1008,14 @@ int vk_usnap_covers(uint64_t addr, uint64_t n) {
 // - vk_usnap_gpu_writing reads U.wr in the middle of a submission too (the indirect reset's guest read, #354): it also
 //   looks through every thread's list, each under the list's own lock, which the owner takes to append (uncontended
 //   but for that look).
-typedef struct WrLocal { Wrote *a; int n, c; uint64_t added, coalesced; struct WrLocal *next; PlatMutex lock; } WrLocal;
+typedef struct WrLocal {
+    Wrote *a;
+    int n, c;
+    uint64_t added, coalesced, fast_added, fast_coalesced, cache_gen;
+    struct WrLocal *next;
+    PlatMutex lock;
+    struct { uint64_t lo, hi, fence, gen; } cache[128];
+} WrLocal;
 static WrLocal *wr_locals;   // every thread's, linked under drop_lock and kept until exit
 static _Thread_local WrLocal *wr_mine;
 
@@ -1009,6 +1029,17 @@ static void wr_local(uint64_t addr, uint64_t n, uint64_t fence) {
         wr_mine = w;
     }
     uint64_t hi = addr + n;
+    if (U.fast) {
+        uint64_t cg = w->cache_gen + 1;
+        uint32_t slot = (uint32_t)((addr * 0x9E3779B97F4A7C15ull) >> 57);
+        if (w->cache[slot].gen == cg && w->cache[slot].lo == addr && w->cache[slot].hi == hi &&
+            fence <= w->cache[slot].fence) {
+            w->fast_added++;
+            w->fast_coalesced++;
+            return;
+        }
+        w->cache[slot].lo = addr, w->cache[slot].hi = hi, w->cache[slot].fence = fence, w->cache[slot].gen = cg;
+    }
     plat_mutex_lock(&w->lock);
     w->added++;
     Wrote *last = w->n ? &w->a[w->n - 1] : NULL;   // as drop coalesces the tail of U.wr
@@ -1038,8 +1069,9 @@ static void wr_take(void) {   // vk_usnap_begin: no thread notes a write now
         plat_mutex_lock(&w->lock);
         while (U.cwr < U.nwr + w->n) U.wr = grow(U.wr, &U.cwr, sizeof *U.wr);
         if (w->n) memcpy(U.wr + U.nwr, w->a, (size_t)w->n * sizeof *w->a);
-        U.nwr += w->n, U.wr_added += w->added, U.wr_coalesced += w->coalesced;
-        w->n = 0, w->added = w->coalesced = 0;
+        U.nwr += w->n, U.wr_added += w->added + w->fast_added, U.wr_coalesced += w->coalesced + w->fast_coalesced;
+        w->n = 0, w->added = w->coalesced = w->fast_added = w->fast_coalesced = 0;
+        w->cache_gen++;
         plat_mutex_unlock(&w->lock);
     }
     plat_mutex_unlock(&drop_lock);
@@ -1047,11 +1079,11 @@ static void wr_take(void) {   // vk_usnap_begin: no thread notes a write now
 
 // The copies [addr, addr+n) overlaps are dropped from here on (drop_lock held).
 static void mark(uint64_t addr, uint64_t n) {
-    if (U.on)
-        for (int i = first_above(addr); i < U.nreg && U.reg[i].lo < addr + n; i++)
-            if (!U.reg[i].dropped)
-                __atomic_store_n(&U.reg[i].dropped, __atomic_add_fetch(&U.dseq, 1, __ATOMIC_ACQ_REL), __ATOMIC_RELEASE), U.drops++,
-                    gen_bump();
+    if (!U.on || !U.nreg || addr >= U.reg[U.nreg - 1].hi || (n <= U.reg[0].lo && addr <= U.reg[0].lo - n)) return;
+    for (int i = first_above(addr); i < U.nreg && U.reg[i].lo < addr + n; i++)
+        if (!U.reg[i].dropped)
+            __atomic_store_n(&U.reg[i].dropped, __atomic_add_fetch(&U.dseq, 1, __ATOMIC_ACQ_REL), __ATOMIC_RELEASE), U.drops++,
+                gen_bump();
 }
 
 static void drop_locked(uint64_t addr, uint64_t n, uint64_t fence);
@@ -1096,9 +1128,12 @@ void vk_usnap_drop(uint64_t addr, uint64_t n) { drop(addr, n, U.fence); }
 // may hold a submission's writes side by side (wr_take appends the lists in any order; wr_prune sorts what was added).
 void vk_usnap_drop_many(const uint64_t (*r)[2], uint32_t n) {
     if (!U.mode || !n) return;
+    uint32_t first = 0;
+    while (first < n && r[first][1] <= r[first][0]) first++;
+    if (first == n) return;
     plat_mutex_lock(&drop_lock);
-    while (U.cwr < U.nwr + (int)n) U.wr = grow(U.wr, &U.cwr, sizeof *U.wr);
-    for (uint32_t i = 0; i < n; i++)
+    while (U.cwr < U.nwr + (int)(n - first)) U.wr = grow(U.wr, &U.cwr, sizeof *U.wr);
+    for (uint32_t i = first; i < n; i++)
         if (r[i][1] > r[i][0]) drop_locked(r[i][0], r[i][1] - r[i][0], U.fence);
     plat_mutex_unlock(&drop_lock);
 }

@@ -683,6 +683,12 @@ static void own_remove(Tex *e) {
             break;
         }
     e->listed = 0;
+    if (e->t.L.size == max_owned) {
+        uint64_t mx = 0;
+        for (int i = 0; i < nowned; i++)
+            if (owned[i]->t.L.size > mx) mx = owned[i]->t.L.size;
+        max_owned = mx;
+    }
     plat_mutex_unlock(&owned_lock);
 }
 
@@ -751,7 +757,7 @@ static void sweep_pressure(void) {   // tex_lock held
         if (vram_pressure < 0 || vram_pressure > 100) vram_pressure = 90;
         rt_log("vk: released textures under VRAM pressure: %s%d%%", vram_pressure ? "dropped above " : "off", vram_pressure);
     }
-    if (!vram_pressure || !rel_head || submit_epoch & 7 || tex_frozen) return;   // the budget query every 8 submits
+    if (!vram_pressure || !rel_head || (submit_epoch & 31) || tex_frozen) return;   // the budget query every 32 submits
     uint64_t used, budget;
     int exact;
     if (!vk_mem_vram(&used, &budget, &exact) || used <= budget / 100 * (uint64_t)vram_pressure) return;
@@ -1793,6 +1799,12 @@ int vk_texture_slot_swz(const dpool_ref *pool, int id, uint8_t swz[4]) {
 uint32_t vk_texture_epoch(void) { return __atomic_load_n(&submit_epoch, __ATOMIC_RELAXED); }
 
 void vk_texture_new_submit(void) {
+    int do_log = 0;
+    uint64_t log_frame = 0;
+    uint64_t ac = 0, au = 0, an = 0, run = 0, rub = 0, runs = 0;
+    uint64_t rwtn = 0, rwtb = 0, rwtns = 0, hk = 0, ck_tex = 0, pd = 0;
+    uint64_t hn = 0, hb = 0, hd = 0, tb = 0, tbnt = 0, tbd = 0, tbu = 0;
+    int rel = 0;
     lock();
     if (!++submit_epoch) submit_epoch = 1;
     sweep_pressure();
@@ -1800,34 +1812,41 @@ void vk_texture_new_submit(void) {
     uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) / 60;
     if ((rt_trace & RT_TRACE_PERF) && f != log_at && tex_alias > 0) {
         log_at = f;
-        rt_log("perf: frame %llu: texture aliases: content copied %llu, filled from storage %llu, left uninitialised %llu",
-               (unsigned long long)f * 60, (unsigned long long)n_alias_copied, (unsigned long long)n_alias_upload,
-               (unsigned long long)n_alias_uninit);
+        do_log = 1, log_frame = f * 60;
+        ac = n_alias_copied, au = n_alias_upload, an = n_alias_uninit;
         n_alias_copied = n_alias_upload = n_alias_uninit = 0;
-        rt_log("perf: frame %llu: texture re-uploads %llu (%.1f MiB, %.2f ms), after WriteTexels %llu (%.1f MiB, %.2f ms); "
-               "untracked and unchanged, kept %llu",
-               (unsigned long long)f * 60, (unsigned long long)ru_n, ru_bytes / 1048576.0, ru_ns / 1e6,
-               (unsigned long long)ru_wt_n, ru_wt_bytes / 1048576.0, ru_wt_ns / 1e6, (unsigned long long)n_hash_kept);
+        run = ru_n, rub = ru_bytes, runs = ru_ns;
+        rwtn = ru_wt_n, rwtb = ru_wt_bytes, rwtns = ru_wt_ns, hk = n_hash_kept;
         ru_n = ru_bytes = ru_ns = ru_wt_n = ru_wt_bytes = ru_wt_ns = n_hash_kept = 0;
-        uint64_t ck, calls, untr;
-        vk_mem_snap_stats(&ck, &calls, &untr);
-        holds_log(f * 60);
-        rt_log("perf: frame %llu: binding storage checks %llu (texture %llu), write-watch snapshot queries %llu, untracked %llu",
-               (unsigned long long)f * 60, (unsigned long long)ck, (unsigned long long)n_checks, (unsigned long long)calls,
-               (unsigned long long)untr);
-        n_checks = 0;
-        rt_log("perf: frame %llu: released textures kept %d, dropped under VRAM pressure %llu; "
-               "held waits: new %llu, back %llu, desc %llu; takeback skipped %llu "
-               "(declined: target %llu, desc %llu, upload %llu)",
-               (unsigned long long)f * 60, nreleased, (unsigned long long)n_pressure_drops,
-               (unsigned long long)n_hold_new, (unsigned long long)n_hold_back, (unsigned long long)n_hold_desc,
-               (unsigned long long)n_takeback, (unsigned long long)n_tb_not_target, (unsigned long long)n_tb_desc,
-               (unsigned long long)n_tb_upload);
-        n_pressure_drops = 0;
+        ck_tex = n_checks, n_checks = 0;
+        rel = nreleased, pd = n_pressure_drops, n_pressure_drops = 0;
+        hn = n_hold_new, hb = n_hold_back, hd = n_hold_desc;
         n_hold_new = n_hold_back = n_hold_desc = 0;
+        tb = n_takeback, tbnt = n_tb_not_target, tbd = n_tb_desc, tbu = n_tb_upload;
         n_takeback = n_tb_not_target = n_tb_desc = n_tb_upload = 0;
     }
     unlock();
+    // Log outside tex_lock so disk/log mutex stalls never block all replay threads.
+    if (do_log) {
+        rt_log("perf: frame %llu: texture aliases: content copied %llu, filled from storage %llu, left uninitialised %llu",
+               (unsigned long long)log_frame, (unsigned long long)ac, (unsigned long long)au, (unsigned long long)an);
+        rt_log("perf: frame %llu: texture re-uploads %llu (%.1f MiB, %.2f ms), after WriteTexels %llu (%.1f MiB, %.2f ms); "
+               "untracked and unchanged, kept %llu",
+               (unsigned long long)log_frame, (unsigned long long)run, rub / 1048576.0, runs / 1e6,
+               (unsigned long long)rwtn, rwtb / 1048576.0, rwtns / 1e6, (unsigned long long)hk);
+        uint64_t ck, calls, untr;
+        vk_mem_snap_stats(&ck, &calls, &untr);
+        holds_log(log_frame);
+        rt_log("perf: frame %llu: binding storage checks %llu (texture %llu), write-watch snapshot queries %llu, untracked %llu",
+               (unsigned long long)log_frame, (unsigned long long)ck, (unsigned long long)ck_tex, (unsigned long long)calls,
+               (unsigned long long)untr);
+        rt_log("perf: frame %llu: released textures kept %d, dropped under VRAM pressure %llu; "
+               "held waits: new %llu, back %llu, desc %llu; takeback skipped %llu "
+               "(declined: target %llu, desc %llu, upload %llu)",
+               (unsigned long long)log_frame, rel, (unsigned long long)pd,
+               (unsigned long long)hn, (unsigned long long)hb, (unsigned long long)hd,
+               (unsigned long long)tb, (unsigned long long)tbnt, (unsigned long long)tbd, (unsigned long long)tbu);
+    }
 }
 
 // ---------------------------------------------------------------- texel reads and writes
@@ -2144,7 +2163,7 @@ static void ahead_note(uint64_t addr, uint64_t size);
 
 void vk_texture_write_back(uint64_t addr, uint64_t size) {
     lock();
-    Tex **hit = malloc(sizeof *hit * (size_t)(nowned + 1));
+    Tex *sbuf[64], **hit = nowned <= 64 ? sbuf : malloc(sizeof *hit * (size_t)nowned);
     if (!hit) rt_fatal("vk: out of memory for a texture write-back");
     int n = owned_dirty(addr, size, hit), k = 0;   // owned[] cannot change while tex_lock is held
     for (int i = 0; i < n; i++) {
@@ -2160,7 +2179,7 @@ void vk_texture_write_back(uint64_t addr, uint64_t size) {
     if (k) ahead_note(addr, size);
     uint64_t queued = wb_copies(hit, k);
     for (int i = k; i < n; i++) perf_count(PERF_CNT_WB_SKIP);
-    free(hit);
+    if (hit != sbuf) free(hit);
     unlock();
     if (queued) wb_land(queued);
 }
@@ -2396,7 +2415,7 @@ void vk_texture_write_back_async(uint64_t addr, uint64_t size) {
         return;
     }
     lock();
-    Tex **hit = malloc(sizeof *hit * (size_t)(nowned + 1));
+    Tex *sbuf[64], **hit = nowned <= 64 ? sbuf : malloc(sizeof *hit * (size_t)nowned);
     if (!hit) rt_fatal("vk: out of memory for a texture write-back");
     int n = owned_dirty(addr, size, hit), k = 0, first = nwbp;
     for (int i = 0; i < n; i++) {
@@ -2432,7 +2451,7 @@ void vk_texture_write_back_async(uint64_t addr, uint64_t size) {
         for (int i = first; i < nwbp; i++) seq = wbp[i].seq > seq ? wbp[i].seq : seq;
         for (int i = first; i < nwbp; i++) wbp[i].seq = seq;
     }
-    free(hit);
+    if (hit != sbuf) free(hit);
     unlock();
     if (queued) vk_upload_flush(0);
 }
@@ -2471,20 +2490,24 @@ void vk_texture_wb_poll(void) {
             for (int q = i; q < j; q++) {
                 WbPend *p = &wbp[q];
                 const Region *g = &p->g;
-                uint8_t *buf = malloc(g->img * (size_t)g->nz);
-                if (!buf) rt_fatal("vk: out of memory for a texture write-back");
                 vmaInvalidateAllocation(c->vma, p->sa, 0, VK_WHOLE_SIZE);
-                uint32_t w = (uint32_t)p->r.width;
-                for (int z = 0; z < g->nz; z++) {
-                    const uint8_t *s = p->stg + p->slice * (size_t)z;
-                    uint8_t *m = buf + (size_t)z * g->img;
-                    for (size_t y = 0; y < g->hb; y++) {
-                        if (p->ib) shrink_rgb(e->t.d.format, s + y * w * p->ib, m + y * g->row, w);
-                        else memcpy(m + y * g->row, s + y * g->wb, g->wb);
+                if (!p->ib && g->row == g->wb && p->slice == g->img) {
+                    storage_texels(&e->t, g, &p->r, p->stg, 1);
+                } else {
+                    uint8_t *buf = malloc(g->img * (size_t)g->nz);
+                    if (!buf) rt_fatal("vk: out of memory for a texture write-back");
+                    uint32_t w = (uint32_t)p->r.width;
+                    for (int z = 0; z < g->nz; z++) {
+                        const uint8_t *s = p->stg + p->slice * (size_t)z;
+                        uint8_t *m = buf + (size_t)z * g->img;
+                        for (size_t y = 0; y < g->hb; y++) {
+                            if (p->ib) shrink_rgb(e->t.d.format, s + y * w * p->ib, m + y * g->row, w);
+                            else memcpy(m + y * g->row, s + y * g->wb, g->wb);
+                        }
                     }
+                    storage_texels(&e->t, g, &p->r, buf, 1);
+                    free(buf);
                 }
-                storage_texels(&e->t, g, &p->r, buf, 1);
-                free(buf);
             }
             wb_async_done++;
             perf_count(PERF_CNT_WB);

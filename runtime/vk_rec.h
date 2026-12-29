@@ -138,7 +138,7 @@ void rec_write_mask(PFN_vkCmdSetColorWriteMaskEXT fn, VkCommandBuffer cb, uint32
 REC_CMDS(REC_DECL)
 #undef REC_DECL
 
-#ifndef VK_REC_IMPL
+#if !defined(VK_REC_IMPL) && !defined(VK_REC_DIRECT)
 #define vkCmdBeginQuery rc_vkCmdBeginQuery
 #define vkCmdBeginRendering rc_vkCmdBeginRendering
 #define vkCmdBindDescriptorSets rc_vkCmdBindDescriptorSets
@@ -185,4 +185,16 @@ REC_CMDS(REC_DECL)
 #define vkCmdSetViewportWithCount rc_vkCmdSetViewportWithCount
 #define vkCmdWriteTimestamp rc_vkCmdWriteTimestamp
 #define vkCmdWriteTimestamp2 rc_vkCmdWriteTimestamp2
+#elif defined(VK_REC_DIRECT)
+// Direct Vulkan calls for command buffers never owned by the recorder or a capture (slice/helper contexts).
+#define rec_push_tpl(fn, cb, tpl, layout, set, data, bytes) ((void)(bytes), (fn)((cb), (tpl), (layout), (set), (data)))
+#define rec_push(fn, cb, bp, layout, set, n, w) ((fn)((cb), (bp), (layout), (set), (n), (w)))
+#define rec_vertex_input(fn, cb, nb, b, na, a) ((fn)((cb), (nb), (b), (na), (a)))
+#define rec_bool(fn, cb, v) ((fn)((cb), (v)))
+#define rec_polygon_mode(fn, cb, m) ((fn)((cb), (m)))
+#define rec_blend_enable(fn, cb, first, n, v) ((fn)((cb), (first), (n), (v)))
+#define rec_blend_equation(fn, cb, first, n, v) ((fn)((cb), (first), (n), (v)))
+#define rec_write_mask(fn, cb, first, n, v) ((fn)((cb), (first), (n), (v)))
+#define rec_crumb(cb, kind, n) vk_crumb((cb), (kind), (n))
+#define rec_checkpoint(cb, marker) vk_checkpoint((cb), (marker))
 #endif
