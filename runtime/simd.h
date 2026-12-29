@@ -52,8 +52,13 @@ typedef u128 __attribute__((aligned(1), may_alias)) u128u;
 // different-width pointer (which stalls x86 store-to-load forwarding).
 SI float simd_vsf32(u128 v) { uint32_t u = (uint32_t)v; float f; memcpy(&f, &u, sizeof f); return f; }
 SI double simd_vsf64(u128 v) { uint64_t u = (uint64_t)v; double d; memcpy(&d, &u, sizeof d); return d; }
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(DKB_FAST_FP)
+#define VSF32(n) (*(const saf32 *)&c->v[n])
+#define VSF64(n) (*(const saf64 *)&c->v[n])
+#else
 #define VSF32(n) simd_vsf32(c->v[n])
 #define VSF64(n) simd_vsf64(c->v[n])
+#endif
 #define VHI64(n) (((sa64 *)&c->v[n])[1])
 #define LD128(a) (*(const u128u *)(uintptr_t)(a))
 #define ST128(a, v) (*(u128u *)(uintptr_t)(a) = (u128)(v))
@@ -253,7 +258,11 @@ SI void simd_rm_leave(unsigned old) {
 
 // The thread's MXCSR mirrors the guest FPCR.FZ with RC = nearest whenever guest code runs (cpu.h rt_fpcr_sync), so
 // plain host FP gives the ARM result unless FPCR.RMode asks for directed rounding, which the slow paths handle.
+#ifdef DKB_FAST_FP_RN
+SI int simd_directed_fpcr(uint64_t fpcr) { (void)fpcr; return 0; }
+#else
 SI int simd_directed_fpcr(uint64_t fpcr) { return __builtin_expect((fpcr & FPCR_RM) != 0, 0); }
+#endif
 SI int simd_directed(const Cpu *c) { return simd_directed_fpcr(c->fpcr); }
 #endif
 
@@ -318,7 +327,9 @@ SI double simd_s2d(Cpu *c, float x) {
     return (double)fv_s(u);
 }
 SN float simd_d2s_slow(uint64_t fpcr, double x) {
+#if defined(__clang__)
 #pragma STDC FENV_ACCESS ON
+#endif
     unsigned old = simd_rm_enter(fpcr);
     volatile double vx = x;
     volatile float r = (float)vx;
@@ -415,8 +426,13 @@ SI float simd_h2s(Cpu *c, uint16_t h) {
 }
 
 // ---- scalar FP instructions (FP data processing)
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(DKB_FAST_FP)
+#define FP_SETS(d, x) (VREG(vf32, d) = (vf32){(x), 0.f, 0.f, 0.f})
+#define FP_SETD(d, x) (VREG(vf64, d) = (vf64){(x), 0.0})
+#else
 #define FP_SETS(d, x) (c->v[d] = fb_s(x))
 #define FP_SETD(d, x) (c->v[d] = fb_d(x))
+#endif
 SI void fp_op_s(Cpu *c, int op, int d, int n, int m) { FP_SETS(d, op_s(c, op, VSF32(n), VSF32(m), 0)); }
 SI void fp_op_d(Cpu *c, int op, int d, int n, int m) { FP_SETD(d, op_d(c, op, VSF64(n), VSF64(m), 0)); }
 // FMADD family: neg_a / neg_n negate the addend / first factor before the fused op
@@ -545,7 +561,17 @@ SI uint64_t lop(int op, int sz, uint64_t a, uint64_t b, uint64_t d) {
     }
     case LOP_CLZ: return a ? (uint64_t)__builtin_clzll(a << (64 - es)) : (uint64_t)es;
     case LOP_CNT: return (uint64_t)__builtin_popcountll(a);
-    case LOP_RBIT: return __builtin_bitreverse8((uint8_t)a);
+    case LOP_RBIT:
+#if __has_builtin(__builtin_bitreverse8)
+        return __builtin_bitreverse8((uint8_t)a);
+#else
+    {
+        uint8_t x = (uint8_t)a;
+        x = (uint8_t)(((x >> 1) & 0x55u) | ((x & 0x55u) << 1));
+        x = (uint8_t)(((x >> 2) & 0x33u) | ((x & 0x33u) << 2));
+        return (uint8_t)((x >> 4) | (x << 4));
+    }
+#endif
     case LOP_URECPE: return (a >> 31) ? (uint64_t)(256 | simd_recip_tab[(a >> 23) & 255]) << 23 : 0xffffffffull;
     case LOP_URSQRTE: return (a >> 30) ? (uint64_t)(256 | simd_rsqrt_tab[((a >> 23) & 511) - 128]) << 23 : 0xffffffffull;
     case LOP_HADD: return (uint64_t)((xa + xb) >> 1);
@@ -613,6 +639,71 @@ SI void sl_addlp(Cpu *c, int u, int acc, int Q, int sz, int d, int n) {
 }
 // ADDV, SADDLV/UADDLV, SMAXV/UMAXV, SMINV/UMINV (op 0..3; u = unsigned)
 SI void sl_across(Cpu *c, int op, int u, int Q, int sz, int d, int n) {
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__SSE4_1__)
+    if (op != 1 || (u && sz == 0)) {
+        __m128i v = _mm_load_si128((const __m128i *)&c->v[n]);
+        if (op <= 1) {
+            if (sz == 0) {
+                __m128i s = _mm_sad_epu8(v, _mm_setzero_si128());
+                if (Q) s = _mm_add_epi16(s, _mm_srli_si128(s, 8));
+                __m128i mask = _mm_cvtsi32_si128(op == 1 ? 0xffff : 0xff);
+                _mm_store_si128((__m128i *)&c->v[d], _mm_and_si128(s, mask));
+                return;
+            }
+            if (sz == 1) {
+                if (Q) v = _mm_add_epi16(v, _mm_srli_si128(v, 8));
+                v = _mm_add_epi16(v, _mm_srli_si128(v, 4));
+                v = _mm_add_epi16(v, _mm_srli_si128(v, 2));
+                _mm_store_si128((__m128i *)&c->v[d], _mm_and_si128(v, _mm_cvtsi32_si128(0xffff)));
+                return;
+            }
+            if (sz == 2) {
+                if (Q) v = _mm_add_epi32(v, _mm_srli_si128(v, 8));
+                v = _mm_add_epi32(v, _mm_srli_si128(v, 4));
+                _mm_store_si128((__m128i *)&c->v[d], _mm_and_si128(v, _mm_cvtsi32_si128(-1)));
+                return;
+            }
+        } else {
+            int is_max = (op == 2);
+            if (sz == 0) {
+#define SL_RED8(OP) do {                                      \
+    if (Q) v = OP(v, _mm_srli_si128(v, 8));                   \
+    v = OP(v, _mm_srli_si128(v, 4));                          \
+    v = OP(v, _mm_srli_si128(v, 2));                          \
+    v = OP(v, _mm_srli_si128(v, 1));                          \
+} while (0)
+                if (is_max) { if (u) SL_RED8(_mm_max_epu8); else SL_RED8(_mm_max_epi8); }
+                else        { if (u) SL_RED8(_mm_min_epu8); else SL_RED8(_mm_min_epi8); }
+#undef SL_RED8
+                _mm_store_si128((__m128i *)&c->v[d], _mm_and_si128(v, _mm_cvtsi32_si128(0xff)));
+                return;
+            }
+            if (sz == 1) {
+#define SL_RED16(OP) do {                                     \
+    if (Q) v = OP(v, _mm_srli_si128(v, 8));                   \
+    v = OP(v, _mm_srli_si128(v, 4));                          \
+    v = OP(v, _mm_srli_si128(v, 2));                          \
+} while (0)
+                if (is_max) { if (u) SL_RED16(_mm_max_epu16); else SL_RED16(_mm_max_epi16); }
+                else        { if (u) SL_RED16(_mm_min_epu16); else SL_RED16(_mm_min_epi16); }
+#undef SL_RED16
+                _mm_store_si128((__m128i *)&c->v[d], _mm_and_si128(v, _mm_cvtsi32_si128(0xffff)));
+                return;
+            }
+            if (sz == 2) {
+#define SL_RED32(OP) do {                                     \
+    if (Q) v = OP(v, _mm_srli_si128(v, 8));                   \
+    v = OP(v, _mm_srli_si128(v, 4));                          \
+} while (0)
+                if (is_max) { if (u) SL_RED32(_mm_max_epu32); else SL_RED32(_mm_max_epi32); }
+                else        { if (u) SL_RED32(_mm_min_epu32); else SL_RED32(_mm_min_epi32); }
+#undef SL_RED32
+                _mm_store_si128((__m128i *)&c->v[d], _mm_and_si128(v, _mm_cvtsi32_si128(-1)));
+                return;
+            }
+        }
+    }
+#endif
     u128 a = c->v[n];
     int ne = (8 << Q) >> sz;
     int64_t acc = u ? (int64_t)lget(&a, sz, 0) : lsx(lget(&a, sz, 0), sz);
@@ -646,6 +737,33 @@ SI void sv_fred_s(Cpu *c, int op, int d, int n) {
 }
 // lane-wise FP conversions
 SI vu32 vtoint_s(Cpu *c, vf32 v, int rm, int fbits, int uns) {
+#if defined(__x86_64__) || defined(_M_X64)
+    if (!uns && (rm == 3
+#ifdef __SSE4_1__
+                 || rm <= 2
+#endif
+        )) {
+        __m128 x = v;
+        if (fbits) {
+            float s = (float)(1ull << (fbits - 1));
+            x = _mm_mul_ps(_mm_mul_ps(x, _mm_set1_ps(s)), _mm_set1_ps(2.0f));
+        }
+#ifdef __SSE4_1__
+        if (rm == 0) x = _mm_round_ps(x, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+        else if (rm == 1) x = _mm_round_ps(x, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC);
+        else if (rm == 2) x = _mm_round_ps(x, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC);
+#endif
+        // _mm_cvttps_epi32 maps out-of-range and NaN lanes to 0x80000000 (INT32_MIN):
+        // - lanes < -2^31 keep 0x80000000;
+        // - lanes >= +2^31 flip 0x80000000 ^ 0xffffffff = 0x7fffffff (INT32_MAX);
+        // - NaN lanes mask to 0 via (x == x).
+        __m128i res = _mm_cvttps_epi32(x);
+        __m128i ge = _mm_castps_si128(_mm_cmpge_ps(x, _mm_set1_ps(2147483648.0f)));
+        __m128i ord = _mm_castps_si128(_mm_cmpeq_ps(x, x));
+        res = _mm_and_si128(_mm_xor_si128(res, ge), ord);
+        return (vu32)res;
+    }
+#endif
     vu32 r;
     for (int i = 0; i < 4; i++) r[i] = (uint32_t)toint_s(c, v[i], rm, fbits, 32, uns);
     return r;
@@ -679,6 +797,17 @@ SI vf64 vrsqrte_d(Cpu *c, vf64 v) { for (int i = 0; i < 2; i++) v[i] = rsqrte_d(
 SI void sv_fcvtl(Cpu *c, int sz, int part, int d, int n) {
     u128 a = c->v[n], r = 0;
     if (sz == 0) {
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__F16C__)
+        uint64_t fpcr = c->fpcr;
+        if (__builtin_expect(!(fpcr & FPCR_AHP), 1)) {
+            uint64_t h64 = part ? (uint64_t)(a >> 64) : (uint64_t)a;
+            __m128 res = _mm_cvtph_ps(_mm_cvtsi64_si128((long long)h64));
+            if (__builtin_expect(!(fpcr & FPCR_DN) || !vany_unord_s(res, res), 1)) {
+                c->v[d] = (u128)(vf32)res;
+                return;
+            }
+        }
+#endif
         vf32 o;
         for (int i = 0; i < 4; i++) o[i] = simd_h2s(c, (uint16_t)lget(&a, 1, 4 * part + i));
         r = (u128)o;
@@ -692,6 +821,28 @@ SI void sv_fcvtl(Cpu *c, int sz, int part, int d, int n) {
 SI void sv_fcvtn(Cpu *c, int sz, int part, int odd, int d, int n) {
     u128 a = c->v[n], r = part ? (uint64_t)c->v[d] : 0;
     if (sz == 0) {
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__F16C__) && defined(__AVX__)
+        uint64_t fpcr = c->fpcr;
+        if (__builtin_expect(!(fpcr & (FPCR_AHP | FPCR_RM)), 1)) {
+            __m128 v = (vf32)a;
+            int ok = 1;
+            if (__builtin_expect((fpcr & FPCR_DN) != 0, 0) && vany_unord_s(v, v)) ok = 0;
+            if (ok && (fpcr & FPCR_FZ)) {
+                // Under FPCR.FZ, MXCSR.FTZ=1 flushes half-precision subnormals (0 < |v| < 2^-14) in vcvtps2ph,
+                // whereas ARM64 FCVTN preserves fp16 subnormals. Fall back if any lane lies in (0, 2^-14).
+                __m128 abs_v = _mm_andnot_ps(_mm_set1_ps(-0.0f), v);
+                __m128 tiny = _mm_and_ps(_mm_cmp_ps(abs_v, _mm_set1_ps(0x1p-14f), _CMP_LT_OQ),
+                                         _mm_cmp_ps(abs_v, _mm_setzero_ps(), _CMP_NEQ_OQ));
+                if (__builtin_expect(!_mm_testz_ps(tiny, tiny), 0)) ok = 0;
+            }
+            if (__builtin_expect(ok, 1)) {
+                uint64_t h64 = (uint64_t)_mm_cvtsi128_si64(
+                    _mm_cvtps_ph(v, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC));
+                c->v[d] = part ? (r | ((u128)h64 << 64)) : (u128)h64;
+                return;
+            }
+        }
+#endif
         for (int i = 0; i < 4; i++) lset(&r, 1, 4 * part + i, simd_s2h(c, fv_s((uint32_t)lget(&a, 2, i))));
     } else {
         for (int i = 0; i < 2; i++) {
@@ -704,6 +855,37 @@ SI void sv_fcvtn(Cpu *c, int sz, int part, int odd, int d, int n) {
 
 // TBL / TBX with len+1 table registers
 SI void sv_tbl(Cpu *c, int Q, int len, int tbx, int d, int n, int m) {
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__SSSE3__)
+    __m128i idx = _mm_load_si128((const __m128i *)&c->v[m]);
+    __m128i old = tbx ? _mm_load_si128((const __m128i *)&c->v[d]) : _mm_setzero_si128();
+    __m128i hi = _mm_and_si128(idx, _mm_set1_epi8((char)0xF0));
+    __m128i t0 = _mm_load_si128((const __m128i *)&c->v[n & 31]);
+    __m128i m0 = _mm_cmpeq_epi8(hi, _mm_setzero_si128());
+    __m128i r = _mm_and_si128(_mm_shuffle_epi8(t0, idx), m0);
+    __m128i valid = m0;
+    if (len >= 1) {
+        __m128i t1 = _mm_load_si128((const __m128i *)&c->v[(n + 1) & 31]);
+        __m128i m1 = _mm_cmpeq_epi8(hi, _mm_set1_epi8(0x10));
+        r = _mm_or_si128(r, _mm_and_si128(_mm_shuffle_epi8(t1, idx), m1));
+        valid = _mm_or_si128(valid, m1);
+    }
+    if (len >= 2) {
+        __m128i t2 = _mm_load_si128((const __m128i *)&c->v[(n + 2) & 31]);
+        __m128i m2 = _mm_cmpeq_epi8(hi, _mm_set1_epi8(0x20));
+        r = _mm_or_si128(r, _mm_and_si128(_mm_shuffle_epi8(t2, idx), m2));
+        valid = _mm_or_si128(valid, m2);
+    }
+    if (len >= 3) {
+        __m128i t3 = _mm_load_si128((const __m128i *)&c->v[(n + 3) & 31]);
+        __m128i m3 = _mm_cmpeq_epi8(hi, _mm_set1_epi8(0x30));
+        r = _mm_or_si128(r, _mm_and_si128(_mm_shuffle_epi8(t3, idx), m3));
+        valid = _mm_or_si128(valid, m3);
+    }
+    if (tbx) r = _mm_or_si128(r, _mm_andnot_si128(valid, old));
+    if (!Q) r = _mm_move_epi64(r);
+    _mm_store_si128((__m128i *)&c->v[d], r);
+    return;
+#else
     uint8_t tab[64];
     for (int i = 0; i <= len; i++) memcpy(tab + 16 * i, &c->v[(n + i) & 31], 16);
     u128 idx = c->v[m], o = c->v[d], r = 0;
@@ -712,6 +894,7 @@ SI void sv_tbl(Cpu *c, int Q, int len, int tbx, int d, int n, int m) {
         lset(&r, 0, i, k < 16u * (len + 1) ? tab[k] : tbx ? lget(&o, 0, i) : 0);
     }
     c->v[d] = r;
+#endif
 }
 
 // ---- CRC32 / CRC32C (bytes = 1, 2, 4, 8)
@@ -719,8 +902,20 @@ SI uint32_t simd_crc(const uint32_t *t, uint32_t acc, uint64_t v, int bytes) {
     for (int i = 0; i < bytes; i++) acc = t[(acc ^ (uint8_t)(v >> (8 * i))) & 0xff] ^ (acc >> 8);
     return acc;
 }
-#define CRC32(acc, v, n) simd_crc(simd_crc32_tab, (uint32_t)(acc), (v), n)
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__SSE4_2__)
+SI uint32_t simd_crc32c(uint32_t acc, uint64_t v, int bytes) {
+    switch (bytes) {
+    case 1: return _mm_crc32_u8(acc, (uint8_t)v);
+    case 2: return _mm_crc32_u16(acc, (uint16_t)v);
+    case 4: return _mm_crc32_u32(acc, (uint32_t)v);
+    default: return (uint32_t)_mm_crc32_u64((uint64_t)acc, v);
+    }
+}
+#define CRC32C(acc, v, n) simd_crc32c((uint32_t)(acc), (v), n)
+#else
 #define CRC32C(acc, v, n) simd_crc(simd_crc32c_tab, (uint32_t)(acc), (v), n)
+#endif
+#define CRC32(acc, v, n) simd_crc(simd_crc32_tab, (uint32_t)(acc), (v), n)
 
 // ---- crypto (AES, SHA1, SHA256)
 SI uint8_t aes_xt(uint8_t x) { return (uint8_t)((x << 1) ^ ((x >> 7) * 0x1b)); }
@@ -835,6 +1030,114 @@ SI void simd_st(uint64_t a, int sz, uint64_t v) {
 }
 // LDn/STn (multiple structures): selem interleaved registers, rpt repeats (LD1 with 2-4 registers)
 SI void sl_ldm(Cpu *c, int Q, int sz, int selem, int rpt, int t, uint64_t ea) {
+#if defined(__x86_64__) || defined(_M_X64)
+    if (Q == 1 && rpt == 1) {
+        const uint8_t *p = (const uint8_t *)(uintptr_t)ea;
+        if (sz == 2) { // 4S (32-bit x 4)
+            if (selem == 2) {
+                __m128 p0 = _mm_loadu_ps((const float *)p);
+                __m128 p1 = _mm_loadu_ps((const float *)(p + 16));
+                _mm_store_ps((float *)&c->v[t & 31], _mm_shuffle_ps(p0, p1, _MM_SHUFFLE(2, 0, 2, 0)));
+                _mm_store_ps((float *)&c->v[(t + 1) & 31], _mm_shuffle_ps(p0, p1, _MM_SHUFFLE(3, 1, 3, 1)));
+                return;
+            }
+            if (selem == 3) {
+                __m128 p0 = _mm_loadu_ps((const float *)p);
+                __m128 p1 = _mm_loadu_ps((const float *)(p + 16));
+                __m128 p2 = _mm_loadu_ps((const float *)(p + 32));
+                __m128 b01c01 = _mm_shuffle_ps(p0, p1, _MM_SHUFFLE(1, 0, 2, 1));
+                __m128 a2b2a3b3 = _mm_shuffle_ps(p1, p2, _MM_SHUFFLE(2, 1, 3, 2));
+                _mm_store_ps((float *)&c->v[t & 31], _mm_shuffle_ps(p0, a2b2a3b3, _MM_SHUFFLE(2, 0, 3, 0)));
+                _mm_store_ps((float *)&c->v[(t + 1) & 31], _mm_shuffle_ps(b01c01, a2b2a3b3, _MM_SHUFFLE(3, 1, 2, 0)));
+                _mm_store_ps((float *)&c->v[(t + 2) & 31], _mm_shuffle_ps(b01c01, p2, _MM_SHUFFLE(3, 0, 3, 1)));
+                return;
+            }
+            if (selem == 4) {
+                __m128 p0 = _mm_loadu_ps((const float *)p);
+                __m128 p1 = _mm_loadu_ps((const float *)(p + 16));
+                __m128 p2 = _mm_loadu_ps((const float *)(p + 32));
+                __m128 p3 = _mm_loadu_ps((const float *)(p + 48));
+                _MM_TRANSPOSE4_PS(p0, p1, p2, p3);
+                _mm_store_ps((float *)&c->v[t & 31], p0);
+                _mm_store_ps((float *)&c->v[(t + 1) & 31], p1);
+                _mm_store_ps((float *)&c->v[(t + 2) & 31], p2);
+                _mm_store_ps((float *)&c->v[(t + 3) & 31], p3);
+                return;
+            }
+        } else if (sz == 3) { // 2D (64-bit x 2)
+            if (selem == 2) {
+                __m128i p0 = _mm_loadu_si128((const __m128i *)p);
+                __m128i p1 = _mm_loadu_si128((const __m128i *)(p + 16));
+                _mm_store_si128((__m128i *)&c->v[t & 31], _mm_unpacklo_epi64(p0, p1));
+                _mm_store_si128((__m128i *)&c->v[(t + 1) & 31], _mm_unpackhi_epi64(p0, p1));
+                return;
+            }
+            if (selem == 3) {
+                __m128d p0 = _mm_loadu_pd((const double *)p);
+                __m128d p1 = _mm_loadu_pd((const double *)(p + 16));
+                __m128d p2 = _mm_loadu_pd((const double *)(p + 32));
+                _mm_store_pd((double *)&c->v[t & 31], _mm_shuffle_pd(p0, p1, 2));
+                _mm_store_pd((double *)&c->v[(t + 1) & 31], _mm_shuffle_pd(p0, p2, 1));
+                _mm_store_pd((double *)&c->v[(t + 2) & 31], _mm_shuffle_pd(p1, p2, 2));
+                return;
+            }
+            if (selem == 4) {
+                __m128i p0 = _mm_loadu_si128((const __m128i *)p);
+                __m128i p1 = _mm_loadu_si128((const __m128i *)(p + 16));
+                __m128i p2 = _mm_loadu_si128((const __m128i *)(p + 32));
+                __m128i p3 = _mm_loadu_si128((const __m128i *)(p + 48));
+                _mm_store_si128((__m128i *)&c->v[t & 31], _mm_unpacklo_epi64(p0, p2));
+                _mm_store_si128((__m128i *)&c->v[(t + 1) & 31], _mm_unpackhi_epi64(p0, p2));
+                _mm_store_si128((__m128i *)&c->v[(t + 2) & 31], _mm_unpacklo_epi64(p1, p3));
+                _mm_store_si128((__m128i *)&c->v[(t + 3) & 31], _mm_unpackhi_epi64(p1, p3));
+                return;
+            }
+        }
+#ifdef __SSSE3__
+        else if (sz == 1 && (selem == 2 || selem == 4)) { // 8H (16-bit x 8)
+            if (selem == 2) {
+                __m128i sh = _mm_setr_epi8(0, 1, 4, 5, 8, 9, 12, 13, 2, 3, 6, 7, 10, 11, 14, 15);
+                __m128i q0 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)p), sh);
+                __m128i q1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p + 16)), sh);
+                _mm_store_si128((__m128i *)&c->v[t & 31], _mm_unpacklo_epi64(q0, q1));
+                _mm_store_si128((__m128i *)&c->v[(t + 1) & 31], _mm_unpackhi_epi64(q0, q1));
+                return;
+            }
+            __m128i sh = _mm_setr_epi8(0, 1, 8, 9, 2, 3, 10, 11, 4, 5, 12, 13, 6, 7, 14, 15);
+            __m128 q0 = _mm_castsi128_ps(_mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)p), sh));
+            __m128 q1 = _mm_castsi128_ps(_mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p + 16)), sh));
+            __m128 q2 = _mm_castsi128_ps(_mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p + 32)), sh));
+            __m128 q3 = _mm_castsi128_ps(_mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p + 48)), sh));
+            _MM_TRANSPOSE4_PS(q0, q1, q2, q3);
+            _mm_store_ps((float *)&c->v[t & 31], q0);
+            _mm_store_ps((float *)&c->v[(t + 1) & 31], q1);
+            _mm_store_ps((float *)&c->v[(t + 2) & 31], q2);
+            _mm_store_ps((float *)&c->v[(t + 3) & 31], q3);
+            return;
+        } else if (sz == 0 && (selem == 2 || selem == 4)) { // 16B (8-bit x 16)
+            if (selem == 2) {
+                __m128i sh = _mm_setr_epi8(0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15);
+                __m128i q0 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)p), sh);
+                __m128i q1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p + 16)), sh);
+                _mm_store_si128((__m128i *)&c->v[t & 31], _mm_unpacklo_epi64(q0, q1));
+                _mm_store_si128((__m128i *)&c->v[(t + 1) & 31], _mm_unpackhi_epi64(q0, q1));
+                return;
+            }
+            __m128i sh = _mm_setr_epi8(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15);
+            __m128 q0 = _mm_castsi128_ps(_mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)p), sh));
+            __m128 q1 = _mm_castsi128_ps(_mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p + 16)), sh));
+            __m128 q2 = _mm_castsi128_ps(_mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p + 32)), sh));
+            __m128 q3 = _mm_castsi128_ps(_mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p + 48)), sh));
+            _MM_TRANSPOSE4_PS(q0, q1, q2, q3);
+            _mm_store_ps((float *)&c->v[t & 31], q0);
+            _mm_store_ps((float *)&c->v[(t + 1) & 31], q1);
+            _mm_store_ps((float *)&c->v[(t + 2) & 31], q2);
+            _mm_store_ps((float *)&c->v[(t + 3) & 31], q3);
+            return;
+        }
+#endif
+    }
+#endif
     u128 r[4] = {0, 0, 0, 0};
     int ne = (8 << Q) >> sz;
     for (int k = 0; k < rpt; k++)
@@ -843,6 +1146,111 @@ SI void sl_ldm(Cpu *c, int Q, int sz, int selem, int rpt, int t, uint64_t ea) {
     for (int i = 0; i < rpt + selem - 1; i++) c->v[(t + i) & 31] = r[i];
 }
 SI void sl_stm(Cpu *c, int Q, int sz, int selem, int rpt, int t, uint64_t ea) {
+#if defined(__x86_64__) || defined(_M_X64)
+    if (Q == 1 && rpt == 1) {
+        uint8_t *p = (uint8_t *)(uintptr_t)ea;
+        if (sz == 2) { // 4S (32-bit x 4)
+            if (selem == 2) {
+                __m128 r0 = _mm_load_ps((const float *)&c->v[t & 31]);
+                __m128 r1 = _mm_load_ps((const float *)&c->v[(t + 1) & 31]);
+                _mm_storeu_ps((float *)p, _mm_unpacklo_ps(r0, r1));
+                _mm_storeu_ps((float *)(p + 16), _mm_unpackhi_ps(r0, r1));
+                return;
+            }
+            if (selem == 3) {
+                __m128 r0 = _mm_load_ps((const float *)&c->v[t & 31]);
+                __m128 r1 = _mm_load_ps((const float *)&c->v[(t + 1) & 31]);
+                __m128 r2 = _mm_load_ps((const float *)&c->v[(t + 2) & 31]);
+                __m128 u0 = _mm_unpacklo_ps(r0, r1);
+                __m128 u1 = _mm_unpackhi_ps(r0, r1);
+                __m128 v0 = _mm_shuffle_ps(r2, u0, _MM_SHUFFLE(3, 2, 1, 0));
+                __m128 v1 = _mm_shuffle_ps(r2, u1, _MM_SHUFFLE(3, 2, 3, 2));
+                _mm_storeu_ps((float *)p, _mm_shuffle_ps(u0, v0, _MM_SHUFFLE(2, 0, 1, 0)));
+                _mm_storeu_ps((float *)(p + 16), _mm_shuffle_ps(v0, u1, _MM_SHUFFLE(1, 0, 1, 3)));
+                _mm_storeu_ps((float *)(p + 32), _mm_shuffle_ps(v1, v1, _MM_SHUFFLE(1, 3, 2, 0)));
+                return;
+            }
+            if (selem == 4) {
+                __m128 r0 = _mm_load_ps((const float *)&c->v[t & 31]);
+                __m128 r1 = _mm_load_ps((const float *)&c->v[(t + 1) & 31]);
+                __m128 r2 = _mm_load_ps((const float *)&c->v[(t + 2) & 31]);
+                __m128 r3 = _mm_load_ps((const float *)&c->v[(t + 3) & 31]);
+                _MM_TRANSPOSE4_PS(r0, r1, r2, r3);
+                _mm_storeu_ps((float *)p, r0);
+                _mm_storeu_ps((float *)(p + 16), r1);
+                _mm_storeu_ps((float *)(p + 32), r2);
+                _mm_storeu_ps((float *)(p + 48), r3);
+                return;
+            }
+        } else if (sz == 3) { // 2D (64-bit x 2)
+            if (selem == 2) {
+                __m128i r0 = _mm_load_si128((const __m128i *)&c->v[t & 31]);
+                __m128i r1 = _mm_load_si128((const __m128i *)&c->v[(t + 1) & 31]);
+                _mm_storeu_si128((__m128i *)p, _mm_unpacklo_epi64(r0, r1));
+                _mm_storeu_si128((__m128i *)(p + 16), _mm_unpackhi_epi64(r0, r1));
+                return;
+            }
+            if (selem == 3) {
+                __m128d r0 = _mm_load_pd((const double *)&c->v[t & 31]);
+                __m128d r1 = _mm_load_pd((const double *)&c->v[(t + 1) & 31]);
+                __m128d r2 = _mm_load_pd((const double *)&c->v[(t + 2) & 31]);
+                _mm_storeu_pd((double *)p, _mm_unpacklo_pd(r0, r1));
+                _mm_storeu_pd((double *)(p + 16), _mm_shuffle_pd(r2, r0, 2));
+                _mm_storeu_pd((double *)(p + 32), _mm_unpackhi_pd(r1, r2));
+                return;
+            }
+            if (selem == 4) {
+                __m128i r0 = _mm_load_si128((const __m128i *)&c->v[t & 31]);
+                __m128i r1 = _mm_load_si128((const __m128i *)&c->v[(t + 1) & 31]);
+                __m128i r2 = _mm_load_si128((const __m128i *)&c->v[(t + 2) & 31]);
+                __m128i r3 = _mm_load_si128((const __m128i *)&c->v[(t + 3) & 31]);
+                _mm_storeu_si128((__m128i *)p, _mm_unpacklo_epi64(r0, r1));
+                _mm_storeu_si128((__m128i *)(p + 16), _mm_unpacklo_epi64(r2, r3));
+                _mm_storeu_si128((__m128i *)(p + 32), _mm_unpackhi_epi64(r0, r1));
+                _mm_storeu_si128((__m128i *)(p + 48), _mm_unpackhi_epi64(r2, r3));
+                return;
+            }
+        } else if (sz == 1 && (selem == 2 || selem == 4)) { // 8H (16-bit x 8)
+            __m128i r0 = _mm_load_si128((const __m128i *)&c->v[t & 31]);
+            __m128i r1 = _mm_load_si128((const __m128i *)&c->v[(t + 1) & 31]);
+            __m128i u0 = _mm_unpacklo_epi16(r0, r1);
+            __m128i u1 = _mm_unpackhi_epi16(r0, r1);
+            if (selem == 2) {
+                _mm_storeu_si128((__m128i *)p, u0);
+                _mm_storeu_si128((__m128i *)(p + 16), u1);
+                return;
+            }
+            __m128i r2 = _mm_load_si128((const __m128i *)&c->v[(t + 2) & 31]);
+            __m128i r3 = _mm_load_si128((const __m128i *)&c->v[(t + 3) & 31]);
+            __m128i v0 = _mm_unpacklo_epi16(r2, r3);
+            __m128i v1 = _mm_unpackhi_epi16(r2, r3);
+            _mm_storeu_si128((__m128i *)p, _mm_unpacklo_epi32(u0, v0));
+            _mm_storeu_si128((__m128i *)(p + 16), _mm_unpackhi_epi32(u0, v0));
+            _mm_storeu_si128((__m128i *)(p + 32), _mm_unpacklo_epi32(u1, v1));
+            _mm_storeu_si128((__m128i *)(p + 48), _mm_unpackhi_epi32(u1, v1));
+            return;
+        } else if (sz == 0 && (selem == 2 || selem == 4)) { // 16B (8-bit x 16)
+            __m128i r0 = _mm_load_si128((const __m128i *)&c->v[t & 31]);
+            __m128i r1 = _mm_load_si128((const __m128i *)&c->v[(t + 1) & 31]);
+            __m128i u0 = _mm_unpacklo_epi8(r0, r1);
+            __m128i u1 = _mm_unpackhi_epi8(r0, r1);
+            if (selem == 2) {
+                _mm_storeu_si128((__m128i *)p, u0);
+                _mm_storeu_si128((__m128i *)(p + 16), u1);
+                return;
+            }
+            __m128i r2 = _mm_load_si128((const __m128i *)&c->v[(t + 2) & 31]);
+            __m128i r3 = _mm_load_si128((const __m128i *)&c->v[(t + 3) & 31]);
+            __m128i v0 = _mm_unpacklo_epi8(r2, r3);
+            __m128i v1 = _mm_unpackhi_epi8(r2, r3);
+            _mm_storeu_si128((__m128i *)p, _mm_unpacklo_epi16(u0, v0));
+            _mm_storeu_si128((__m128i *)(p + 16), _mm_unpackhi_epi16(u0, v0));
+            _mm_storeu_si128((__m128i *)(p + 32), _mm_unpacklo_epi16(u1, v1));
+            _mm_storeu_si128((__m128i *)(p + 48), _mm_unpackhi_epi16(u1, v1));
+            return;
+        }
+    }
+#endif
     u128 r[4];
     int ne = (8 << Q) >> sz;
     for (int i = 0; i < rpt + selem - 1; i++) r[i] = c->v[(t + i) & 31];
@@ -864,9 +1272,23 @@ SI void sl_sts(Cpu *c, int sz, int selem, int idx, int t, uint64_t ea) {
 SI void sl_ldr(Cpu *c, int Q, int sz, int selem, int t, uint64_t ea) {
     uint64_t x[4];
     for (int s = 0; s < selem; s++) x[s] = simd_ld(ea + (s << sz), sz);
+#if defined(__x86_64__) || defined(_M_X64)
+    for (int s = 0; s < selem; s++) {
+        __m128i v;
+        switch (sz) {
+        case 0: v = _mm_set1_epi8((char)x[s]); break;
+        case 1: v = _mm_set1_epi16((short)x[s]); break;
+        case 2: v = _mm_set1_epi32((int)x[s]); break;
+        default: v = _mm_set1_epi64x((long long)x[s]); break;
+        }
+        if (!Q) v = _mm_move_epi64(v);
+        _mm_store_si128((__m128i *)&c->v[(t + s) & 31], v);
+    }
+#else
     for (int s = 0; s < selem; s++) {
         u128 v = 0;
         for (int e = 0; e < (8 << Q) >> sz; e++) lset(&v, sz, e, x[s]);
         c->v[(t + s) & 31] = v;
     }
+#endif
 }

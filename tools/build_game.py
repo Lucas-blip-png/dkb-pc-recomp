@@ -115,8 +115,9 @@ if DARWIN and (HOMEBREW_LLVM / 'clang').is_file():
 
 # Flags for generated code as LAS Recomp builds it (Makefile GENFLAGS, Windows), plus -march for the FP/SIMD lowering.
 # On AArch64 the lowering uses GCC vector extensions and fma, both baseline there, so no -mcpu is needed.
-GEN_FLAGS = ['-O1', '-fno-strict-aliasing', '-Wno-return-type', '-Wno-unused-label', '-fvisibility=hidden']
-RT_FLAGS = ['-O2', '-g', '-Wall', '-fno-strict-aliasing']
+GEN_FLAGS = ['-O1', '-fno-strict-aliasing', '-fno-math-errno', '-Wno-return-type', '-Wno-unused-label',
+             '-fvisibility=hidden']
+RT_FLAGS = ['-O2', '-g', '-Wall', '-fno-strict-aliasing', '-fno-math-errno']
 X86 = platform.machine().lower() in ('x86_64', 'amd64')   # -march is chosen after the options (host_march)
 if WIN:
     # _WIN32_WINNT: Windows 10, the port's minimum. MSYS2's headers default to it, llvm-mingw's (the release toolchain)
@@ -963,9 +964,25 @@ def main():
     ap.add_argument('--march', choices=('auto', 'v2', 'v3'), default='auto',
                     help='x86-64 level of the generated code and the runtime: v3 needs AVX2/FMA/BMI2, v2 only SSE4.2 '
                          '(default auto: v3 when this CPU has it)')
+    ap.add_argument('--gen-o2', action='store_true',
+                    help='compile generated C chunks with -O2 instead of -O1 (faster lifted code, higher compile RAM; '
+                         'also enabled by DKB_GEN_O2=1)')
+    ap.add_argument('--fast-fp', action='store_true',
+                    help='define DKB_FAST_FP for generated C (native IEEE-754 float ops skipping ARM64 NaN payload '
+                         'quietening and tininess checks; also enabled by DKB_FAST_FP=1)')
+    ap.add_argument('--fast-fp-rn', action='store_true',
+                    help='define DKB_FAST_FP_RN for generated C (assume round-to-nearest; also enabled by '
+                         'DKB_FAST_FP_RN=1)')
     ap.add_argument('--expected', type=Path,
                     help='expected hashes (default tools/data/expected-<display version>.json)')
     args = ap.parse_args()
+    gen_o2 = args.gen_o2 or os.environ.get('DKB_GEN_O2') == '1'
+    if gen_o2:
+        GEN_FLAGS[0] = '-O2'
+    if args.fast_fp or os.environ.get('DKB_FAST_FP') == '1':
+        GEN_FLAGS.append('-DDKB_FAST_FP')
+    if args.fast_fp_rn or os.environ.get('DKB_FAST_FP_RN') == '1':
+        GEN_FLAGS.append('-DDKB_FAST_FP_RN')
 
     gen = (args.gen or ROOT / 'generated' / args.version).resolve()
     out = (args.out or ROOT / 'build' / args.version).resolve()
@@ -1047,7 +1064,8 @@ def main():
 
     cpus = os.cpu_count() or 1
     budget = min(MEM_BUDGET, int(total_ram() * 0.8))
-    jobs = args.jobs or max(1, min(cpus, budget // JOB_MEM))
+    job_mem = JOB_MEM * 2 if gen_o2 else JOB_MEM
+    jobs = args.jobs or max(1, min(cpus, budget // job_mem))
     missing = [n for n in names if n not in hashes]
     if missing:
         sys.exit(f'{expected}: no exefs_sha256 for {missing}')

@@ -59,16 +59,179 @@ SN T FN(nan3)(uint64_t fpcr, T a, T b, T d) {
     return FN(fv)(DNAN);
 }
 
-// The arithmetic itself, for scalars (KK = K) and vectors (KK = VK). MADD: a + b*d (a = addend).
+// Elementwise FP primitives: Clang uses __builtin_elementwise_* / __builtin_reduce_* directly; GCC falls back to
+// exact scalar/x86 intrinsics so both compilers build cleanly with identical semantics.
+#if defined(__clang__)
+SI T FN(sabs)(T x) { return __builtin_elementwise_abs(x); }
+SI VT FN(vabs)(VT x) { return __builtin_elementwise_abs(x); }
+SI T FN(sfma)(T a, T b, T c) { return __builtin_elementwise_fma(a, b, c); }
+SI VT FN(vfma)(VT a, VT b, VT c) { return __builtin_elementwise_fma(a, b, c); }
+SI T FN(ssqrt)(T x) { return __builtin_elementwise_sqrt(x); }
+SI VT FN(vsqrt)(VT x) { return __builtin_elementwise_sqrt(x); }
+SI T FN(srint)(T x) { return __builtin_elementwise_rint(x); }
+SI VT FN(vrint)(VT x) { return __builtin_elementwise_rint(x); }
+SI T FN(sceil)(T x) { return __builtin_elementwise_ceil(x); }
+SI VT FN(vceil)(VT x) { return __builtin_elementwise_ceil(x); }
+SI T FN(sfloor)(T x) { return __builtin_elementwise_floor(x); }
+SI VT FN(vfloor)(VT x) { return __builtin_elementwise_floor(x); }
+SI T FN(strunc)(T x) { return __builtin_elementwise_trunc(x); }
+SI VT FN(vtrunc)(VT x) { return __builtin_elementwise_trunc(x); }
+SI T FN(sround)(T x) { return __builtin_elementwise_round(x); }
+SI VT FN(vround)(VT x) { return __builtin_elementwise_round(x); }
+#define FN_VRED_OR(m) __builtin_reduce_or(m)
+#define FN_VRED_AND(m) __builtin_reduce_and(m)
+#else
+#if NB == 32
+SI T FN(sabs)(T x) { return __builtin_fabsf(x); }
+SI T FN(sfma)(T a, T b, T c) { return fmaf(a, b, c); }
+SI T FN(ssqrt)(T x) { return sqrtf(x); }
+SI T FN(srint)(T x) { return rintf(x); }
+SI T FN(sceil)(T x) { return ceilf(x); }
+SI T FN(sfloor)(T x) { return floorf(x); }
+SI T FN(strunc)(T x) { return truncf(x); }
+SI T FN(sround)(T x) { return roundf(x); }
+#else
+SI T FN(sabs)(T x) { return __builtin_fabs(x); }
+SI T FN(sfma)(T a, T b, T c) { return fma(a, b, c); }
+SI T FN(ssqrt)(T x) { return sqrt(x); }
+SI T FN(srint)(T x) { return rint(x); }
+SI T FN(sceil)(T x) { return ceil(x); }
+SI T FN(sfloor)(T x) { return floor(x); }
+SI T FN(strunc)(T x) { return trunc(x); }
+SI T FN(sround)(T x) { return round(x); }
+#endif
+SI VT FN(vabs)(VT x) { return (VT)((VTU)x & ~((VTU){} + SGN)); }
+SI VT FN(vfma)(VT a, VT b, VT c) {
+#if defined(__FMA__)
+#if NB == 32
+    return _mm_fmadd_ps(a, b, c);
+#else
+    return _mm_fmadd_pd(a, b, c);
+#endif
+#else
+    VT r;
+    for (int i = 0; i < NL; i++) r[i] = FN(sfma)(a[i], b[i], c[i]);
+    return r;
+#endif
+}
+SI VT FN(vsqrt)(VT x) {
+#if defined(__x86_64__) || defined(_M_X64)
+#if NB == 32
+    return _mm_sqrt_ps(x);
+#else
+    return _mm_sqrt_pd(x);
+#endif
+#else
+    VT r;
+    for (int i = 0; i < NL; i++) r[i] = FN(ssqrt)(x[i]);
+    return r;
+#endif
+}
+SI VT FN(vrint)(VT x) {
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__SSE4_1__)
+#if NB == 32
+    return _mm_round_ps(x, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+#else
+    return _mm_round_pd(x, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+#endif
+#else
+    VT r;
+    for (int i = 0; i < NL; i++) r[i] = FN(srint)(x[i]);
+    return r;
+#endif
+}
+SI VT FN(vceil)(VT x) {
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__SSE4_1__)
+#if NB == 32
+    return _mm_round_ps(x, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC);
+#else
+    return _mm_round_pd(x, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC);
+#endif
+#else
+    VT r;
+    for (int i = 0; i < NL; i++) r[i] = FN(sceil)(x[i]);
+    return r;
+#endif
+}
+SI VT FN(vfloor)(VT x) {
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__SSE4_1__)
+#if NB == 32
+    return _mm_round_ps(x, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC);
+#else
+    return _mm_round_pd(x, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC);
+#endif
+#else
+    VT r;
+    for (int i = 0; i < NL; i++) r[i] = FN(sfloor)(x[i]);
+    return r;
+#endif
+}
+SI VT FN(vtrunc)(VT x) {
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__SSE4_1__)
+#if NB == 32
+    return _mm_round_ps(x, _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);
+#else
+    return _mm_round_pd(x, _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);
+#endif
+#else
+    VT r;
+    for (int i = 0; i < NL; i++) r[i] = FN(strunc)(x[i]);
+    return r;
+#endif
+}
+SI VT FN(vround)(VT x) {
+    VT r;
+    for (int i = 0; i < NL; i++) r[i] = FN(sround)(x[i]);
+    return r;
+}
+SI int FN(vred_or)(VTS m) {
+    int64_t r = 0;
+    for (int i = 0; i < NL; i++) r |= m[i];
+    return r != 0;
+}
+SI int FN(vred_and)(VTS m) {
+    int64_t r = -1;
+    for (int i = 0; i < NL; i++) r &= m[i];
+    return r != 0;
+}
+#define FN_VRED_OR(m) FN(vred_or)(m)
+#define FN_VRED_AND(m) FN(vred_and)(m)
+#endif
+
+// The arithmetic itself, for scalars and vectors. MADD: a + b*d (a = addend).
 // RECPS/RSQRTS get their first operand already negated (FPNeg happens before NaN processing).
-#define FCALC(op, a, b, d, KK)                                                                       \
-    ((op) == FOP_ADD ? (a) + (b) : (op) == FOP_SUB ? (a) - (b)                                     \
-   : (op) == FOP_MUL || (op) == FOP_MULX ? (a) * (b) : (op) == FOP_NMUL ? -((a) * (b))              \
-   : (op) == FOP_DIV ? (a) / (b) : (op) == FOP_ABD ? __builtin_elementwise_abs((a) - (b))          \
-   : (op) == FOP_SQRT ? __builtin_elementwise_sqrt(a)                                              \
-   : (op) == FOP_MADD ? __builtin_elementwise_fma(b, d, a)                                         \
-   : (op) == FOP_RECPS ? __builtin_elementwise_fma(a, b, KK(2))                                    \
-   : (op) == FOP_RSQRTS ? __builtin_elementwise_fma(a, b, KK(3)) * KK(0.5) : (a))
+SI T FN(scalc)(int op, T a, T b, T d) {
+    switch (op) {
+    case FOP_ADD:    return a + b;
+    case FOP_SUB:    return a - b;
+    case FOP_MUL:
+    case FOP_MULX:   return a * b;
+    case FOP_NMUL:   return -(a * b);
+    case FOP_DIV:    return a / b;
+    case FOP_ABD:    return FN(sabs)(a - b);
+    case FOP_SQRT:   return FN(ssqrt)(a);
+    case FOP_MADD:   return FN(sfma)(b, d, a);
+    case FOP_RECPS:  return FN(sfma)(a, b, K(2));
+    case FOP_RSQRTS: return FN(sfma)(a, b, K(3)) * K(0.5);
+    default:         return a;
+    }
+}
+SI VT FN(vcalc)(int op, VT a, VT b, VT d) {
+    switch (op) {
+    case FOP_ADD:    return a + b;
+    case FOP_SUB:    return a - b;
+    case FOP_MUL:
+    case FOP_MULX:   return a * b;
+    case FOP_NMUL:   return -(a * b);
+    case FOP_DIV:    return a / b;
+    case FOP_ABD:    return FN(vabs)(a - b);
+    case FOP_SQRT:   return FN(vsqrt)(a);
+    case FOP_MADD:   return FN(vfma)(b, d, a);
+    case FOP_RECPS:  return FN(vfma)(a, b, VK(2));
+    case FOP_RSQRTS: return FN(vfma)(a, b, VK(3)) * VK(0.5);
+    default:         return a;
+    }
+}
 
 // Lanes whose fast result needs fixing: NaN results (NaN operand or invalid op), RSQRTS overflow. The fast RSQRTS
 // rounds 3 + a*b before halving it: an overflow there gives inf when rounding to nearest, but the largest normal
@@ -76,14 +239,14 @@ SN T FN(nan3)(uint64_t fpcr, T a, T b, T d) {
 // path under the guest's rounding mode (the host FPCR is the guest's), so every lane at or above half the largest
 // binade's start (exponent field emax - 1, which takes in +-MAX/2 and inf) is redone with the halve-first rsqrts.
 #define FRSQ_BIG FN(fv)((U)((1u << EB) - 3) << MB)
-#define FBAD(op, r) ((op) == FOP_RSQRTS ? ((r) != (r)) | (__builtin_elementwise_abs(r) >= FRSQ_BIG) : (r) != (r))
+#define FBAD(op, r, PFX) ((op) == FOP_RSQRTS ? ((r) != (r)) | (FN(PFX##abs)(r) >= FRSQ_BIG) : (r) != (r))
 
 // (3 + a*b) / 2 with one rounding (a already negated): halve a normal operand first, so a product beyond
 // the format's range (which the fast path rounds to inf, or to the largest normal when rounding down) is exact.
 SN T FN(rsqrts)(T a, T b) {
-    if (__builtin_elementwise_abs(a) >= FN(fv)(2 * MINN)) return __builtin_elementwise_fma(a * K(0.5), b, K(1.5));
-    if (__builtin_elementwise_abs(b) >= FN(fv)(2 * MINN)) return __builtin_elementwise_fma(a, b * K(0.5), K(1.5));
-    return __builtin_elementwise_fma(a, b, K(3)) * K(0.5);
+    if (FN(sabs)(a) >= FN(fv)(2 * MINN)) return FN(sfma)(a * K(0.5), b, K(1.5));
+    if (FN(sabs)(b) >= FN(fv)(2 * MINN)) return FN(sfma)(a, b * K(0.5), K(1.5));
+    return FN(sfma)(a, b, K(3)) * K(0.5);
 }
 
 // ARM result for a lane flagged by FBAD (operands already flushed).
@@ -135,18 +298,20 @@ SI T FN(minmax)(uint64_t fpcr, int op, T a, T b) {
 // FPCR.FZ / RMode path: flush inputs, round in the FPCR mode, flush tiny results (tininess is detected
 // before rounding on ARM: a result rounded up to the smallest normal is recomputed toward zero).
 SN T FN(slow)(uint64_t fpcr, int op, T a, T b, T d) {
+#if defined(__clang__)
 #pragma STDC FENV_ACCESS ON
+#endif
     if (fpcr & FPCR_FZ) a = FN(flush)(a), b = FN(flush)(b), d = FN(flush)(d);
     if (FMINMAX(op)) return FN(minmax)(fpcr, op, a, b);
     unsigned old = simd_rm_enter(fpcr);
     volatile T va = a, vb = b, vd = d;
-    volatile T vr = op == FOP_RSQRTS ? FN(rsqrts)(va, vb) : FCALC(op, va, vb, vd, K);
+    volatile T vr = op == FOP_RSQRTS ? FN(rsqrts)(va, vb) : FN(scalc)(op, va, vb, vd);
     T r = vr;
-    if (FBAD(op, r)) vr = FN(fix)(fpcr, op, a, b, d), r = vr;
+    if (FBAD(op, r, s)) vr = FN(fix)(fpcr, op, a, b, d), r = vr;
     if ((fpcr & FPCR_FZ) && (FN(fb)(r) & ~SGN) <= MINN && !FN(iszero)(FN(fb)(r))) {
         if ((FN(fb)(r) & ~SGN) == MINN) {
             simd_rm_rz();
-            volatile T vz = FCALC(op, va, vb, vd, K);
+            volatile T vz = FN(scalc)(op, va, vb, vd);
             if ((FN(fb)(vz) & ~SGN) < MINN) r = FN(fv)(FN(fb)(r) & SGN);
         } else {
             r = FN(fv)(FN(fb)(r) & SGN);
@@ -156,29 +321,44 @@ SN T FN(slow)(uint64_t fpcr, int op, T a, T b, T d) {
     return r;
 }
 
-// Fast-path results that need a second look: FBAD lanes, and +-smallest normal. Under FZ the host runs with
-// FTZ|DAZ, which flushes denormal inputs and tiny results like ARM, but x86 detects tininess after rounding:
-// an exact result just below the smallest normal that rounds up to it is flushed on ARM only. The slow path
-// decides both cases with the operands flushed.
-#define FREDO(op, r) (FBAD(op, r) | (__builtin_elementwise_abs(r) == FN(fv)(MINN)))
-// The complement of FREDO for every op but RSQRTS, as one compare: |r| ordered and not the smallest normal (LLVM folds
-// it to fcmp one, a single ucomiss + jne for scalars and one vcmpps for vectors).
-#define FOK(r) ((__builtin_elementwise_abs(r) < FN(fv)(MINN)) | (__builtin_elementwise_abs(r) > FN(fv)(MINN)))
+// Ops whose exact result under FZ (DAZ inputs) can satisfy 0 < |z| < MINN and round up to +-MINN under RN.
+// For ADD/SUB/ABD with normal/zero inputs, every subnormal sum/diff is an exact integer multiple of ulp(MINN) and
+// thus never rounds up to MINN; for SQRT, sqrt(MINN) = 2^(emin/2) >> MINN. Skipping the |r| == MINN test avoids
+// both the abs mask and MINN constant loads on these ops.
+#define FOP_CAN_TINY(op) ((op) != FOP_ADD && (op) != FOP_SUB && (op) != FOP_ABD && (op) != FOP_SQRT)
+
+// Fast-path results that need a second look: FBAD lanes, and +-smallest normal for ops that can round up to it.
+// Under FZ the host runs with FTZ|DAZ, which flushes denormal inputs and tiny results like ARM, but x86 detects
+// tininess after rounding: an exact result just below the smallest normal that rounds up to it is flushed on ARM only.
+#define FREDO(op, r, PFX) (FOP_CAN_TINY(op) ? (FBAD(op, r, PFX) | (FN(PFX##abs)(r) == FN(fv)(MINN))) : FBAD(op, r, PFX))
+// The complement of FREDO for every op but RSQRTS, as one compare: |r| ordered and not the smallest normal (or just
+// ordered for !FOP_CAN_TINY).
+#define FOK(op, r, PFX) (FOP_CAN_TINY(op) \
+    ? ((FN(PFX##abs)(r) < FN(fv)(MINN)) | (FN(PFX##abs)(r) > FN(fv)(MINN))) \
+    : ((r) == (r)))
 SN T FN(redo)(uint64_t fpcr, int op, T a, T b, T d, T r) {
     if (fpcr & FPCR_FZ) return FN(slow)(fpcr, op, a, b, d);
-    return FBAD(op, r) ? FN(fix)(fpcr, op, a, b, d) : r;
+    return FBAD(op, r, s) ? FN(fix)(fpcr, op, a, b, d) : r;
 }
 
 // Scalar FP op (constant op folds the selection). RMode = nearest runs on the host, with or without FZ.
 SI T FN(op_fpcr)(uint64_t fpcr, int op, T a, T b, T d) {
     if (simd_directed_fpcr(fpcr)) return FN(slow)(fpcr, op, a, b, d);
+#ifdef DKB_FAST_FP
+    if (FMINMAX(op)) {
+        if (fpcr & FPCR_FZ) a = FN(flush)(a), b = FN(flush)(b);
+        return (op == FOP_MAX || op == FOP_MAXNM) ? (a > b ? a : b) : (a < b ? a : b);
+    }
+    return FN(scalc)(op, a, b, d);
+#else
     if (FMINMAX(op)) {
         if (fpcr & FPCR_FZ) a = FN(flush)(a), b = FN(flush)(b);
         return FN(minmax)(fpcr, op, a, b);
     }
-    T r = FCALC(op, a, b, d, K);
-    if (__builtin_expect(op == FOP_RSQRTS ? FREDO(op, r) : !FOK(r), 0)) r = FN(redo)(fpcr, op, a, b, d, r);
+    T r = FN(scalc)(op, a, b, d);
+    if (__builtin_expect(op == FOP_RSQRTS ? FREDO(op, r, s) : !FOK(op, r, s), 0)) r = FN(redo)(fpcr, op, a, b, d, r);
     return r;
+#endif
 }
 SI T FN(op)(Cpu *c, int op, T a, T b, T d) { return FN(op_fpcr)(c->fpcr, op, a, b, d); }
 
@@ -198,6 +378,72 @@ SI VT FN(vflush)(VT a) {
     return (VT)FN(vsel)(den, u & SGN, u);
 }
 
+SI int FN(vany_unord)(VT a, VT b) {
+#if defined(__AVX__)
+#if NB == 32
+    __m128 m = _mm_cmpunord_ps(a, b);
+    return !_mm_testz_ps(m, m);
+#else
+    __m128d m = _mm_cmpunord_pd(a, b);
+    return !_mm_testz_pd(m, m);
+#endif
+#elif defined(__x86_64__) || defined(_M_X64)
+#if NB == 32
+    return _mm_movemask_ps(_mm_cmpunord_ps(a, b)) != 0;
+#else
+    return _mm_movemask_pd(_mm_cmpunord_pd(a, b)) != 0;
+#endif
+#else
+    return FN_VRED_OR((a != a) | (b != b)) != 0;
+#endif
+}
+
+SI int FN(vbad_check)(int op, VT r) {
+#if defined(__AVX__)
+#if NB == 32
+    if (!FOP_CAN_TINY(op)) {
+        __m128 m = _mm_cmpunord_ps(r, r);
+        return !_mm_testz_ps(m, m);
+    }
+    __m128 abs_r = _mm_andnot_ps(_mm_set1_ps(-0.0f), r);
+    __m128 m = _mm_cmp_ps(abs_r, _mm_set1_ps(FN(fv)(MINN)), _CMP_EQ_UQ);
+    if (op == FOP_RSQRTS)
+        m = _mm_or_ps(m, _mm_cmp_ps(abs_r, _mm_set1_ps(FRSQ_BIG), _CMP_GE_OQ));
+    return !_mm_testz_ps(m, m);
+#else
+    if (!FOP_CAN_TINY(op)) {
+        __m128d m = _mm_cmpunord_pd(r, r);
+        return !_mm_testz_pd(m, m);
+    }
+    __m128d abs_r = _mm_andnot_pd(_mm_set1_pd(-0.0), r);
+    __m128d m = _mm_cmp_pd(abs_r, _mm_set1_pd(FN(fv)(MINN)), _CMP_EQ_UQ);
+    if (op == FOP_RSQRTS)
+        m = _mm_or_pd(m, _mm_cmp_pd(abs_r, _mm_set1_pd(FRSQ_BIG), _CMP_GE_OQ));
+    return !_mm_testz_pd(m, m);
+#endif
+#elif defined(__x86_64__) || defined(_M_X64)
+#if NB == 32
+    if (!FOP_CAN_TINY(op))
+        return _mm_movemask_ps(_mm_cmpunord_ps(r, r)) != 0;
+    __m128 abs_r = _mm_andnot_ps(_mm_set1_ps(-0.0f), r);
+    __m128 m = _mm_or_ps(_mm_cmpeq_ps(abs_r, _mm_set1_ps(FN(fv)(MINN))), _mm_cmpunord_ps(r, r));
+    if (op == FOP_RSQRTS)
+        m = _mm_or_ps(m, _mm_cmpge_ps(abs_r, _mm_set1_ps(FRSQ_BIG)));
+    return _mm_movemask_ps(m) != 0;
+#else
+    if (!FOP_CAN_TINY(op))
+        return _mm_movemask_pd(_mm_cmpunord_pd(r, r)) != 0;
+    __m128d abs_r = _mm_andnot_pd(_mm_set1_pd(-0.0), r);
+    __m128d m = _mm_or_pd(_mm_cmpeq_pd(abs_r, _mm_set1_pd(FN(fv)(MINN))), _mm_cmpunord_pd(r, r));
+    if (op == FOP_RSQRTS)
+        m = _mm_or_pd(m, _mm_cmpge_pd(abs_r, _mm_set1_pd(FRSQ_BIG)));
+    return _mm_movemask_pd(m) != 0;
+#endif
+#else
+    return op == FOP_RSQRTS ? FN_VRED_OR(FREDO(op, r, v)) != 0 : FN_VRED_AND(FOK(op, r, v)) == 0;
+#endif
+}
+
 // Vector FP op: native lanes; any lane FREDO flags (or FPCR.RMode) reruns all lanes through the scalar path.
 SI VT FN(vop)(Cpu *c, int op, VT a, VT b, VT d) {
     uint64_t fpcr = c->fpcr;
@@ -205,17 +451,33 @@ SI VT FN(vop)(Cpu *c, int op, VT a, VT b, VT d) {
     VT r;
     if (FMINMAX(op)) {
         if (fpcr & FPCR_FZ) a = FN(vflush)(a), b = FN(vflush)(b);
-        if (__builtin_expect(__builtin_reduce_or((a != a) | (b != b)) != 0, 0)) return FN(vslow)(fpcr, op, a, b, d);
+#ifndef DKB_FAST_FP
+        if (__builtin_expect(FN(vany_unord)(a, b), 0)) return FN(vslow)(fpcr, op, a, b, d);
+#endif
+#if defined(__x86_64__) || defined(_M_X64)
+#if NB == 32
+        if (op == FOP_MAX || op == FOP_MAXNM)
+            return _mm_and_ps(_mm_max_ps(a, b), _mm_max_ps(b, a));
+        return _mm_or_ps(_mm_min_ps(a, b), _mm_min_ps(b, a));
+#else
+        if (op == FOP_MAX || op == FOP_MAXNM)
+            return _mm_and_pd(_mm_max_pd(a, b), _mm_max_pd(b, a));
+        return _mm_or_pd(_mm_min_pd(a, b), _mm_min_pd(b, a));
+#endif
+#else
         VTU x = (VTU)a, y = (VTU)b;
         if (op == FOP_MAX || op == FOP_MAXNM)
             r = (VT)FN(vsel)(a > b, x, FN(vsel)(a == b, x & y, y));
         else
             r = (VT)FN(vsel)(a < b, x, FN(vsel)(a == b, x | y, y));
         return r;
+#endif
     }
-    r = FCALC(op, a, b, d, VK);
-    if (__builtin_expect(op == FOP_RSQRTS ? __builtin_reduce_or(FREDO(op, r)) != 0 : __builtin_reduce_and(FOK(r)) == 0, 0))
+    r = FN(vcalc)(op, a, b, d);
+#ifndef DKB_FAST_FP
+    if (__builtin_expect(FN(vbad_check)(op, r), 0))
         return FN(vslow)(fpcr, op, a, b, d);
+#endif
     return r;
 }
 
@@ -240,7 +502,7 @@ SI VTU FN(vcmp)(Cpu *c, int op, VT a, VT b) {
 #else
     (void)c;
 #endif
-    if (op >= 3) a = __builtin_elementwise_abs(a), b = __builtin_elementwise_abs(b);
+    if (op >= 3) a = FN(vabs)(a), b = FN(vabs)(b);
     switch (op) {
     case 0: return (VTU)(a == b);
     case 1: case 3: return (VTU)(a >= b);
@@ -252,11 +514,11 @@ SI VTU FN(vcmp)(Cpu *c, int op, VT a, VT b) {
 // (rint = ties-to-even: the host stays in round-to-nearest outside the slow paths; no roundeven in MinGW's CRT)
 SI T FN(rnd)(T x, int rm) {
     switch (rm) {
-    case 0: return __builtin_elementwise_rint(x);
-    case 1: return __builtin_elementwise_ceil(x);
-    case 2: return __builtin_elementwise_floor(x);
-    case 3: return __builtin_elementwise_trunc(x);
-    default: return __builtin_elementwise_round(x);
+    case 0: return FN(srint)(x);
+    case 1: return FN(sceil)(x);
+    case 2: return FN(sfloor)(x);
+    case 3: return FN(strunc)(x);
+    default: return FN(sround)(x);
     }
 }
 SI T FN(frint)(Cpu *c, T x, int rm) {
@@ -265,7 +527,11 @@ SI T FN(frint)(Cpu *c, T x, int rm) {
 #else
     x = FN(fz)(c, x);
 #endif
+#ifdef DKB_FAST_FP_RN
+    if (rm >= 5) rm = 0;
+#else
     if (rm >= 5) rm = (int)((c->fpcr >> 22) & 3);
+#endif
     T r = FN(rnd)(x, rm);
     if (__builtin_expect(r != r, 0)) r = FN(nan1)(c->fpcr, x);
     return r;
@@ -276,16 +542,20 @@ SI VT FN(vfrint)(Cpu *c, VT x, int rm) {
 #else
     x = FN(vfz)(c, x);
 #endif
+#ifdef DKB_FAST_FP_RN
+    if (rm >= 5) rm = 0;
+#else
     if (rm >= 5) rm = (int)((c->fpcr >> 22) & 3);
+#endif
     VT r;
     switch (rm) {
-    case 0: r = __builtin_elementwise_rint(x); break;
-    case 1: r = __builtin_elementwise_ceil(x); break;
-    case 2: r = __builtin_elementwise_floor(x); break;
-    case 3: r = __builtin_elementwise_trunc(x); break;
-    default: r = __builtin_elementwise_round(x); break;
+    case 0: r = FN(vrint)(x); break;
+    case 1: r = FN(vceil)(x); break;
+    case 2: r = FN(vfloor)(x); break;
+    case 3: r = FN(vtrunc)(x); break;
+    default: r = FN(vround)(x); break;
     }
-    if (__builtin_expect(__builtin_reduce_or(r != r) != 0, 0)) {
+    if (__builtin_expect(FN(vany_unord)(r, r), 0)) {
         uint64_t fpcr = c->fpcr;
         for (int i = 0; i < NL; i++)
             if (r[i] != r[i]) r[i] = FN(nan1)(fpcr, x[i]);
@@ -315,7 +585,9 @@ SI uint64_t FN(toint)(Cpu *c, T x, int rm, int fbits, int ib, int uns) {
 
 // ---- integer -> FP (SCVTF/UCVTF, fixed point), rounded in the FPCR mode
 SN T FN(fromint_slow)(uint64_t fpcr, uint64_t v, int ib, int uns, int fbits) {
+#if defined(__clang__)
 #pragma STDC FENV_ACCESS ON
+#endif
     unsigned old = simd_rm_enter(fpcr);
     volatile uint64_t vv = v;
     volatile T r;
@@ -327,8 +599,12 @@ SN T FN(fromint_slow)(uint64_t fpcr, uint64_t v, int ib, int uns, int fbits) {
     return x;
 }
 SI T FN(fromint)(Cpu *c, uint64_t v, int ib, int uns, int fbits) {
+#ifndef DKB_FAST_FP_RN
     uint64_t fpcr = c->fpcr;
     if (__builtin_expect(fpcr & FPCR_RM, 0)) return FN(fromint_slow)(fpcr, v, ib, uns, fbits);
+#else
+    (void)c;
+#endif
     T r;
     if (uns) r = ib == 32 ? (T)(uint32_t)v : (T)v;
     else r = ib == 32 ? (T)(int32_t)v : (T)(int64_t)v;
@@ -344,7 +620,11 @@ SI T FN(recpe)(Cpu *c, T a) {
     if (FN(iszero)(x)) return FN(fv)(s | EXPM);
     U mag = x & ~SGN;
     if (mag < ((U)1 << (MB - 2))) { // |x| < 2^(emin - 2): result overflows
+#ifdef DKB_FAST_FP_RN
+        int rm = 0;
+#else
         int rm = (c->fpcr >> 22) & 3;
+#endif
         int inf = rm == 0 || (rm == 1 && !s) || (rm == 2 && s);
         return FN(fv)(s | (inf ? EXPM : EXPM - 1));
     }
@@ -431,3 +711,10 @@ SI uint64_t FN(fnz_fcmp)(const Flags *f) {
 #undef MINN
 #undef VK
 #undef K
+#undef FRSQ_BIG
+#undef FBAD
+#undef FOP_CAN_TINY
+#undef FREDO
+#undef FOK
+#undef FN_VRED_OR
+#undef FN_VRED_AND
