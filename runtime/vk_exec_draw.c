@@ -5049,20 +5049,11 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
         if (skip == 2) memcpy(dc->RS.pcnt, dc->RS.cnt, sizeof dc->RS.cnt), dc->RS.pncnt = dc->RS.ncnt;
         dc->RS.rec = 1, dc->RS.ncnt = 0, dc->RS.cnt_over = 0, dc->RS.volatile_ = 0, dc->RS.cmds = 0;
     }
+    if (!gfx && VK_EYE_LEFT) dc->B.res_valid = 0;   // ST describes the dispatch from here on: the next draw builds its own
     dc->ST.cam = 0, dc->ST.nimg = 0;
     int fast = draw_fast_on();
     const RsList *rl = fast ? rs_list(ex, info) : NULL;
-    // Compute dispatches with <= 64 descriptors pack into a local slot array so they do not clobber dc->bind_d
-    // or wipe graphics tex_repeat (dc->TR). Not in stereo 3D, whose dc->ST.tex describes the textures of the last build.
-    VkDescSlot cs_d[64];
-    int use_cs_d = 0;
-    if (!gfx && !VK_EYE_ANY) {
-        uint32_t tot = 0;
-        if (rl) tot = rl->nd;
-        else for (uint32_t i = 0; i < info->n_bindings; i++) tot += info->bindings[i].count ? info->bindings[i].count : 1;
-        if (tot <= 64) use_cs_d = 1;
-    }
-    VkDescSlot *const d = use_cs_d ? cs_d : dc->bind_d;
+    VkDescSlot *const d = dc->bind_d;
     uint32_t n_sets, lo[2], hi[2], d0[2] = {0, 0};
     int need_w;
     if (rl && rl->binds) {
@@ -5155,7 +5146,7 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
         DP_MARK(DP_SIG);
         ntp = 0;
         DP_MARK(DP_TEX);
-    } else if (!use_cs_d && (!ntp || !gfx)) {
+    } else if (!ntp || !gfx) {
         dc->TR.info = NULL;   // this build writes bind_d without texture lookups: nothing in it is the last build's any more
         dc->ST.tex = 0;
     } else {
@@ -5166,7 +5157,9 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
         // texture lock at most once on a miss (or storage image / compare-sampled depth twin).
         DP_MARK(DP_SIG);
         descriptor_state(ex);
-        uint32_t tex_gen = vk_texture_slots_gen(), tex_ep = vk_texture_epoch(), samp_sg = vk_sampler_gen();
+        // The generation descriptor_state compared, not a newer read: without the lock another thread can move it in
+        // between, and descriptor_state would then miss that change the next time.
+        uint32_t tex_gen = dc->desc_last.slots_gen, tex_ep = vk_texture_epoch(), samp_sg = vk_sampler_gen();
         dc->desc_last.slots_gen = tex_gen, dc->desc_last.ep = tex_ep, dc->desc_last.samp_gen = samp_sg;
         int twin_on = IN_SLICE(dc) ? (dc->twv && dc->twv->n) : (dc->twin_dispatch || twin_pass == ex->pass_serial);
         for (int t = 0; t < ntp; t++) {
@@ -7695,7 +7688,7 @@ static void op_dispatch_ind(VkExec *ex, const p_dispatch_ind *d) {
     cb_res(ex);
     dummies_init();
     int pres;
-    const GfxShader *cs = shader_for(ex, NVN_STAGE_CS, &pres, NULL, 1);
+    const GfxShader *cs = shader_for(ex, NVN_STAGE_CS, &pres, NULL, 0);
     if (!cs) return;
     const VkPipeInfo *info = NULL;
     VkPipeline p = vk_pipeline_compute(cs, &info);

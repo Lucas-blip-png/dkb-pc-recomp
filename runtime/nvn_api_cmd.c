@@ -2342,6 +2342,7 @@ static void set_viewports(cmd_t *o, int first, int n, const float *v) {
         return;
     }
     p_viewports *r = RECN(o, OP_VIEWPORTS, p_viewports, v, n);
+    hw_fix(o, 8 + sizeof(p_viewports));   // the size reported to the game stays that of the whole table
     r->first = first;
     r->n = n;
     for (int i = 0; i < n; i++) memcpy(r->v[i], v + 4 * i, 16);
