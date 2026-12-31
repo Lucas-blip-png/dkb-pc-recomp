@@ -1846,6 +1846,13 @@ class Renhdrum(Step):
     state['renhdrum'] = 'off' so a later setup keeps it, fetches nothing and leaves files already there untouched."""
     id = 'dkb_renhdrum'
 
+    def enabled(self, ctx):
+        return renhdrum_platform() and ctx.state.get('renhdrum') != 'off'
+
+    def on_skip(self, ctx, reason):
+        if reason == 'disabled':
+            ctx.reporter.log('renhdrum: disabled; nothing fetched, files already there stay')
+
     def key(self, ctx):
         return digest('renhdrum', renhdrum.TAG, ctx.state.get('renhdrum') or 'on')
 
