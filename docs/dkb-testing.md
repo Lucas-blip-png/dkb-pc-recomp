@@ -621,15 +621,15 @@ which were done and on what:
 
 [RenHDrum](https://github.com/trzz1214/RenHDrum) plays the game's HD vibration on a DualSense (USB or Bluetooth HD
 haptics), a Switch Pro Controller (HD rumble) and an Xbox pad (four motors). The setup downloads its library from the
-[RenHDrum v0.7.2 release](https://github.com/trzz1214/RenHDrum/releases/tag/v0.7.2) next to the game with its license
+[RenHDrum v0.9.1 release](https://github.com/trzz1214/RenHDrum/releases/tag/v0.9.1) next to the game with its license
 files: `renhdrum.dll` on Windows, `librenhdrum.so` on Linux (which needs glibc 2.34 or later).
 The installer verifies each file against its pinned SHA-256 (`installer/renhdrum.py`). A
 failed download is a warning and the game runs without it. `--renhdrum off` (the window's "Download RenHDrum" box) stops fetching it and leaves files already there alone. For a portable copy, download it from that release yourself
 and put it next to the game. The setting is also in F1 > Controls (Detailed haptics). At start-up the log has
 the line `input: RenHDrum loaded (...)`, `input: RenHDrum not used (<reason>)` or `input: RenHDrum off (...)`.
 
-- `renhdrum = auto` (`DKB_RENHDRUM`, or F1 > Controls) enables the 0.7.x bridge. Use the pinned 0.7.2 library.
-  Later 0.x versions can pass the version check, but their compatibility is unverified. A missing library or one that
+- `renhdrum = auto` (`DKB_RENHDRUM`, or F1 > Controls) enables the 0.9.1 bridge. Use the pinned 0.9.1 library.
+  Later versions with the same ABI major can pass the version check if their layouts match. A missing library or one that
   fails the version check falls back to normal rumble. The default is `renhdrum = off` because some
   third-party pads drop their connection on receiving HD packets. Restart the game to apply a change.
 - With the library loaded, the game's raw vibration values of player 1 go to RenHDrum for the pads it claims, and those
@@ -645,6 +645,8 @@ the line `input: RenHDrum loaded (...)`, `input: RenHDrum not used (<reason>)` o
   RenHDrum's detailed haptics; `0` mutes the speaker while keeping haptic vibration and adaptive triggers.
 - On 3.2.0, effects that follow DK's animations go before the ones that follow the rumble (`runtime/dkb_pad_actions.c`,
   patch set `padactions`, #802): `trigger_effect_left` and `trigger_effect_right`, `0..100`, default `70`, live.
+  The global trigger strength (0..125, default 100) scales the independent action strengths once after they are applied.
+  Trigger sensitivity (0 low, 1 normal, 2 high) is live. Zero global strength releases trigger force.
   RenHDrum softens a long one by itself (the pull of a carried chunk after about 12 s). The triggers let go while the
   player is not updated, in the pause menu and on the map.
   `DKB_PAD_ACTIONS_TRACE=1` logs every animation the player starts (`pad actions: body Rolling`, `part ShovelDown`) and
