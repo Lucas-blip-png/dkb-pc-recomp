@@ -69,6 +69,21 @@ from 6.6 s to 0.34 s, and the 1% low of the last window from 24 to 39 fps. What 
 game loads: 38 embedded in `main` and about 50 whose code is in no file the census reads. They translate on first use, and
 play records them. `DKB_ANSWER_STATS=1` logs each translation made in play with what made it necessary.
 
+`installer/pipelines.xz` is a `pipeline-keys.bin` (`runtime/pipe_keys.h`: shader ids and draw states, no shader code)
+merged from runs through every layer and sublayer we test, 7,332 pipelines. Setup builds them once with `--warm-pipelines`
+and keeps only what the driver stored on disk. First visit to a layer after a fresh setup, game version 3.2.0, RTX 5060 Ti,
+without and with it (two or three runs each):
+
+| Layer | Worst frame | Draws left out while a pipeline was built |
+|---|---|---|
+| Lagoon | 1451, 1483, 1460 ms; 805, 867, 861 ms | 12870, 12195, 20608; 3500, 3753, 3830 |
+| Forest | 1203, 1251, 1213 ms; 696, 681, 687 ms | 8497, 11105, 6473; 2926, 2515, 2934 |
+| Tempest | 2711, 2672 ms; 1049, 1115 ms | 15119, 16729; 1624, 1481 |
+
+Giving the game the list itself (as its own `pipeline-keys.bin`) brought the Lagoon's worst frame to 260 ms and left one
+draw out, but the first start took 39 seconds more and the process held 770 MiB more memory, so it is not done. Pipelines
+prepared by another build under another file name were not used: prepare with the `dkb.exe` that plays.
+
 Useful settings, as environment variables (`set NAME=value` in the same Command Prompt):
 
 | Setting | Effect |
