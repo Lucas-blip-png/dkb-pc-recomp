@@ -396,14 +396,14 @@ class Emitter:
             fb = f'fb_{entry:x}'
             cases = ' '.join(f'case {hx(t)}: goto L_{t:x};' for t in range(entry, end, 4))
             redispatch = f'{MUSTTAIL} {fb}(c);'
-            out = [f'static void {fb}(Cpu *c);',
-                   f'void {fname(entry)}(Cpu *c) {{', f'    FN_ENTER({hx(entry)});', f'    c->pc = {hx(entry)};',
+            out = [f'static void {fb}(Cpu *__restrict c);',
+                   f'void {fname(entry)}(Cpu *__restrict c) {{', f'    FN_ENTER({hx(entry)});', f'    c->pc = {hx(entry)};',
                    f'    {redispatch}', '}',
-                   f'static void {fb}(Cpu *c) {{', f'    switch (c->pc) {{ {cases} default: break; }}',
+                   f'static void {fb}(Cpu *__restrict c) {{', f'    switch (c->pc) {{ {cases} default: break; }}',
                    f'    {MUSTTAIL} rt_dispatch(c);']
         else:
             redispatch = f'{MUSTTAIL} rt_dispatch(c);'
-            out = [f'void {fname(entry)}(Cpu *c) {{', f'    FN_ENTER({hx(entry)});']
+            out = [f'void {fname(entry)}(Cpu *__restrict c) {{', f'    FN_ENTER({hx(entry)});']
             if fp.used:
                 out.append('    ' + fp.decl())
 
@@ -543,7 +543,7 @@ def chunk_text(name, number, emitter, fns):
         body.append('\n'.join(lines))
         refs |= r
     # Every referenced function gets a prototype, including ones defined later in this chunk.
-    protos = ''.join(f'void {fname(r)}(Cpu *c);\n' for r in sorted(refs))
+    protos = ''.join(f'void {fname(r)}(Cpu *__restrict c);\n' for r in sorted(refs))
     if emitter.uses_patches:
         protos += 'extern uint8_t rt_patch_on[];\n'
     if emitter.uses_setjmp:
@@ -662,7 +662,7 @@ def run_chunks(ctx, jobs, initargs, tasks, fn=_emit_chunk):
 
 def table_text(name, addrs):
     lines = [header(f'{name} function table'), '#include "cpu.h"\n\n']
-    lines += [f'void {fname(a)}(Cpu *c);\n' for a in addrs]
+    lines += [f'void {fname(a)}(Cpu *__restrict c);\n' for a in addrs]
     lines.append(f'\nconst uint64_t {name}_fn_addrs[] = {{\n')
     lines.append(',\n'.join(hx(a) for a in addrs))
     lines.append(f'\n}};\nconst GuestFn {name}_fn_ptrs[] = {{\n')

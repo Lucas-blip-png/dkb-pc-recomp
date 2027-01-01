@@ -251,14 +251,42 @@ class Lifter:
                 raise Unsupported('bitfield N')
             wmask, tmask = decode_bit_masks(N, imms, immr, size, False)
             src = R(sf, rn)
-            rot = f'ROR{size}({src}, {immr})' if immr else src
             if opc == 2:  # UBFM
+                if immr < size and imms < size:
+                    if imms == size - 1:  # LSR (or MOV when immr == 0)
+                        return Insn('op', set_reg(sf, rd, f'{src} >> {immr}' if immr else src))
+                    if imms + 1 == immr:  # LSL #(size - immr)
+                        return Insn('op', set_reg(sf, rd, f'{src} << {size - immr}'))
+                    if immr == 0 and imms == 7:  # UXTB
+                        return Insn('op', set_reg(sf, rd, f'(uint8_t){src}'))
+                    if immr == 0 and imms == 15:  # UXTH
+                        return Insn('op', set_reg(sf, rd, f'(uint16_t){src}'))
+                    if immr == 0 and imms == 31 and sf:
+                        return Insn('op', set_reg(sf, rd, f'(uint32_t){src}'))
+                    if imms >= immr:  # UBFX
+                        sh = f'({src} >> {immr})' if immr else src
+                        return Insn('op', set_reg(sf, rd, f'{sh} & {hx(ones(imms - immr + 1))}'))
+                    # UBFIZ: imms < immr (imms + 1 < immr)
+                    return Insn('op', set_reg(sf, rd, f'({src} & {hx(ones(imms + 1))}) << {size - immr}'))
+                rot = f'ROR{size}({src}, {immr})' if immr else src
                 return Insn('op', set_reg(sf, rd, f'{rot} & {hx(wmask & tmask)}'))
             if opc == 0:  # SBFM
+                if immr < size and imms < size:
+                    if imms == size - 1:  # ASR (or MOV when immr == 0)
+                        expr = f'(uint{size}_t)((int{size}_t){src} >> {immr})' if immr else src
+                        return Insn('op', set_reg(sf, rd, expr))
+                    if immr == 0 and imms == 7:  # SXTB
+                        return Insn('op', set_reg(sf, rd, f'(uint{size}_t)(int{size}_t)(int8_t){src}'))
+                    if immr == 0 and imms == 15:  # SXTH
+                        return Insn('op', set_reg(sf, rd, f'(uint{size}_t)(int{size}_t)(int16_t){src}'))
+                    if immr == 0 and imms == 31 and sf:  # SXTW
+                        return Insn('op', set_reg(sf, rd, f'(uint64_t)(int64_t)(int32_t){src}'))
+                rot = f'ROR{size}({src}, {immr})' if immr else src
                 top = f'(uint{size}_t)(-(int{size}_t)(({src} >> {imms}) & 1))'
                 return Insn('op', set_reg(
                     sf, rd, f'({top} & {hx(~tmask & ones(size))}) | ({rot} & {hx(wmask & tmask)})'))
             if opc == 1:  # BFM
+                rot = f'ROR{size}({src}, {immr})' if immr else src
                 dst = R(sf, rd)
                 bot = f'(({dst} & {hx(~wmask & ones(size))}) | ({rot} & {hx(wmask)}))'
                 return Insn('op', set_reg(
@@ -331,6 +359,13 @@ class Lifter:
             if crn == 3 and op1 == 3 and rt == 31:  # barriers
                 if op2 == 2:
                     return Insn('op', 'c->excl_addr = ~0ull;')
+                if op2 == 6:  # ISB: instruction sync only, no cross-thread data fence
+                    return Insn('op', '__asm__ volatile("" ::: "memory");')
+                if op2 in (4, 5):  # DSB / DMB: *LD -> acquire, *ST -> release, full -> seq_cst
+                    if (crm & 3) == 1:
+                        return Insn('op', '__atomic_thread_fence(__ATOMIC_ACQUIRE);')
+                    if (crm & 3) == 2:
+                        return Insn('op', '__atomic_thread_fence(__ATOMIC_RELEASE);')
                 return Insn('op', '__atomic_thread_fence(__ATOMIC_SEQ_CST);')
             raise Unsupported(f'pstate/system {w:08x}')
         if op0 == 1:  # SYS
