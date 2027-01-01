@@ -18,10 +18,6 @@ extern "C" {
 #endif
 
 int rh_load(void);
-/* Call before SDL_Init(). On SDL 3.4.x (3004000..3004999), when renhdrum.dll loads, xbox_enabled is on,
-   and SDL_JOYSTICK_RAWINPUT is unset (NULL), sets SDL_JOYSTICK_RAWINPUT="1" and returns 1.
-   Leaves all hints untouched (never sets WGI, XInput, DirectInput, or GameInput) and returns 0 otherwise. */
-int rh_sdl_hints(void);
 void rh_attach(void *pad);
 int rh_detach(void *pad);
 int rh_vibration(int side, float al, float fl, float ah, float fh);

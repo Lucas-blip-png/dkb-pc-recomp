@@ -35,7 +35,7 @@ LINUX_ARM64_FILES = ((RELEASE + 'librenhdrum-linux-arm64.so', 'librenhdrum.so', 
 LINUX_FILES = LINUX_ARM64_FILES if platform.machine().lower() in ('aarch64', 'arm64') else LINUX_X64_FILES
 FILES = LINUX_FILES if sys.platform.startswith('linux') else WINDOWS_FILES
 
-__all__ = ['FetchError', 'TAG', 'FILES', 'WINDOWS_FILES', 'LINUX_FILES', 'total_bytes', 'installed', 'fetch']
+__all__ = ['FetchError', 'TAG', 'FILES', 'WINDOWS_FILES', 'LINUX_FILES', 'total_bytes', 'installed', 'fetch', 'outdated']
 
 
 def total_bytes():
@@ -47,6 +47,15 @@ def installed(folder):
     try:
         return all((Path(folder) / name).stat().st_size == size and _sha256(Path(folder) / name) == sha
                    for _, name, size, sha in FILES)
+    except OSError:
+        return False
+
+
+def outdated(folder):
+    """True when folder holds a library other than the pinned one."""
+    _, name, _, sha = FILES[0]
+    try:
+        return _sha256(Path(folder) / name) != sha
     except OSError:
         return False
 

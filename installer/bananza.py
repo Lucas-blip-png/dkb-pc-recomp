@@ -1852,6 +1852,8 @@ class Renhdrum(Step):
     def on_skip(self, ctx, reason):
         if reason == 'disabled':
             ctx.reporter.log('renhdrum: disabled; nothing fetched, files already there stay')
+            if renhdrum_platform() and renhdrum.outdated(ctx.dest):   # the new game refuses an older library
+                ctx.reporter.warning('warn.dkb_renhdrum_old')
 
     def key(self, ctx):
         return digest('renhdrum', renhdrum.TAG, ctx.state.get('renhdrum') or 'on')

@@ -748,7 +748,11 @@ static void hd_settings_apply(void) {
     const char *keys[] = {"trigger_strength", "trigger_sensitivity"};
     const char *cfgs[] = {"DKB_RENHDRUM_TRIGGER_STRENGTH", "DKB_RENHDRUM_TRIGGER_SENSITIVITY"};
     const int max[] = {125, 2};
+    static int pushed[2];
     for (int i = 0; i < 2; i++) {
+        // An unset key leaves what renhdrum.ini holds; one that was set and then reset goes back to the default.
+        if (!cfg_is_set(cfgs[i]) && !pushed[i]) continue;
+        pushed[i] = 1;
         int v = cfg_int(cfgs[i]), old;
         v = v < 0 ? 0 : v > max[i] ? max[i] : v;
         if (rh_option_get(keys[i], &old) == 0 && old != v) rh_option_set(keys[i], v);
@@ -1034,9 +1038,6 @@ static void start(void) {
     if (e && !strcmp(e, "none")) { state = -1; rt_log("input: disabled (DKB_INPUT=none)"); return; }
     steam_reveal();
     hidapi_libusb_configure();
-#if defined(_WIN32) || defined(__linux__)
-    if (strcmp(cfg_value("DKB_RENHDRUM"), "off") != 0) rh_sdl_hints();
-#endif
     if (!SDL_Init(SDL_INIT_GAMEPAD)) { state = -1; rt_log("input: SDL gamepad init failed (%s), keyboard only", SDL_GetError()); }
     else state = 1;
 #if defined(_WIN32) || defined(__linux__)
@@ -1450,9 +1451,6 @@ int input_sony_pad_present(void) {
     // (SDL_hid_init), and on Linux the subsystem stays up for start(). One decision for both calls means start() never
     // depends on the quit below taking HIDAPI back down.
     hidapi_libusb_configure();
-#if defined(_WIN32) || defined(__linux__)
-    if (strcmp(cfg_value("DKB_RENHDRUM"), "off") != 0) rh_sdl_hints();
-#endif
     // SDL_Init counts its callers, so start() initialising the subsystem again later is harmless.
     if (!SDL_Init(SDL_INIT_GAMEPAD)) {
         rt_log("input: PlayStation prompts: SDL gamepad init failed (%s)", SDL_GetError());

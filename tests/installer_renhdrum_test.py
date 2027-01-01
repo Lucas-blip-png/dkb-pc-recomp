@@ -138,6 +138,18 @@ class RenhdrumPlanTest(unittest.TestCase):
                         self.assertFalse(ctx.will_run(step.id))
                         self.assertEqual(ctx.reasons[step.id], 'disabled')
 
+    def test_unticked_warns_about_old_library(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            reporter = mock.Mock()
+            ctx = SimpleNamespace(dest=Path(tmp), reporter=reporter)
+            step = bananza.Renhdrum()
+            with mock.patch.object(bananza, 'renhdrum_platform', return_value=True):
+                step.on_skip(ctx, 'disabled')
+                reporter.warning.assert_not_called()   # no library, nothing to warn about
+                (Path(tmp) / renhdrum.FILES[0][1]).write_bytes(b'old version')
+                step.on_skip(ctx, 'disabled')
+            reporter.warning.assert_called_once_with('warn.dkb_renhdrum_old')
+
     def test_enabled_plan_without_record(self):
         step = bananza.Renhdrum()
         ctx = Context(SimpleNamespace(release='test'), None, None, None, None,

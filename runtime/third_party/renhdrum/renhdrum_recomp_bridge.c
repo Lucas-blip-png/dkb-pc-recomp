@@ -320,8 +320,6 @@ static struct {
 
     /* SDL3 version & hints */
     int (SDLCALL *get_version)(void);
-    const char *(SDLCALL *get_hint)(const char *);
-    bool (SDLCALL *set_hint)(const char *, const char *);
 
     /* SDL3 properties & audio */
     uint32_t (*get_gamepad_props)(void *);
@@ -378,8 +376,6 @@ static void init_sdl(void) {
         rh_load_proc(&sdl.get_joy_props, m, "SDL_GetJoystickProperties");
         rh_load_proc(&sdl.get_bool_prop, m, "SDL_GetBooleanProperty");
         rh_load_proc(&sdl.get_version, m, "SDL_GetVersion");
-        rh_load_proc(&sdl.get_hint, m, "SDL_GetHint");
-        rh_load_proc(&sdl.set_hint, m, "SDL_SetHint");
         rh_load_proc(&sdl.hd_set_no_queue, m, "SDL_HDRumbleSetNoQueue");
         rh_load_proc(&sdl.hd_set_no_queue_bt, m, "SDL_HDRumbleSetNoQueueBluetooth");
         rh_load_proc(&sdl.hd_set_bt_after_input, m, "SDL_HDRumbleSetBluetoothAfterInput");
@@ -2265,13 +2261,13 @@ static int rh_has_touch_api(void) {
     return rh.ds_touch_hit && rh.ds_touch_push && rh.ds_touch_reset;
 }
 
-/* Caller holds slot->dsp_lock (exclusive) or owns a freshly created DSP. */
 static volatile LONG rh_ds_speaker_percent = RENHDRUM_HD_HAPTICS_SPEAKER_PERCENT;
 
 static int rh_ds_speaker_level(void) {
     return (int)InterlockedCompareExchange(&rh_ds_speaker_percent, 0, 0);
 }
 
+/* Caller holds slot->dsp_lock (exclusive) or owns a freshly created DSP. */
 static void rh_ds_apply_speaker_locked(RenHdcDualSenseDsp *dsp, int on) {
     if (!dsp || !rh.ds_set_speaker) return;
     int ever = InterlockedCompareExchange(&rh_touch_used_ever, 0, 0) != 0;
@@ -2440,7 +2436,8 @@ static void rh_ds_sync_hd_haptics_slot(int slot_idx) {
     }
 
     if (!slot->is_bt) {
-        if (want && (slot->audio_stream || slot->dev2) && !slot->speaker_on) {
+        int spk_want = want && rh_ds_speaker_level() > 0;   /* 0% closes the USB speaker route */
+        if (spk_want && (slot->audio_stream || slot->dev2) && !slot->speaker_on) {
             AcquireSRWLockExclusive(&slot->dsp_lock);
             if (slot->dsp) {
                 rh_ds_apply_speaker_locked(slot->dsp, 1);
@@ -2452,13 +2449,14 @@ static void rh_ds_sync_hd_haptics_slot(int slot_idx) {
                 slot->speaker_logged = 1;
                 log_speaker = 1;
             }
-        } else if (!want && slot->speaker_on) {
+        } else if (!spk_want && slot->speaker_on) {
             AcquireSRWLockExclusive(&slot->dsp_lock);
             if (slot->dsp) {
                 rh_ds_apply_speaker_locked(slot->dsp, 0);
             }
             ReleaseSRWLockExclusive(&slot->dsp_lock);
             slot->speaker_on = 0;
+            slot->speaker_logged = 0;
             close_speaker = 1;
         } else if (slot->speaker_on) {
             AcquireSRWLockExclusive(&slot->dsp_lock);
@@ -3748,7 +3746,8 @@ static void rh_ds_trigger_step(RhDsSlot *slot, int64_t now_us, int is_right,
                 } else if (slot->preset_active[is_right]) {
                     if (pt == 1) memcpy(effect11, p11, 11), changed = 1;
                 } else if (slot->tri_last_valid[is_right]) {
-                    if (tri_changed == 1) memcpy(effect11, tri_eff, 11), changed = 1;
+                    /* pt: a timed preset ended by itself, so the trigger goes back to layer 1 even if it is unchanged. */
+                    if (tri_changed == 1 || pt == 1) memcpy(effect11, slot->tri_last[is_right], 11), changed = 1;
                 } else if (pt == 1) {
                     memcpy(effect11, p11, 11);
                     changed = 1;
@@ -5387,8 +5386,14 @@ int rh_load(void) {
     rh.dll = dlopen(dll_path, RTLD_NOW | RTLD_LOCAL);
 #endif
     if (!rh.dll) {
+#ifdef _WIN32
         hos_log("renhdrum: off (" RH_LIB_NAME " not found beside exe)");
         snprintf(rh_load_err, sizeof(rh_load_err), RH_LIB_NAME " not found beside exe: normal rumble");
+#else
+        const char *err = dlerror();   /* a missing file and a library that does not load differ here */
+        hos_log("renhdrum: off (%s)", err ? err : RH_LIB_NAME " not found beside exe");
+        snprintf(rh_load_err, sizeof(rh_load_err), RH_LIB_NAME " not loaded: normal rumble");
+#endif
         InterlockedExchange(&rh_load_tried_fast, 1);
         ReleaseSRWLockExclusive(&rh_init_lock);
         return 0;
@@ -5615,17 +5620,6 @@ static int rh_is_sdl_34(void) {
     return v >= 3004000 && v <= 3004999;
 }
 
-int rh_sdl_hints(void) {
-    init_sdl();
-    if (!rh_is_sdl_34() || !sdl.get_hint || !sdl.set_hint) return 0;
-    if (sdl.get_hint("SDL_JOYSTICK_RAWINPUT") != NULL) return 0;
-    if (!rh_load()) return 0;
-    if (!rh_read_opts().xbox_enabled) return 0;
-    if (!sdl.set_hint("SDL_JOYSTICK_RAWINPUT", "1")) return 0;
-    hos_log("renhdrum: sdl 3.4 detected, set SDL_JOYSTICK_RAWINPUT=1 for xbox trigger rumble");
-    return 1;
-}
-
 static void rh_deck_attach(void *pad, int direct_only) {
     if (direct_only && !rh_deck_has_hid()) return;
     if (!direct_only && !sdl.send_effect && !rh_deck_has_hid()) return;
@@ -5687,6 +5681,19 @@ void rh_attach(void *pad) {
         }
         return;
     }
+#ifndef _WIN32
+    {   /* DualSense, Switch Pro or Steam Controller without hidraw access */
+        static int hint_logged;
+        const char *path = sdl.get_gamepad_path ? sdl.get_gamepad_path(pad) : NULL;
+        int uses_hidraw = vid == 0x054C || (vid == 0x057E && pid == 0x2009) ||
+                          (vid == 0x28DE && (pid == 0x1302 || pid == 0x1303 || pid == 0x1304));
+        if (uses_hidraw && !is_virtual && !hint_logged && (!path || strncmp(path, "/dev/hidraw", 11) != 0)) {
+            hint_logged = 1;
+            hos_log("renhdrum: pad %04x:%04x not opened through hidraw (%s); install steam-devices for its udev rules",
+                    vid, pid, path ? path : "no path");
+        }
+    }
+#endif
 
     int bt = 0;
     if (sdl.is_sdl3 && sdl.get_conn) {
