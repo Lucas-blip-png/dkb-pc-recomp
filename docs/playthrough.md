@@ -4,11 +4,11 @@ What has been checked of the whole game, and how. "OK" here means less than "fin
 
 ## How it was tested
 
-Every stage of the game was started by pointing a save at it (`tools/save_warp.py`) and letting it run for 55 seconds of
-game time, of which 20 to 30 are in the stage. All of 1.0.0, and the layers and about
-half of the rest on 3.2.0, ran the 0.7.4 package installed over 0.7.3; the other half ran the same game code from a
-local build a few hours earlier. "OK" means that the stage loaded, drew
-and was still running at the end, and its last picture was looked at. Nobody played it: a door that does not open or a
+Each stage marked below was started by pointing a save at it (`tools/save_warp.py`) and letting it run for 55 to 80
+seconds of game time, of which 20 to 30 are in the stage. 1.0.0 (but for its cutscene stages), and the layers and more
+than half of the rest on 3.2.0, ran the 0.7.4 package installed over 0.7.3; the others ran the same game code from a
+local build a few hours earlier. "OK" means that the stage loaded, drew and was still running at the end, and its last
+picture was looked at. Nobody played it: a door that does not open or a
 boss that cannot be beaten would not show.
 
 In the battles DK stands still while the enemies attack, so some of them ended on the "try again" screen; those were run
@@ -29,11 +29,11 @@ Two things this cannot reach:
 | @infinite99ks (#657) | 3.2.0 | 0.5.7 | Finished the game |
 | @BonsoelKobra (#574) | 3.2.0 | 0.5.1 | Finished the game with some crashes at short cutscenes, then played the Bananza rehearsals |
 | @supermahdi-enjoyer (#518) | 3.2.0 | 0.5.1, 0.5.2 | Reached the credits; King K. Rool's third phase and New Donk City were slow, fixed since; the credits dropped frames |
-| Angel (Discord, 20 December 2026) | not said | not said | Finished the game; the characters looked doubled in the wardrobe, fixed in 0.7.4 |
+| Angel (Discord, 20 December 2026) | not said | not said | Finished the game; the characters looked doubled when changing outfits, very likely the wardrobe bug fixed in 0.7.4 |
 | @OmarGaber4445 (#3) | not said | not said | At the last boss without a crash |
 
-Nobody has reported a full run on a 0.7.x version by name yet. If you finish the game, please say so in an issue, with your version: it is
-what 1.0.0 of this project waits for.
+Nobody has reported a full run on a 0.7.x version by name yet. If you finish the game, please say so in an issue, with
+your version: it is what 1.0.0 of this project waits for.
 
 ## Layers, in story order
 
@@ -126,6 +126,7 @@ Long play: 45 minutes without a stop of scripted walking, digging, driving and f
 
 ## Not tested
 
+- On 1.0.0: the battles, the bonus rooms and most challenge ruins. On both versions: 55 of the 59 cutscene stages.
 - Each boss fight from start to end, and the cutscenes around it.
 - The story's events in order: doors, conversations and unlocks that need the state of a played save.
 - Two players, and Emerald Rush beyond its entrance and one challenge.
