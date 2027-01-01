@@ -5,13 +5,13 @@
 
 [frame rate]
 # Frame rate limit: 30, 40, 45, 60, 90, 120, 144, 240, any whole rate from 30 to 360, display (the refresh rate of the
-# window's monitor) or unlimited (no wait; with vk_present = fifo the monitor still caps it). Above 60 and unlimited
-# are experimental and need realtime = 1. Changes while the game runs take effect at once.
+# window's monitor) or unlimited (no wait; with vk_present = fifo the monitor still caps it). Anything other than 60
+# needs realtime = 1 (the default); above 60 is experimental. Changes while the game runs take effect at once.
 # fps_limit = 60
 # Older key, read only while fps_limit is unset: fps60 = 0 means a limit of 30.
 # fps60 = 1
-# Real-time frame step: game speed follows the clock instead of the frame count.
-# Bananza: experimental, defaults to 0. TotK: defaults to 1. Changing this needs a restart.
+# Real-time frame step: game speed follows the clock instead of the frame count, so one late frame costs its own delay
+# and does not drop the game to 30 fps. 0 keeps the game's own timing. Changing this needs a restart.
 # realtime = 1
 # Cloth simulation on the real-time clock. Needs realtime = 1.
 # cloth_realtime = 1
@@ -153,7 +153,7 @@
 [display]
 # Device profile: auto (the handheld the firmware names), desktop (none), deck, ally, legiongo or claw. Under a profile the
 # keys this file does not set default to fullscreen = 1, render_scale = game, vk_present = fifo and, per profile,
-# window_size = output_res = 1280x800 (deck, legiongo) or 1920x1080 (ally, claw), fps_limit = 40.
+# window_size = output_res = 1280x800 (deck, legiongo) or 1920x1080 (ally, claw).
 # Starting points, not measured yet. Read at start.
 # device_profile = auto
 # Presentation mode: mailbox (default when the driver offers it, vsync otherwise), fifo (vsync) or immediate.

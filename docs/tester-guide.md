@@ -83,7 +83,7 @@ mode; for Game Mode, add `dkb` from the install folder to Steam as a non-Steam g
 
 The game recognises the Deck (LCD and OLED) and uses its `deck` device profile for every setting `dkb.ini` does not set:
 fullscreen, the screen's own 1280x800 (16:10: the camera and interface take that shape), the game's own 3D scale,
-vsync and a 40 fps limit. These are starting points, not measurements. What helps most:
+vsync. These are starting points, not measurements. What helps most:
 
 1. The performance overlay (F10, or both stick clicks L3 + R3) in full mode: the frame rate, mean and longest frame
    time over a minute in the tutorial cave, on the Hilltop Layer and while smashing a lot of terrain, with the
@@ -105,11 +105,11 @@ The ROG Ally family (Ally, Ally X, the 2025 Xbox Allys), Lenovo Legion Go, Go 2 
 `cfg: device profile` line says which and why; `desktop` with the strings it saw when none matched). Like the Deck's,
 they are defaults for every setting `dkb.ini` does not set, all fullscreen with vsync (`fifo`) and `render_scale = game`:
 
-| `device_profile` | Machines | `window_size` and `output_res` | `fps_limit` |
-|---|---|---|---|
-| `ally` | ROG Ally, Ally X, ROG Xbox Ally (X) | 1920x1080 (16:9 screen, no HUD overlay needed) | 40 |
-| `legiongo` | Legion Go, Go 2, Go S | 1280x800, as the Deck (16:10 screens) | 40 (the 144 Hz Legion Go and Go 2 judder at 40 without VRR; a measured rate will replace it) |
-| `claw` | MSI Claw A1M, 7 AI+, 8 AI+ | 1920x1080 (the 8 AI+'s 16:10 screen letterboxes it) | 40 |
+| `device_profile` | Machines | `window_size` and `output_res` |
+|---|---|---|
+| `ally` | ROG Ally, Ally X, ROG Xbox Ally (X) | 1920x1080 (16:9 screen, no HUD overlay needed) |
+| `legiongo` | Legion Go, Go 2, Go S | 1280x800, as the Deck (16:10 screens) |
+| `claw` | MSI Claw A1M, 7 AI+, 8 AI+ | 1920x1080 (the 8 AI+'s 16:10 screen letterboxes it) |
 
 These are starting points, not measurements, and your numbers replace them. Send the same measurements as for the
 Deck, with the model, the power mode (watts), the Windows version, and the profile line from the log; `fps_limit` 30, 40,

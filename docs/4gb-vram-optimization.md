@@ -49,8 +49,7 @@ sharpness = 40
 
 Everything else can stay at its default. In particular:
 
-- `realtime` and `cloth_realtime` are still experimental on Bananza. Try them only on their own, and turn them off if
-  something behaves oddly.
+- `realtime` is on by default since 0.7.4: a late frame costs its own delay instead of dropping the game to 30 fps.
 - `nx2_read_nowait` is opt-in on purpose: its background write-back can overwrite CPU writes made after the invalidate
   returns. Leave it off.
 - `async_preempt` is already on by default, and `pipe_skip` is already `fullscreen`.
