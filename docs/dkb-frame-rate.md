@@ -1,12 +1,26 @@
-# Experimental Bananza frame timing
+# Bananza frame timing
 
-Bananza 1.0.0 can adjust game timing to measured frame duration. This is
-experimental and off by default. In **Display → Frame rate**, enable **Allow higher frame rates**
-and restart once. The same setting is `DKB_REALTIME=1`
-in the environment, or `realtime = 1` in `dkb.ini`.
-With it enabled, the frame rate limit, including **Monitor refresh**,
-applies cap changes without restarting. The default cap remains 60 FPS. TotK
-retains its existing on-by-default timing setting.
+Since 0.7.4 Bananza runs with the real-time step by default: game time follows the measured frame time. The setting is
+**Allow higher frame rates** in **Display → Frame rate**, `realtime` in `dkb.ini` or `DKB_REALTIME` in the environment;
+`realtime = 0` keeps the game's own timing. Changing it needs a restart.
+
+Why it is on: the game's own controller shows every frame for two 60 Hz ticks as soon as frames run late, and keeps
+doing so until the load is light again. A PC that could do 47 FPS then shows 30 (#819, #853). Measured with the same
+build, the setting off and on, three rounds each on a Ryzen 7 5700X held to few logical processors, limit 60:
+
+| Scene | Off | On |
+|---|---|---|
+| 1.0.0, tutorial cave, 2 processors | 30.2, 30.2, 30.1 FPS | 47.7, 47.3, 47.4 FPS |
+| 3.2.0, Emerald Rush entrance, 3 processors: frames over 25 ms | 357, 336, 329 | 37, 36, 45 |
+| the same: 1% low | 24.4, 24.5, 24.5 FPS | 40.4, 40.0, 38.8 FPS |
+
+Between whole ticks some of the game's code needs help, as it counts started or whole 60 Hz ticks. A step within 1% of
+whole ticks is handed over as whole ticks (`frame_rate.c` `step_store`), and at a limit of 60 or less no step is under
+one tick. Four places take the fraction into account: radial blur lifetimes, the player's damped velocity, the stick
+spin and two envelope followers (`blur_frames`, `damped_sum`, `spin_step`, `follow_ticks`).
+
+The frame rate limit, including **Monitor refresh**, applies without restarting. The default stays 60 FPS, and on a
+59.94 Hz monitor the limit of 60 runs at the monitor's rate.
 Numeric caps in configuration accept 30 through 360; this is an experimental
 range, not a claim that all rates or scenes have been validated.
 
@@ -42,7 +56,7 @@ that number, 240 at most (#813); **Monitor refresh** and unlimited keep 120. The
 FPS, and crashed in the draw-record merge job (`main+0xa68f80`) only with no
 ceiling, although that run averaged fewer FPS than the 200 FPS ceiling. Without
 a minimum step very short frames (a level transition) hand the game steps of
-1 to 4 ms. The default minimum dynamic step is 1/120 s. If a late present catches up and
+1 to 4 ms. The default minimum dynamic step is 1/120 s, and 1/60 s at a limit of 60 or less. If a late present catches up and
 its five-frame average falls below the minimum, the simulation advances by
 the minimum and deducts the extra time from later, longer steps. The
 fixed-step

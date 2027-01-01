@@ -411,28 +411,26 @@ int cfg_load(const char *path) {
 //
 // The Steam Deck (LCD Jupiter, OLED Galileo; 1280x800, 16:10, 4 Zen 2 cores, RDNA 2 with 8 CUs sharing 16 GB): the game
 // at the screen's 1280x800 with its own 5/6 scene (the aspect patch gives the camera its 16:10, resolution.c, and the
-// romfs-patches-1280x800 overlay the HUD's); fullscreen and vsync, as gamescope composes Game Mode; 40 fps, which
-// divides 40 Hz (and 120 Hz on the OLED).
+// romfs-patches-1280x800 overlay the HUD's); fullscreen and vsync, as gamescope composes Game Mode.
 // The Windows handhelds follow it. Output sizes are the ones setup has HUD overlays for (tools/dkb_wide_layout.py):
 // 16:9 screens (ROG Ally family 1920x1080, MSI Claw A1M and Claw 7 AI+ 1920x1080) take a plain 1920x1080 and need none;
 // the 16:10 Legion Go (2560x1600) takes the Deck's 1280x800. The Claw 8 AI+ (1920x1200) is 16:10 but shares the claw
-// profile, so it letterboxes the 16:9 output until testers show it needs its own. FPS_LIMIT: 40 everywhere, which divides
-// the 120 Hz panels (Ally, Claw, Legion Go S); on the Legion Go's 144 Hz it does not, but 48 is not a choice of the
-// menu's frame rate row (menu.cpp row_fps_limit), so it waits for testers' numbers. All of these are starting points to replace with testers' numbers
-// (docs/tester-guide.md).
+// profile, so it letterboxes the 16:9 output until testers show it needs its own. No frame limit: the profiles named 40 fps, which
+// did nothing while Bananza kept the game's own timing, and no tester has measured it. All of these are starting points
+// to replace with testers' numbers (docs/tester-guide.md).
 // MENU_SCALE 120: the F1 menu a fifth larger, as a 7 to 8.8 inch screen held in the hands shows the desktop size at
 // well under half its height on a 24 inch monitor; 130 cut the tab names on the Deck's 1280x800.
 typedef struct { const char *name; struct { const char *key, *value; } kv[7]; } DeviceProfile;
 static const DeviceProfile PROFILES[] = {
     {"desktop", {{0}}},   // index 0: none
     {"deck", {{"FULLSCREEN", "1"}, {"WINDOW_SIZE", "1280x800"}, {"OUTPUT_RES", "1280x800"}, {"RENDER_SCALE", "game"},
-              {"VK_PRESENT", "fifo"}, {"FPS_LIMIT", "40"}, {"MENU_SCALE", "120"}}},
+              {"VK_PRESENT", "fifo"}, {"MENU_SCALE", "120"}}},
     {"ally", {{"FULLSCREEN", "1"}, {"WINDOW_SIZE", "1920x1080"}, {"OUTPUT_RES", "1920x1080"}, {"RENDER_SCALE", "game"},
-              {"VK_PRESENT", "fifo"}, {"FPS_LIMIT", "40"}, {"MENU_SCALE", "120"}}},
+              {"VK_PRESENT", "fifo"}, {"MENU_SCALE", "120"}}},
     {"legiongo", {{"FULLSCREEN", "1"}, {"WINDOW_SIZE", "1280x800"}, {"OUTPUT_RES", "1280x800"}, {"RENDER_SCALE", "game"},
-                  {"VK_PRESENT", "fifo"}, {"FPS_LIMIT", "40"}, {"MENU_SCALE", "120"}}},
+                  {"VK_PRESENT", "fifo"}, {"MENU_SCALE", "120"}}},
     {"claw", {{"FULLSCREEN", "1"}, {"WINDOW_SIZE", "1920x1080"}, {"OUTPUT_RES", "1920x1080"}, {"RENDER_SCALE", "game"},
-              {"VK_PRESENT", "fifo"}, {"FPS_LIMIT", "40"}, {"MENU_SCALE", "120"}}},
+              {"VK_PRESENT", "fifo"}, {"MENU_SCALE", "120"}}},
 };
 #define N_PROFILES ((int)(sizeof PROFILES / sizeof *PROFILES))
 static int profile = -1;   // index into PROFILES; -1 until profile_of
@@ -507,7 +505,7 @@ int vk_driver_env_apply(void) { return 0; }
 // nothing; 1..5 is Minimum, Low, Medium, High, Ultra; recommended picks the level the machine fits (cfg_preset_score).
 // A NULL cell leaves the key at the built-in default. On Bananza OUTPUT_RES is the game's virtual display (built-in
 // 2880x1620); the game draws its 3D smaller and upscales it unless SCENE_RES = full (level 4: DLAA with DLSS). No
-// frame limit here: below or above 60 it needs the experimental real-time step (frame_rate.c frame_limit_live).
+// frame limit here: it is the player's choice.
 // "dlss|fsr3" is DLSS in the Windows and Linux builds on an NVIDIA GPU with its model next to the executable
 // (nvngx_dlss.dll, libnvidia-ngx-dlss.so.<version>), FSR 3.1 otherwise (cfg_preset_resolve). Not applied under a
 // device profile, which has its own table.
@@ -721,9 +719,6 @@ const CfgMeta *cfg_meta_at(int i) {
     // no setting is present, including the menu's default marker and Reset.
     static const CfgMeta dkb_output = {"OUTPUT_RES", "2880x1620", NULL, RESTART};
     if (!rt_game_version && !strcmp(metas[i].key, "OUTPUT_RES")) return &dkb_output;
-    // Bananza timing is experimental; TotK retains its established default.
-    static const CfgMeta dkb_realtime = {"REALTIME", "0", "0|1", RESTART};
-    if (!rt_game_version && !strcmp(metas[i].key, "REALTIME")) return &dkb_realtime;
     return &metas[i];
 }
 
