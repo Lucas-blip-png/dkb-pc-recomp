@@ -4,6 +4,8 @@ DKB Recomp 0.7.4: a static recompilation of *Donkey Kong Bananza* (Switch 2) to 
 
 **If you play with a DualSense and detailed haptics (RenHDrum), please update**: 0.7.3 crashes there after about 20 minutes.
 
+**This update takes longer than usual on NVIDIA cards, once**: the driver now knows the game as DKB Recomp, so the shaders it had stored under the old name are built again. From 0.7.3 it took 9 minutes here on a Ryzen 7 5700X; later updates are back to a few minutes.
+
 ## What is new since 0.7.3
 
 ### Frame rate
