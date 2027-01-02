@@ -19,7 +19,8 @@ typedef struct __attribute__((aligned(16))) Cpu {
     uint64_t fpsr;           // 328
     uint64_t excl_val_hi;    // 336: upper half of a 128-bit exclusive pair (LDXP/LDAXP of two X registers)
     uint64_t excl_ver;       // 344: version of the reservation granule at the load exclusive (cpu_excl_ver)
-    uint8_t _pad[512 - 352];
+    void *dcache;            // 352: per-Cpu L1 dispatch cache (dispatch.c), or NULL to fall back to TLS
+    uint8_t _pad[512 - 360];
     __uint128_t v[32];       // 512
 } Cpu;
 
@@ -108,10 +109,14 @@ void fnprof_hit(uint64_t addr, uint64_t lr, uint64_t x0);
 // while the version is odd: asynchronous preemption only redirects a thread whose host rip is in lifted code
 // (kernel.c ap_try), and a thread stopped with its granule odd would make every other thread's store exclusive to that
 // granule fail until it ran again. Granules share slots by hash; a collision only adds spurious failures.
-#define EXCL_SLOTS 4096   // power of two: excl_slot takes the top 12 bits of the hash
-extern uint64_t cpu_excl_ver[EXCL_SLOTS];
+#define EXCL_SLOTS 2048   // power of two: excl_slot takes the top 11 bits of the hash (2048 * 64 B = 128 KiB)
+typedef struct __attribute__((aligned(64))) {
+    uint64_t ver;
+} CpuExclSlot;
+_Static_assert(sizeof(CpuExclSlot) == 64, "CpuExclSlot");
+extern CpuExclSlot cpu_excl_ver[EXCL_SLOTS];
 static inline uint64_t *excl_slot(uint64_t a) {
-    return &cpu_excl_ver[((a >> 4) * 0x9e3779b97f4a7c15ull) >> 52];
+    return &cpu_excl_ver[((a >> 4) * 0x9e3779b97f4a7c15ull) >> 53].ver;
 }
 static inline uint64_t excl_load_ver(uint64_t a) {   // before the value, so a store between the two fails the reservation
     return __atomic_load_n(excl_slot(a), __ATOMIC_ACQUIRE);
@@ -125,10 +130,12 @@ static inline void excl_give(uint64_t *slot, uint64_t ver, int stored) {
     __atomic_store_n(slot, stored ? ver + 2 : ver, __ATOMIC_RELEASE);
 }
 #ifdef CPU_EXCL_DEFINE
-uint64_t cpu_excl_ver[EXCL_SLOTS] __attribute__((aligned(64)));
+CpuExclSlot cpu_excl_ver[EXCL_SLOTS];
 #define EXCL_STORE(N, T)                                                                   \
     __attribute__((noinline)) uint32_t excl_store##N(uint64_t a, uint64_t ver, uint64_t old, uint64_t v) { \
         uint64_t *slot = excl_slot(a);                                                     \
+        if (__atomic_load_n(slot, __ATOMIC_RELAXED) != ver) return 1;                      \
+        if (__atomic_load_n((const T *)(uintptr_t)a, __ATOMIC_RELAXED) != (T)old) return 1;\
         if (!excl_take(slot, ver)) return 1;                                               \
         T expected = (T)old;                                                               \
         int stored = __atomic_compare_exchange_n((T *)(uintptr_t)a, &expected, (T)v, 0,    \
@@ -149,7 +156,7 @@ uint64_t cpu_excl_ver[EXCL_SLOTS] __attribute__((aligned(64)));
         return v;                                                                          \
     }                                                                                      \
     static inline uint32_t stx##N(Cpu *c, uint64_t a, uint64_t v) {                        \
-        if (c->excl_addr != a) return 1;                                                   \
+        if (c->excl_addr != a || (c->excl_ver & 1)) return 1;                              \
         c->excl_addr = ~0ull;                                                              \
         return excl_store##N(a, c->excl_ver, c->excl_val, v);                              \
     }                                                                                      \
@@ -170,6 +177,10 @@ EXCL(64, uint64_t)
 __attribute__((noinline)) uint32_t excl_store128(uint64_t a, uint64_t ver, uint64_t old_lo, uint64_t old_hi,
                                                  uint64_t lo, uint64_t hi) {
     uint64_t *slot = excl_slot(a);
+    if (__atomic_load_n(slot, __ATOMIC_RELAXED) != ver) return 1;
+    const uint64_t *p = (const uint64_t *)(uintptr_t)a;
+    if (__atomic_load_n(&p[0], __ATOMIC_RELAXED) != old_lo ||
+        __atomic_load_n(&p[1], __ATOMIC_RELAXED) != old_hi) return 1;
     if (!excl_take(slot, ver)) return 1;
     __uint128_t expected = ((__uint128_t)old_hi << 64) | old_lo;
     __uint128_t v = ((__uint128_t)hi << 64) | lo;
@@ -190,7 +201,7 @@ static inline __uint128_t ldxp128(Cpu *c, uint64_t a) {
     return v;
 }
 static inline uint32_t stxp128(Cpu *c, uint64_t a, uint64_t lo, uint64_t hi) {
-    if (c->excl_addr != a) return 1;
+    if (c->excl_addr != a || (c->excl_ver & 1)) return 1;
     c->excl_addr = ~0ull;
     return excl_store128(a, c->excl_ver, c->excl_val, c->excl_val_hi, lo, hi);
 }
@@ -394,14 +405,49 @@ FL_ADC(32, uint32_t)
 #undef CPU_FL
 
 // ---- bit ops
-#define ROR64(v, r) ((uint64_t)(v) >> ((r) & 63) | (uint64_t)(v) << ((64 - ((r) & 63)) & 63))
-#define ROR32(v, r) ((uint32_t)(v) >> ((r) & 31) | (uint32_t)(v) << ((32 - ((r) & 31)) & 31))
+#ifndef __has_builtin
+#define __has_builtin(x) 0
+#endif
+static inline uint64_t ROR64(uint64_t v, unsigned r) {
+#if __has_builtin(__builtin_rotateright64)
+    return __builtin_rotateright64(v, r & 63u);
+#else
+    r &= 63u;
+    return r ? (v >> r) | (v << (64u - r)) : v;
+#endif
+}
+static inline uint32_t ROR32(uint32_t v, unsigned r) {
+#if __has_builtin(__builtin_rotateright32)
+    return __builtin_rotateright32(v, r & 31u);
+#else
+    r &= 31u;
+    return r ? (v >> r) | (v << (32u - r)) : v;
+#endif
+}
 static inline uint64_t clz64(uint64_t v) { return v ? __builtin_clzll(v) : 64; }
 static inline uint32_t clz32(uint32_t v) { return v ? __builtin_clz(v) : 32; }
 static inline uint64_t cls64(uint64_t v) { return clz64(v ^ (uint64_t)((int64_t)v >> 1)) - 1; }
 static inline uint32_t cls32(uint32_t v) { return clz32(v ^ (uint32_t)((int32_t)v >> 1)) - 1; }
-static inline uint64_t rbit64(uint64_t v) { return __builtin_bitreverse64(v); }
-static inline uint32_t rbit32(uint32_t v) { return __builtin_bitreverse32(v); }
+static inline uint64_t rbit64(uint64_t v) {
+#if __has_builtin(__builtin_bitreverse64)
+    return __builtin_bitreverse64(v);
+#else
+    v = ((v >> 1) & 0x5555555555555555ull) | ((v & 0x5555555555555555ull) << 1);
+    v = ((v >> 2) & 0x3333333333333333ull) | ((v & 0x3333333333333333ull) << 2);
+    v = ((v >> 4) & 0x0f0f0f0f0f0f0f0full) | ((v & 0x0f0f0f0f0f0f0f0full) << 4);
+    return __builtin_bswap64(v);
+#endif
+}
+static inline uint32_t rbit32(uint32_t v) {
+#if __has_builtin(__builtin_bitreverse32)
+    return __builtin_bitreverse32(v);
+#else
+    v = ((v >> 1) & 0x55555555u) | ((v & 0x55555555u) << 1);
+    v = ((v >> 2) & 0x33333333u) | ((v & 0x33333333u) << 2);
+    v = ((v >> 4) & 0x0f0f0f0fu) | ((v & 0x0f0f0f0fu) << 4);
+    return __builtin_bswap32(v);
+#endif
+}
 static inline uint32_t rev16_32(uint32_t v) { return ((v & 0x00ff00ffu) << 8) | ((v >> 8) & 0x00ff00ffu); }
 static inline uint64_t rev16_64(uint64_t v) {
     return ((v & 0x00ff00ff00ff00ffull) << 8) | ((v >> 8) & 0x00ff00ff00ff00ffull);

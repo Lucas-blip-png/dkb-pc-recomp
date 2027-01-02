@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "cfg.h"
+#include "dispatch.h"
 #include "host.h"
 #include "kernel.h"
 #include "platform/platform.h"
@@ -69,8 +70,9 @@ struct RtThread {
     uint64_t entry, arg, stack_top;
     int prio, core;
     uint64_t mask;
-    int started, exited, closed, cancel, is_main;
+    int started, exited, exiting, closed, cancel, is_main;
     PlatCond cv;
+    int cv_sleeping;           // sleeping inside plat_cond_wait / plat_cond_wait_ms on cv (holding G)
     // current wait
     int wkind, woke;
     uint64_t waddr, wkey;
@@ -98,13 +100,16 @@ struct RtThread {
     uint64_t wake_at, grant_at;   // when a wait was signalled and a core granted, until the thread runs again
     uint64_t lw_ns, lw_n, lw_max, lg_ns, lg_n, lg_max, sl_n, sl_req, sl_act;   // those latencies; SleepThread asked/took
     uint64_t sp_n, sp_ho, sp_site;   // spin wait passes and core handoffs, the last loop head (the thread writes them)
+    uint64_t sw_head, sw_t0, sw_last;   // rt_spin_gate wait tracking (only the thread itself writes them)
+    uint32_t sw_cnt;
     RtThread *target;          // as a core waiter: the owner core_kick asked to give its core up for it (holding G)
     // DKB_ASYNC_PREEMPT (holding G)
     PlatIntr *hthr;            // the host thread, for plat_intr_stop / resume; open while it may own a core
     uint64_t ap_rip;           // the interrupted host rip kern_ap_stub returns to
-    uint64_t ap_last;          // the last redirect attempt on this owner
+    uint64_t ap_next;          // earliest timestamp (ns) for the next redirect attempt on this owner
     uint64_t ap_sent_at;       // when the pending redirect was sent
     int ap_pending;            // redirected to kern_ap_stub, which has not reached kern_ap_yield yet
+    int ap_in_flight;          // an ap_try() is currently stopping/resuming this thread outside G
     // DKB_CORE_DIAG (holding G, except dg_host_end, which only the thread itself writes)
     uint64_t dg_since;         // as a waiter: core wait start
     int dg_cls;                // as a waiter: DG_* class at the start of the wait
@@ -139,7 +144,7 @@ static struct { int type; void *obj; } g_h[MAX_H];
 static _Thread_local RtThread *tcur;
 _Static_assert(offsetof(RtThread, preempt) == 0, "host.h kern_preempt_pending reads the first int");
 _Static_assert(offsetof(RtThread, host_depth) == sizeof(int), "host.h kern_host_depth reads the second int");
-static RtThread *g_all, *g_wait, *g_main;
+static RtThread *g_all, *g_wait, *g_lock_wait, *g_main;
 static uint64_t g_next_id = 0x51, g_wseq, g_created;
 static uint64_t g_main_stack;
 
@@ -239,8 +244,19 @@ static RtThread *cur(uint32_t svc) {
 }
 
 // ---- wait primitives (holding G)
+// W_LOCK waiters live on g_lock_wait; W_CONDVAR, W_ADDRESS and W_SYNC waiters live on g_wait.
+static void wait_link(RtThread *t, int kind) {
+    RtThread **head = (kind == W_LOCK) ? &g_lock_wait : &g_wait;
+    t->wkind = kind;
+    __atomic_store_n(&t->woke, 0, __ATOMIC_RELEASE);
+    t->wseq = ++g_wseq;
+    t->next = *head;
+    *head = t;
+}
+
 static void wait_unlink(RtThread *t) {
-    for (RtThread **p = &g_wait; *p; p = &(*p)->next)
+    RtThread **head = (t->wkind == W_LOCK) ? &g_lock_wait : &g_wait;
+    for (RtThread **p = head; *p; p = &(*p)->next)
         if (*p == t) {
             *p = t->next;
             break;
@@ -251,25 +267,30 @@ static void wait_unlink(RtThread *t) {
 // The waiter to wake in kernel order. Lock waits match by lock address, condvar waits by key, arbiter waits by
 // address.
 static RtThread *pick(int kind, uint64_t a) {
+    RtThread *head = (kind == W_LOCK) ? g_lock_wait : g_wait;
     RtThread *b = NULL;
-    for (RtThread *t = g_wait; t; t = t->next) {
+    for (RtThread *t = head; t; t = t->next) {
         if (t->wkind != kind || (kind == W_CONDVAR ? t->wkey : t->waddr) != a) continue;
         if (!b || t->prio < b->prio || (t->prio == b->prio && t->wseq < b->wseq)) b = t;
     }
     return b;
 }
 
-static void wake(RtThread *t, uint32_t res) {
-    wait_unlink(t);
+static void wake_unlinked(RtThread *t, uint32_t res) {
     t->wkind = W_NONE;
-    t->woke = 1;
+    __atomic_store_n(&t->woke, 1, __ATOMIC_RELEASE);
     t->wres = res;
     t->waker = tcur ? tcur->handle : 0;
     if (g_cw_on) t->cw_woke_at = kern_now_ns();
     if (rt_trace & RT_TRACE_SCHED) t->wake_at = kern_now_ns();
     if (g_crit_on) crit_add(CRIT_WAKE, t->handle, t->waker, 0, 0, t->wake_at);
     if (kern_sched_handoff) ho_note(t);
-    plat_cond_signal(&t->cv);
+    if (t->cv_sleeping) plat_cond_signal(&t->cv);
+}
+
+static void wake(RtThread *t, uint32_t res) {
+    wait_unlink(t);
+    wake_unlinked(t, res);
 }
 
 static void wake_sync_waiters(void) {
@@ -292,8 +313,7 @@ static volatile int32_t g_mspin_now;
 static void mspin_count(int woke, int got, uint64_t ns);
 
 // Holding G on entry and return, not meanwhile: polls *p until it is nonzero (woke) or >= 0 (!woke), or until end.
-// Capped by g_mspin_cap (cores_enabled) so the core holders keep host processors, and yields every 256
-// iterations so a descheduled holder on the same core can run.
+// Capped by g_mspin_cap (cores_enabled) so the core holders keep host processors.
 static void mspin(const int *p, int woke, uint64_t end) {
     int32_t cap = g_mspin_cap;
     if (cap <= 0 || __atomic_add_fetch(&g_mspin_now, 1, __ATOMIC_RELAXED) > cap) {
@@ -308,8 +328,7 @@ static void mspin(const int *p, int woke, uint64_t end) {
         int v = __atomic_load_n(p, __ATOMIC_ACQUIRE);
         if ((got = woke ? v != 0 : v >= 0)) break;
         if ((i & 15) == 0 && (now = kern_now_ns()) >= end) break;
-        if ((i & 255) == 255) plat_yield();
-        else plat_pause();
+        plat_pause();
     }
     __atomic_sub_fetch(&g_mspin_now, 1, __ATOMIC_RELAXED);
     if (got && count) now = kern_now_ns();
@@ -319,12 +338,8 @@ static void mspin(const int *p, int woke, uint64_t end) {
 
 // SleepConditionVariableSRW counts milliseconds: round up (late is legal, early is not) and re-check the deadline
 // against the performance counter, because the wait may also end early.
-static uint32_t block_inner(RtThread *t, int kind, int64_t ns) {
-    t->wkind = kind;
-    t->woke = 0;
-    t->wseq = ++g_wseq;
-    t->next = g_wait;
-    g_wait = t;
+static uint32_t block_inner(RtThread *t, int kind, int64_t ns, int linked) {
+    if (!linked) wait_link(t, kind);
     if (ns == 0) {
         wait_unlink(t);
         t->wkind = W_NONE;
@@ -333,11 +348,16 @@ static uint32_t block_inner(RtThread *t, int kind, int64_t ns) {
     uint64_t now = kern_now_ns();
     int forever = ns < 0 || (uint64_t)ns > UINT64_MAX - now;
     uint64_t deadline = forever ? 0 : now + (uint64_t)ns;
-    if (g_mspin_ns && (kind == W_LOCK || kind == W_CONDVAR))
-        mspin(&t->woke, 1, now + (forever || deadline - now > g_mspin_ns ? g_mspin_ns : deadline - now));
+    if (g_mspin_ns && (kind == W_LOCK || kind == W_CONDVAR)) {
+        uint64_t spin = kind == W_CONDVAR && g_mspin_ns > 4000ull ? 4000ull : g_mspin_ns;
+        if (!forever && deadline - now < spin) spin = deadline - now;
+        mspin(&t->woke, 1, now + spin);
+    }
     while (!t->woke) {
         if (forever) {
+            t->cv_sleeping = 1;
             plat_cond_wait(&t->cv, &G);
+            t->cv_sleeping = 0;
             continue;
         }
         now = kern_now_ns();
@@ -347,7 +367,9 @@ static uint32_t block_inner(RtThread *t, int kind, int64_t ns) {
             return R_TIMEOUT;
         }
         uint64_t ms = (deadline - now + 999999) / 1000000;
+        t->cv_sleeping = 1;
         plat_cond_wait_ms(&t->cv, &G, ms > 0xFFFFFFF0u ? 0xFFFFFFF0u : (uint32_t)ms);
+        t->cv_sleeping = 0;
     }
     if (t->wake_at) {
         uint64_t d = kern_now_ns() - t->wake_at;
@@ -403,6 +425,7 @@ static int cores_enabled(void) {
         uint32_t cpus = plat_cpu_usable();
         int set = e && *e;
         int32_t safe = (int32_t)cpus - NCORE - 2, half = cpus >= 2 ? (int32_t)(cpus / 2) : 0;
+        if (cpus >= 8 && safe < 2) safe = 2;
 #ifdef _WIN32
         int def_on = g_cores_on && safe > 0 && !strcmp(cfg_device_profile(), "desktop");
 #else
@@ -681,8 +704,9 @@ void kern_core_waits_exit(void) {   // on an exit path: a lock that stays held d
 //   core to a thread that then spun on that lock).
 // DKB_ASYNC_PREEMPT=0 keeps the old scheduling exactly: raw priorities, no interruption, no disable_count; =2 keeps
 // inheritance and the preemption disable without interrupting owners.
-#define AP_FIRST_NS 250000ull   // the waiter spins this long before the first interruption (most waits end sooner)
-#define AP_GAP_NS 1000000ull    // and interrupts the same owner at most this often
+#define AP_FIRST_NS 250000ull     // the waiter spins this long before the first interruption (most waits end sooner)
+#define AP_GAP_NS 1000000ull      // and interrupts the same owner at most this often
+#define AP_SHORT_GAP_NS 150000ull // shorter retry delay when refused only for exception dispatch or non-lifted PC
 static int g_ap = -1, g_ap_int;   // g_ap_int: interrupt owners (DKB_ASYNC_PREEMPT=2: inheritance and disable only)
 static int g_ap_log;              // redirects logged so far (AP_LOG_N)
 #define AP_LOG_N 40
@@ -759,14 +783,22 @@ static void ap_init(void) {
 }
 
 // Horizon's priority inheritance: o counts at the priority of the best thread blocked on a guest mutex it owns (the
-// owner is read from the mutex word, so it follows hand-offs). Holding G.
-static int eff_prio(const RtThread *o) {
+// owner is read from the mutex word, so it follows hand-offs), transitively up to 8 hops. Holding G.
+static int eff_prio_depth(const RtThread *o, int depth) {
     int p = o->prio;
-    for (const RtThread *w = g_wait; w; w = w->next)
-        if (w->wkind == W_LOCK && w->prio < p && w->waddr &&
-            (__atomic_load_n((const uint32_t *)(uintptr_t)w->waddr, __ATOMIC_RELAXED) & ~WAITERS_BIT) == o->handle)
-            p = w->prio;
+    for (const RtThread *w = g_lock_wait; w; w = w->next) {
+        if (w == o || !w->waddr) continue;
+        if ((__atomic_load_n((const uint32_t *)(uintptr_t)w->waddr, __ATOMIC_RELAXED) & ~WAITERS_BIT) != o->handle)
+            continue;
+        int wp = (depth < 7 && g_lock_wait->next) ? eff_prio_depth(w, depth + 1) : w->prio;
+        if (wp < p) p = wp;
+    }
     return p;
+}
+
+static int eff_prio(const RtThread *o) {
+    if (!g_lock_wait) return o->prio;
+    return eff_prio_depth(o, 0);
 }
 
 // The priority the virtual cores go by: raw with DKB_ASYNC_PREEMPT=0, as before.
@@ -1037,11 +1069,11 @@ enum { AP_NONE, AP_RETRY, AP_SENT };
 static int ap_try(RtThread *w) {
     RtThread *o = w->target;
     if (!o || o->cur_core < 0 || !o->preempt) return AP_NONE;
-    if (!o->hthr) return AP_RETRY;
+    if (!o->hthr || o->ap_in_flight || o->exited || o->exiting) return AP_RETRY;
     int safe = RT_KNOB_ON(g_ap_safe_mode);
     uint64_t now = kern_now_ns();
     int stale = 0;   // a pending redirect old enough to be checked for loss
-    if (o->ap_pending) {
+    if (__atomic_load_n(&o->ap_pending, __ATOMIC_RELAXED)) {
         if (!safe || now - o->ap_sent_at < AP_LOST_NS) return AP_RETRY;
         stale = 1;
     }
@@ -1055,59 +1087,99 @@ static int ap_try(RtThread *w) {
         g_ap_deferred++;
         return AP_RETRY;
     }
-    if (o->ap_last && now - o->ap_last < AP_GAP_NS) return AP_RETRY;
-    o->ap_last = now;
-    uint64_t rip, rsp;
-    int st = plat_intr_stop(o->hthr, &rip, &rsp);
+    if (now < o->ap_next) return AP_RETRY;
+    PlatIntr *hthr = o->hthr;
+    uint32_t o_handle = o->handle;
+    int o_prio = o->prio;
+    o->ap_in_flight = 1;
+    unlock();
+
+    // Outside G: stop, inspect, and resume o without holding G (zero deadlock risk; thread_finish waits for
+    // ap_in_flight == 0 before freeing hthr/tlr/o).
+    uint64_t rip = 0, rsp = 0;
+    int st = plat_intr_stop(hthr, &rip, &rsp);
     if (!st) {
+        lock();
+        o->ap_next = now + AP_GAP_NS;
+        o->ap_in_flight = 0;
+        if (o->exiting && o->cv_sleeping) plat_cond_signal(&o->cv);
         g_ap_fail++;
         return AP_RETRY;
     }
     int r = AP_RETRY, in_gen = rip >= g_gen_lo && rip <= g_gen_hi;
-    int lost_log = 0, unrep_log = 0;
-    uint32_t lost_h = 0;
-    int lost_prio = 0;
-    double lost_age_ms = 0;
-    uint64_t lost_old_rip = 0, lost_cur_rip = 0;
+    int short_gap = 0, lost_expired = 0;
+    uint64_t lost_old_rip = 0, lost_sent_at = 0;
+    enum { AP_REF_NONE, AP_REF_PC, AP_REF_HOST, AP_REF_DEF, AP_REF_EXC, AP_REF_SVC, AP_REF_UNREP, AP_REF_GONE } ref =
+        AP_REF_NONE;
     uint64_t to = 0;
-    if (stale && in_gen) {
+    int cur_pending = __atomic_load_n(&o->ap_pending, __ATOMIC_ACQUIRE);
+    if (cur_pending && stale && in_gen) {
+        lost_expired = 1;
+        lost_old_rip = o->ap_rip;
+        lost_sent_at = o->ap_sent_at;
+        __atomic_store_n(&o->ap_pending, 0, __ATOMIC_RELEASE);
+        cur_pending = 0;
+    }
+    if (__atomic_load_n(&o->cur_core, __ATOMIC_ACQUIRE) < 0 || !__atomic_load_n(&o->preempt, __ATOMIC_ACQUIRE)) {
+        ref = AP_REF_GONE;
+    } else if (!in_gen) {
+        ref = AP_REF_PC;
+        short_gap = 1;
+    } else if (cur_pending) {
+        // still pending (defensive)
+    } else if (__atomic_load_n(&o->host_depth, __ATOMIC_ACQUIRE) > 0) {
+        ref = AP_REF_HOST;
+    } else if (tl[0]) {
+        tl[1] = 1;
+        ref = AP_REF_DEF;
+    } else if (safe && st == PLAT_INTR_IN_EXCEPTION) {
+        ref = AP_REF_EXC;
+        short_gap = 1;
+    } else if (safe && st == PLAT_INTR_IN_SERVICE) {
+        ref = AP_REF_SVC;
+    } else if (safe && st == PLAT_INTR_UNREPORTED) {
+        ref = AP_REF_UNREP;
+    } else {
+        o->ap_rip = rip;
+        o->ap_sent_at = now;
+        __atomic_store_n(&o->ap_pending, 1, __ATOMIC_RELEASE);
+        to = (uint64_t)(uintptr_t)kern_ap_stub;
+    }
+    int res_ok = plat_intr_resume(hthr, to);
+    uint64_t t_after = __atomic_load_n(&g_cw_on, __ATOMIC_RELAXED) ? kern_now_ns() : 0;
+
+    lock();
+    if (to && !res_ok) __atomic_store_n(&o->ap_pending, 0, __ATOMIC_RELEASE);
+    o->ap_next = now + (short_gap ? AP_SHORT_GAP_NS : AP_GAP_NS);
+    o->ap_in_flight = 0;
+    if (o->exiting && o->cv_sleeping) plat_cond_signal(&o->cv);
+    int lost_log = 0, unrep_log = 0;
+    if (lost_expired) {
         g_ap_lost++;
         if (g_ap_lost_log < AP_LOST_LOG_N) {
             g_ap_lost_log++;
             lost_log = 1;
-            lost_h = o->handle;
-            lost_prio = o->prio;
-            lost_age_ms = (now - o->ap_sent_at) / 1e6;
-            lost_old_rip = o->ap_rip;
-            lost_cur_rip = rip;
         }
-        o->ap_pending = 0;
     }
-    if (!in_gen)
-        g_ap_pc++;
-    else if (__atomic_load_n(&o->host_depth, __ATOMIC_RELAXED) > 0)
-        g_ap_host++;
-    else if (tl[0]) {
-        tl[1] = 1;
-        g_ap_deferred++;
-    } else if (safe && st == PLAT_INTR_IN_EXCEPTION)
-        g_ap_exc++;
-    else if (safe && st == PLAT_INTR_IN_SERVICE)
-        g_ap_svc++;
-    else if (safe && st == PLAT_INTR_UNREPORTED) {
+    switch (ref) {
+    case AP_REF_PC: g_ap_pc++; break;
+    case AP_REF_HOST: g_ap_host++; break;
+    case AP_REF_DEF: g_ap_deferred++; break;
+    case AP_REF_EXC: g_ap_exc++; break;
+    case AP_REF_SVC: g_ap_svc++; break;
+    case AP_REF_UNREP:
         g_ap_unrep++;
         if (!g_ap_unrep_log) {
             g_ap_unrep_log = 1;
             unrep_log = 1;
         }
-    } else {
-        o->ap_rip = rip;
-        o->ap_pending = 1;
-        o->ap_sent_at = now;
-        to = (uint64_t)(uintptr_t)kern_ap_stub;
+        break;
+    case AP_REF_GONE:
+        r = (w->target && w->target->cur_core >= 0 && w->target->preempt) ? AP_RETRY : AP_NONE;
+        break;
+    case AP_REF_NONE: break;
     }
-    if (!plat_intr_resume(o->hthr, to)) {
-        o->ap_pending = 0;
+    if (!res_ok) {
         g_ap_fail++;
     } else if (to) {
         g_ap_sent++;
@@ -1115,13 +1187,13 @@ static int ap_try(RtThread *w) {
     }
     if (lost_log)
         rt_log("kernel: the redirect of %#x p%d sent %.2f ms ago at exe+%#llx was lost (it runs at exe+%#llx)",
-               lost_h, lost_prio, lost_age_ms, (unsigned long long)(lost_old_rip - plat_exe_base()),
-               (unsigned long long)(lost_cur_rip - plat_exe_base()));
+               o_handle, o_prio, (now - lost_sent_at) / 1e6, (unsigned long long)(lost_old_rip - plat_exe_base()),
+               (unsigned long long)(rip - plat_exe_base()));
     if (unrep_log)
         rt_log("kernel: asynchronous preemption redirect refused because the OS did not set "
                "CONTEXT_EXCEPTION_REPORTING (e.g. Wine); set DKB_AP_SAFE=0 to redirect anyway");
     if (g_cw_on) {   // core wait counters: the cost of a stop and resume, and when the first interruption went out
-        uint64_t d = kern_now_ns() - now;
+        uint64_t d = t_after > now ? t_after - now : 0;
         g_cwf.stops++;
         g_cwf.stop_ns += d;
         if (d > g_cwf.stop_max) g_cwf.stop_max = d;
@@ -1132,8 +1204,8 @@ static int ap_try(RtThread *w) {
     }
     if (r == AP_SENT && g_ap_log < AP_LOG_N) {
         g_ap_log++;
-        rt_log("kernel: interrupt %#x p%d at exe+%#llx rsp %#llx for %#x p%d", o->handle, o->prio,
-               (unsigned long long)(o->ap_rip - plat_exe_base()), (unsigned long long)rsp, w->handle, w->prio);
+        rt_log("kernel: interrupt %#x p%d at exe+%#llx rsp %#llx for %#x p%d", o_handle, o_prio,
+               (unsigned long long)(rip - plat_exe_base()), (unsigned long long)rsp, w->handle, w->prio);
     }
     return r;
 }
@@ -1256,7 +1328,7 @@ static void dg_done(RtThread *t) {
 // its guest lr. Holding G; the owner is resumed before anything that could take a lock it holds.
 static void dg_sample(RtThread *t) {
     RtThread *o = t->target;
-    if (!o || o->cur_core < 0 || !o->hthr || g_dg_samples >= DG_SAMPLES) return;
+    if (!o || o->cur_core < 0 || !o->hthr || o->ap_in_flight || g_dg_samples >= DG_SAMPLES) return;
     uint64_t rip, rsp;
     if (!plat_intr_stop(o->hthr, &rip, &rsp)) return;
     int depth = __atomic_load_n(&o->host_depth, __ATOMIC_RELAXED);
@@ -1317,7 +1389,7 @@ static void stall_dump(uint64_t idle_ns) {
         // Where its host thread is now (sampled twice, 1 ms apart), and what asynchronous preemption would see there:
         // the preemption disable count, a redirect still pending, whether the rip is in lifted code.
         uint64_t rip[2] = {0, 0}, rsp;
-        for (int k = 0; k < 2 && o->hthr; k++) {
+        for (int k = 0; k < 2 && o->hthr && !o->ap_in_flight; k++) {
             if (k) plat_sleep_ms(1);
             if (plat_intr_stop(o->hthr, &rip[k], &rsp)) plat_intr_resume(o->hthr, 0);
         }
@@ -1374,7 +1446,7 @@ void kern_cores_report(const char *tag) {
         o[i].h = t->handle, o[i].prio = t->prio, o[i].now = prio_of(t), o[i].mask = t->mask, o[i].self = t == tcur;
         o[i].lr = t->cur ? t->cur->x[30] : 0;
         uint64_t rsp;
-        if (!o[i].self && t->hthr && plat_intr_stop(t->hthr, &o[i].rip, &rsp)) {
+        if (!o[i].self && t->hthr && !t->ap_in_flight && plat_intr_stop(t->hthr, &o[i].rip, &rsp)) {
             plat_intr_resume(t->hthr, 0);
             o[i].sampled = 1;
         }
@@ -1537,13 +1609,13 @@ static void core_grant(int c) {
     if (!b) return;
     *bp = b->cnext;
     b->cnext = NULL;
-    b->cur_core = c;
+    __atomic_store_n(&b->cur_core, c, __ATOMIC_RELEASE);
     g_core_owner[c] = b;
     core_count();
     if (g_diag > 0) b->dg_rel = g_dg_rel;
     b->cw_rel = g_put_why;
     if (rt_trace & RT_TRACE_SCHED) b->grant_at = kern_now_ns();
-    plat_cond_signal(&b->cv);
+    if (b->cv_sleeping) plat_cond_signal(&b->cv);
 }
 
 // t gives its core up; the core it held, now free, or -1 when it held none.
@@ -1565,8 +1637,8 @@ static int core_release(RtThread *t) {
         t->dg_kick = t->dg_host_end = t->dg_pc = t->dg_lr = t->dg_hrip = 0;
         t->dg_host_kick = 0;
     }
-    t->cur_core = -1;
-    t->preempt = 0;
+    __atomic_store_n(&t->cur_core, -1, __ATOMIC_RELEASE);
+    __atomic_store_n(&t->preempt, 0, __ATOMIC_RELEASE);
     g_core_owner[c] = NULL;
     return c;
 }
@@ -1619,7 +1691,7 @@ static void core_kick(void) {
         // sleeps for good.
         int wake = g_ap_int && (w[k]->target != o || !o->preempt);
         w[k]->target = o;
-        if (wake) plat_cond_signal(&w[k]->cv);
+        if (wake && w[k]->cv_sleeping) plat_cond_signal(&w[k]->cv);
         if (o->preempt) continue;
         if (rt_trace & RT_TRACE_SCHED) {
             o->pre_since = kern_now_ns();
@@ -1655,7 +1727,7 @@ static void core_take(RtThread *t) {
     t->cw_blk = 0;
     t->cw_core0 = 0;
     if (c >= 0) {
-        t->cur_core = c;
+        __atomic_store_n(&t->cur_core, c, __ATOMIC_RELEASE);
         g_core_owner[c] = t;
         core_count();
         acct(t, S_RUN);
@@ -1681,7 +1753,10 @@ static void core_take(RtThread *t) {
     if (g_ap_int && t->target && t->cur_core < 0) {   // most waits end within microseconds: spin before interrupting
         uint64_t end = kern_now_ns() + AP_FIRST_NS;
         unlock();
-        while (__atomic_load_n(&t->cur_core, __ATOMIC_RELAXED) < 0 && kern_now_ns() < end) plat_pause();
+        for (unsigned i = 0; __atomic_load_n(&t->cur_core, __ATOMIC_ACQUIRE) < 0; i++) {
+            if ((i & 15) == 0 && kern_now_ns() >= end) break;
+            plat_pause();
+        }
         lock();
         if (t->cur_core >= 0) g_ap_spin_ok++;
     } else if (g_mspin_ns && t->cur_core < 0) {
@@ -1691,10 +1766,13 @@ static void core_take(RtThread *t) {
     while (t->cur_core < 0) {
         uint32_t ms = 0;   // 0: until signalled
         if (g_ap_int && ap_try(t) != AP_NONE) ms = 1;   // the owner keeps its core: again in a millisecond
+        if (t->cur_core >= 0) break;   // granted while ap_try released G
         int sample = g_diag > 0 && !sampled && (t->dg_cls == DG_GAME || t->dg_cls == DG_HOST);
         if (sample && !ms) ms = 2;
+        t->cv_sleeping = 1;
         if (ms) plat_cond_wait_ms(&t->cv, &G, ms);
         else plat_cond_wait(&t->cv, &G);
+        t->cv_sleeping = 0;
         if (sample && t->cur_core < 0 && kern_now_ns() - t->dg_since >= 2000000) {
             sampled = 1;
             dg_sample(t);
@@ -1783,7 +1861,7 @@ static int ho_give(RtThread *t, RtThread *w, int blocking) {
     for (const RtThread *q = g_core_wait; q; q = q->cnext)
         if (core_allowed(q, c) && prio_of(q) <= wp) return 0;  // a core waiter as good came first
     core_release(t);
-    w->cur_core = c;
+    __atomic_store_n(&w->cur_core, c, __ATOMIC_RELEASE);
     g_core_owner[c] = w;
     w->ho_got = 1;
     core_count();
@@ -1829,18 +1907,22 @@ void kern_svc_return(void) {
 
 static uint32_t block(RtThread *t, int kind, int64_t ns) {
     t->waker = 0;
-    if (ns == 0) return block_inner(t, kind, ns);
+    if (ns == 0) return R_TIMEOUT;
     uint64_t t0 = g_cw_on ? kern_now_ns() : 0;   // core wait counters
     if (t0 && t->is_main) {
         g_cw_epoch++;
         g_cw_main_t0 = t0;
     }
     t->cw_woke_at = 0;
+    // Link W_LOCK waiters before releasing the core so core_grant() and core_kick() immediately see the mutex owner's
+    // inherited priority.
+    if (kind == W_LOCK) wait_link(t, W_LOCK);
     RtThread *w = t->ho_cand ? ho_cand_take(t) : NULL;
     if (!w || !ho_give(t, w, 1)) core_put(t);
+    if (kind == W_LOCK && g_core_wait) core_kick();
     acct(t, st_of(kind));
     t->nblk++;
-    uint32_t r = block_inner(t, kind, ns);
+    uint32_t r = block_inner(t, kind, ns, kind == W_LOCK);
     t->ho_transit = 0;
     if (t0) {
         uint64_t now = kern_now_ns();
@@ -1892,13 +1974,16 @@ void kern_core_back(int *away) {
 #define SPIN_GAP_NS 20000ull
 static int g_spin_on = -1;
 static uint64_t g_spin_handoff_ns;
-static _Thread_local uint64_t sw_head, sw_t0, sw_last;
 
 void rt_spin_gate(Cpu *c, uint64_t head) {
     (void)c;
     plat_pause();
     RtThread *t = tcur;
     if (!t) return;
+    if (__atomic_load_n(&t->preempt, __ATOMIC_RELAXED)) {
+        kern_checkpoint();
+        return;
+    }
     if (g_spin_on < 0) {
         const char *e = cfg_get("DKB_SPIN_HANDOFF_US");
         g_spin_handoff_ns = (uint64_t)(e && *e ? atoll(e) : 50) * 1000;
@@ -1907,20 +1992,32 @@ void rt_spin_gate(Cpu *c, uint64_t head) {
     }
     t->sp_n++;
     t->sp_site = head;
-    uint64_t now = kern_now_ns();
-    if (head != sw_head || now - sw_last > SPIN_GAP_NS) {   // a new wait
-        sw_head = head;
-        sw_t0 = now;
+    if (head != t->sw_head || !t->sw_t0) {
+        uint64_t now = kern_now_ns();
+        t->sw_head = head;
+        t->sw_t0 = now;
+        t->sw_last = now;
+        t->sw_cnt = 1;
+        return;
     }
-    sw_last = now;
-    if (!g_spin_on || t->cur_core < 0 || now - sw_t0 < g_spin_handoff_ns ||
+    if ((t->sw_cnt++ & 15u) != 0) return;
+    uint64_t now = kern_now_ns();
+    if (now - t->sw_last > SPIN_GAP_NS) {   // a new wait at the same loop head
+        t->sw_t0 = now;
+        t->sw_last = now;
+        return;
+    }
+    t->sw_last = now;
+    if (!g_spin_on || t->cur_core < 0 || now - t->sw_t0 < g_spin_handoff_ns ||
         !__atomic_load_n(&g_core_wait, __ATOMIC_RELAXED))   // a racy look: a waiter missed now is seen at the next pass
         return;
     t->sp_ho++;
     int away = kern_core_away();
-    plat_yield();
     kern_core_back(&away);
-    sw_last = kern_now_ns();
+    now = kern_now_ns();
+    t->sw_t0 = now;
+    t->sw_last = now;
+    t->sw_cnt = 1;
 }
 
 // A pending preempt request, at an SVC or an indirect call. The core goes over only if a better thread still waits
@@ -1936,7 +2033,7 @@ void kern_checkpoint(void) {
     int better = t->cur_core >= 0 && core_better_waiter(t, t->cur_core);
     if (better && ap_disabled(t)) {   // preemption disabled: the switch comes at SVC 0x36
         ap_tlr(t)[1] = 1;
-        t->preempt = 0;
+        __atomic_store_n(&t->preempt, 0, __ATOMIC_RELEASE);
         g_ap_deferred++;
     } else if (better) {
         g_put_why = CW_REL_CHECKPOINT;
@@ -1944,7 +2041,7 @@ void kern_checkpoint(void) {
         g_put_why = CW_REL_YIELD;
         core_take(t);
     } else {
-        t->preempt = 0;
+        __atomic_store_n(&t->preempt, 0, __ATOMIC_RELEASE);
         t->pre_since = 0;
         t->dg_kick = t->dg_host_end = 0;
         t->dg_host_kick = 0;
@@ -1959,7 +2056,7 @@ uint64_t kern_ap_rip(void) { return tcur->ap_rip; }
 void kern_ap_yield(void) {
     RtThread *t = tcur;
     lock();
-    t->ap_pending = 0;
+    __atomic_store_n(&t->ap_pending, 0, __ATOMIC_RELEASE);
     g_ap_reached++;
     if (t->preempt && t->cur_core >= 0 && !ap_disabled(t) && core_better_waiter(t, t->cur_core)) {
         if (g_diag > 0) {   // the guest pc is the one of the last dispatch: the interrupted host rip says where it was
@@ -1987,14 +2084,15 @@ static void kern_ap_fault(uint64_t *rip) {
     uint64_t r = *rip;
     if (r < g_gen_lo || r > g_gen_hi) return;
     lock();
-    if (t->cur_core >= 0 && t->preempt && !t->ap_pending && __atomic_load_n(&t->host_depth, __ATOMIC_RELAXED) == 0) {
+    if (t->cur_core >= 0 && t->preempt && !t->ap_pending && !t->ap_in_flight &&
+        __atomic_load_n(&t->host_depth, __ATOMIC_RELAXED) == 0) {
         if (ap_disabled(t)) {
             ap_tlr(t)[1] = 1;
             g_ap_deferred++;
         } else if (core_better_waiter(t, t->cur_core)) {
             t->ap_rip = r;
-            t->ap_pending = 1;
             t->ap_sent_at = kern_now_ns();
+            __atomic_store_n(&t->ap_pending, 1, __ATOMIC_RELEASE);
             *rip = (uint64_t)(uintptr_t)kern_ap_stub;
             g_ap_fault++;
         }
@@ -2223,22 +2321,33 @@ static inline int cas32(uint64_t a, uint32_t *exp, uint32_t v) {
     return __atomic_compare_exchange_n((uint32_t *)(uintptr_t)a, exp, v, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
 }
 
-// Release the lock at addr: hand it to the best waiter, or clear it.
+// Release the lock at addr: hand it to the best waiter, or clear it (single pass over g_lock_wait).
 static void lock_handoff(uint64_t addr) {
-    RtThread *w = pick(W_LOCK, addr);
+    RtThread *b = NULL, **bp = NULL;
     int more = 0;
-    if (!w) {
+    for (RtThread **p = &g_lock_wait; *p; p = &(*p)->next) {
+        RtThread *t = *p;
+        if (t->waddr != addr) continue;
+        if (!b) {
+            b = t;
+            bp = p;
+        } else {
+            more = 1;
+            if (t->prio < b->prio || (t->prio == b->prio && t->wseq < b->wseq)) {
+                b = t;
+                bp = p;
+            }
+        }
+    }
+    if (!b) {
         st32(addr, 0);
         return;
     }
-    for (RtThread *t = g_wait; t; t = t->next)
-        if (t != w && t->wkind == W_LOCK && t->waddr == addr) {
-            more = 1;
-            break;
-        }
-    st32(addr, w->wtag | (more ? WAITERS_BIT : 0));
+    *bp = b->next;
+    b->next = NULL;
+    st32(addr, b->wtag | (more ? WAITERS_BIT : 0));
     if (g_cw_on) g_cwf.handoffs++;
-    wake(w, 0);
+    wake_unlinked(b, 0);
 }
 
 // A condvar waiter takes its lock: directly if free (and wakes), else it becomes a lock waiter behind the others.
@@ -2254,12 +2363,13 @@ static void lock_acquire_for(RtThread *t, uint64_t addr, uint32_t tag) {
         }
         if (cas32(addr, &v, v | WAITERS_BIT)) break;
     }
+    wait_unlink(t);
     acct(t, S_LOCK);
     t->wobj = v & ~WAITERS_BIT;
-    t->wkind = W_LOCK;
     t->waddr = addr;
     t->wtag = tag;
-    t->wseq = ++g_wseq;
+    wait_link(t, W_LOCK);
+    if (g_core_wait) core_kick();
 }
 
 // ---- threads
@@ -2281,6 +2391,7 @@ static RtThread *thr_new(int prio, int core, uint64_t mask) {
     c->tpidr = (uint64_t)(uintptr_t)t->tls;
     c->excl_addr = ~0ull;
     c->thread = t;
+    c->dcache = rt_dispatch_dcache_alloc();
     t->cpu = t->cur = c;
     return t;
 }
@@ -2301,6 +2412,7 @@ static void thr_free(RtThread *t) {   // holding G; t has exited and its handle 
         }
     mem_kernel_free(t->tlr, TLR_SIZE + THREAD_OBJ_SIZE);
     mem_kernel_free(t->tls, TLS_SIZE);
+    rt_dispatch_dcache_free(t->cpu->dcache);
     plat_aligned_free(t->cpu);
     free(t);
 }
@@ -2314,6 +2426,12 @@ static void thread_finish(RtThread *t) {
     lock();
     core_put(t);
     acct(t, S_OFF);
+    t->exiting = 1;
+    while (t->ap_in_flight) {
+        t->cv_sleeping = 1;
+        plat_cond_wait(&t->cv, &G);
+        t->cv_sleeping = 0;
+    }
     if (t->hthr) plat_intr_free(t->hthr);   // no waiter interrupts a thread without a core
     t->hthr = NULL;
     t->exited = 1;
@@ -2345,7 +2463,11 @@ static void thread_main(void *p) {
     PlatIntr *self = ap_open_self();
     lock();
     t->hthr = self;
-    while (!t->started) plat_cond_wait(&t->cv, &G);
+    while (!t->started) {
+        t->cv_sleeping = 1;
+        plat_cond_wait(&t->cv, &G);
+        t->cv_sleeping = 0;
+    }
     core_take(t);
     unlock();
     Cpu *c = t->cpu;
@@ -2555,7 +2677,7 @@ int kern_svc(Cpu *c, uint32_t imm) {
         RtThread *t = h_get((uint32_t)x[0], O_THREAD);
         if (t) {
             t->started = 1;
-            plat_cond_signal(&t->cv);
+            if (t->cv_sleeping) plat_cond_signal(&t->cv);
         }
         unlock();
         x[0] = t ? R_OK : R_BAD_HANDLE;
@@ -2623,7 +2745,11 @@ int kern_svc(Cpu *c, uint32_t imm) {
         }
         lock();
         RtThread *t = h_get((uint32_t)x[0], O_THREAD);
-        if (t) t->prio = (int)x[1];
+        if (t) {
+            int old = t->prio;
+            t->prio = (int)x[1];
+            if (t->prio != old && g_core_wait) core_kick();
+        }
         x[0] = t ? R_OK : R_BAD_HANDLE;
         unlock();
         return 1;
@@ -2851,9 +2977,10 @@ int kern_svc(Cpu *c, uint32_t imm) {
             x[0] = R_BAD_STATE;
             return 1;
         }
-        uint64_t start = kern_now_ns();
+        uint64_t start = ns > 0 ? kern_now_ns() : 0;
         uint32_t r;
-        int idx = -1;
+        int idx = -1, blocked = 0;
+        uint64_t t0 = 0;
         lock();
         g_sync_calls++;
         for (;;) {
@@ -2873,6 +3000,10 @@ int kern_svc(Cpu *c, uint32_t imm) {
                 r = R_OK;
                 break;
             }
+            if (ns == 0) {
+                r = R_TIMEOUT;
+                break;
+            }
             int64_t left = ns;
             if (ns > 0) {
                 uint64_t spent = kern_now_ns() - start;
@@ -2883,11 +3014,45 @@ int kern_svc(Cpu *c, uint32_t imm) {
                 left = ns - (int64_t)spent;
             }
             t->wobj = n ? hs[0] | (uint64_t)n << 32 : 0;
+            if (!blocked) {
+                blocked = 1;
+                t0 = g_cw_on ? kern_now_ns() : 0;
+                if (t0 && t->is_main) {
+                    g_cw_epoch++;
+                    g_cw_main_t0 = t0;
+                }
+                RtThread *w = t->ho_cand ? ho_cand_take(t) : NULL;
+                if (!w || !ho_give(t, w, 1)) core_put(t);
+                acct(t, S_SYNC);
+            } else if (t->cur_core >= 0) {
+                // Spurious wake where a waker handed us a core in transit (DKB_SCHED_HANDOFF): release it before
+                // going back to sleep.
+                t->ho_got = 0;
+                core_put(t);
+            }
+            t->waker = 0;
+            t->cw_woke_at = 0;
+            t->nblk++;
             g_sync_blocks++;
-            if (block(t, W_SYNC, left) == R_TIMEOUT) {
+            uint32_t br = block_inner(t, W_SYNC, left, 0);
+            t->ho_transit = 0;
+            if (br == R_TIMEOUT) {
                 r = R_TIMEOUT;
                 break;
             }
+        }
+        if (blocked) {
+            if (t0) {
+                uint64_t now = kern_now_ns();
+                t->cw_blk = 1;
+                if (t->cw_woke_at) {
+                    t->cw_blk = 2;
+                    cw_add(t, CW_WAKE, t->cw_woke_at, now);
+                }
+                t->cw_core0 = now;
+            }
+            core_take(t);
+            if (t0 && t->is_main) cw_main_end(t, t0, kern_now_ns());
         }
         unlock();
         x[0] = r;
@@ -3122,7 +3287,9 @@ void kern_fiber_initialize(Cpu *c) {
     } else if (f->host) {
         plat_fiber_free(f->host);
     }
+    void *f_dcache = f->cpu->dcache ? f->cpu->dcache : rt_dispatch_dcache_alloc();
     memset(f->cpu, 0, sizeof *f->cpu);
+    f->cpu->dcache = f_dcache;
     f->cpu->excl_addr = ~0ull;
     f->addr = addr;
     f->func = c->x[1];
@@ -3149,6 +3316,7 @@ void kern_fiber_finalize(Cpu *c) {
     if (!f) rt_fatal("FinalizeFiber(%#llx): not an initialized fiber", (unsigned long long)addr);
     if (f->running) rt_fatal("FinalizeFiber(%#llx): the fiber is running", (unsigned long long)addr);
     plat_fiber_free(f->host);
+    rt_dispatch_dcache_free(f->cpu->dcache);
     plat_aligned_free(f->cpu);
     free(f);
 }

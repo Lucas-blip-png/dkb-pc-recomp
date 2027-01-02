@@ -128,22 +128,33 @@ static int guard_fail(const char *kind, uint64_t v, uint64_t w) {
 // behind it (#317: 5.2 to 6.5 ms a frame of queries that worked 0.4 to 0.5 ms; 36 and 45 fps on Hilltop, 74 and 71
 // with this map). rt_guard_stats counts the checks (in per-thread batches, so the hit path makes no shared write) and
 // the misses.
-#define GUARD_PAGES 16
+#define GUARD_PAGES 128
 #define GUARD_COUNT_BATCH 1024
-static _Thread_local uint64_t g_good[GUARD_PAGES];
-static _Thread_local unsigned g_good_next, g_checks;
+static _Thread_local struct {
+    unsigned checks;
+    uint64_t good[GUARD_PAGES];
+} g_guard_tl;
 static volatile int64_t g_check_total, g_miss_total;
 static int guard_readable(uint64_t p, uint64_t n) {
-    if (++g_checks == GUARD_COUNT_BATCH) __atomic_add_fetch(&g_check_total, GUARD_COUNT_BATCH, __ATOMIC_RELAXED), g_checks = 0;
+    if (++g_guard_tl.checks == GUARD_COUNT_BATCH)
+        __atomic_add_fetch(&g_check_total, GUARD_COUNT_BATCH, __ATOMIC_RELAXED), g_guard_tl.checks = 0;
     uint64_t first = p >> 12, last = (p + n - 1) >> 12;
+    if (__builtin_expect(first == last, 1)) {
+        uint64_t *slot = &g_guard_tl.good[first & (GUARD_PAGES - 1)];
+        if (__builtin_expect(*slot == first + 1, 1)) return 1;
+        __atomic_add_fetch(&g_miss_total, 1, __ATOMIC_RELAXED);
+        int known = mem_guest_readable(first << 12, 4096);
+        if (!known || (known < 0 && !plat_mem_readable(first << 12, 1))) return 0;
+        *slot = first + 1;
+        return 1;
+    }
     for (uint64_t pg = first; pg <= last; pg++) {
-        int hit = 0;
-        for (int i = 0; i < GUARD_PAGES && !hit; i++) hit = g_good[i] == pg + 1;
-        if (hit) continue;
+        uint64_t *slot = &g_guard_tl.good[pg & (GUARD_PAGES - 1)];
+        if (*slot == pg + 1) continue;
         __atomic_add_fetch(&g_miss_total, 1, __ATOMIC_RELAXED);
         int known = mem_guest_readable(pg << 12, 4096);
         if (!known || (known < 0 && !plat_mem_readable(pg << 12, 1))) return 0;
-        g_good[g_good_next++ % GUARD_PAGES] = pg + 1;
+        *slot = pg + 1;
     }
     return 1;
 }
@@ -174,9 +185,18 @@ int rt_guard_load(uint64_t p) {
 int rt_guard_vcall(uint64_t obj) {
     if (!guard_ok(obj)) return guard_fail("vcall object", obj, 0);
     if (!guard_readable(obj, 0x50)) return guard_fail("vcall object unmapped", obj, 0);   // +0 vtable ... +0x48 (eb8 path)
-    const RtLoaded *m = ldr_count() > 0 ? ldr_module(0) : NULL;
-    if (!m) return 1;
-    uint64_t data = m->base + m->data_off, end = m->base + m->size, text = m->base, text_end = m->base + m->text_end;
+    static uint64_t m_data, m_end, m_text, m_text_end;
+    uint64_t data = __atomic_load_n(&m_data, __ATOMIC_ACQUIRE);
+    uint64_t end, text, text_end;
+    if (__builtin_expect(data != 0, 1)) {
+        end = m_end, text = m_text, text_end = m_text_end;
+    } else {
+        const RtLoaded *m = ldr_count() > 0 ? ldr_module(0) : NULL;
+        if (!m) return 1;
+        data = m->base + m->data_off, end = m->base + m->size, text = m->base, text_end = m->base + m->text_end;
+        m_end = end, m_text = text, m_text_end = text_end;
+        __atomic_store_n(&m_data, data, __ATOMIC_RELEASE);
+    }
     uint64_t vt = *(const volatile uint64_t *)(uintptr_t)obj;
     if (vt < data || vt + 0x18 > end || (vt & 7)) return guard_fail("vcall vtable", obj, vt);   // in main's data
     uint64_t fn = *(const volatile uint64_t *)(uintptr_t)(vt + 0x10);

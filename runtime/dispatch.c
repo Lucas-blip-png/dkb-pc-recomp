@@ -246,15 +246,43 @@ static __attribute__((noinline)) void dispatch_preempt(Cpu *c) {
     __attribute__((musttail)) return rt_dispatch(c);
 }
 
+// Per-Cpu (preferred, zero TLS loads on Windows) or per-thread L1 direct-mapped cache over the sealed read-only
+// dispatch table (avoids cold reads from the 50+ MiB flat D.slot[] array on repeated PLT stubs and virtual calls).
+#define DCACHE_N 512
+typedef struct { uint64_t pc; GuestFn fn; } DispCache;
+static _Thread_local DispCache dcache_tls[DCACHE_N];
+
+void *rt_dispatch_dcache_alloc(void) { return calloc(DCACHE_N, sizeof(DispCache)); }
+void rt_dispatch_dcache_free(void *p) { free(p); }
+
+// Cold fallback when c->dcache is NULL (e.g. stack-allocated Cpu in ipc.c), tail-called so rt_dispatch keeps no stack frame.
+static __attribute__((noinline)) void dispatch_no_dcache(Cpu *c) {
+    uint64_t pc = c->pc;
+    DispCache *dc = &dcache_tls[((pc >> 2) ^ (pc >> 11)) & (DCACHE_N - 1)];
+    if (__builtin_expect(dc->pc == pc, 1)) __attribute__((musttail)) return dc->fn(c);
+    uint64_t i = __builtin_rotateright64(pc - D.lo, 2);
+    uint32_t off = i < D.slots ? D.slot[i] : 0;
+    if (__builtin_expect(!off, 0)) __attribute__((musttail)) return dispatch_slow(c);
+    GuestFn f = (GuestFn)(D.anchor + off);
+    dc->pc = pc, dc->fn = f;
+    __attribute__((musttail)) return f(c);
+}
+
 // Jump to the guest address in c->pc. Always a tail call, so chains of indirect jumps keep the host stack flat. A
 // pending preempt request costs two loads and a branch to check.
 void rt_dispatch(Cpu *c) {
     if (__builtin_expect(c->thread && kern_preempt_pending(c->thread), 0))
         __attribute__((musttail)) return dispatch_preempt(c);
-    uint64_t i = __builtin_rotateright64(c->pc - D.lo, 2);
+    DispCache *tbl = (DispCache *)c->dcache;
+    if (__builtin_expect(!tbl, 0)) __attribute__((musttail)) return dispatch_no_dcache(c);
+    uint64_t pc = c->pc;
+    DispCache *dc = &tbl[((pc >> 2) ^ (pc >> 11)) & (DCACHE_N - 1)];
+    if (__builtin_expect(dc->pc == pc, 1)) __attribute__((musttail)) return dc->fn(c);
+    uint64_t i = __builtin_rotateright64(pc - D.lo, 2);
     uint32_t off = i < D.slots ? D.slot[i] : 0;
     if (__builtin_expect(!off, 0)) __attribute__((musttail)) return dispatch_slow(c);
     GuestFn f = (GuestFn)(D.anchor + off);
+    dc->pc = pc, dc->fn = f;
     __attribute__((musttail)) return f(c);
 }
 

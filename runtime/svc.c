@@ -20,10 +20,12 @@
 #define PROGRAM_ID RT_APPLICATION_ID
 
 static uint64_t g_svcs;
+static _Thread_local uint64_t tls_svcs;
 void (*volatile svc_test_exit_hook)(unsigned code);
 
 RtStats rt_stats(void) {
-    return (RtStats){__atomic_load_n(&g_svcs, __ATOMIC_RELAXED), kern_threads_created(), hostfn_calls()};
+    return (RtStats){__atomic_load_n(&g_svcs, __ATOMIC_RELAXED) + (tls_svcs & 4095u), kern_threads_created(),
+                     hostfn_calls()};
 }
 
 static int readable(uint64_t a, uint64_t n) { return plat_mem_readable(a, n); }
@@ -162,7 +164,7 @@ void rt_svc(Cpu *c, uint32_t imm, uint64_t pc) {
     kern_checkpoint();
     int tm = svc_slow_on();
     uint64_t t0 = tm ? kern_now_ns() : 0;
-    if (__builtin_expect(!kern_host_track || !c->thread, 1)) {
+    if (__builtin_expect(!kern_host_track || !c->thread, 0)) {
         svc_body(c, imm, pc);
         if (__atomic_load_n(&kern_sched_handoff, __ATOMIC_RELAXED)) kern_svc_return();
         if (tm) svc_slow_note(imm, pc, t0);
@@ -180,7 +182,7 @@ void rt_svc(Cpu *c, uint32_t imm, uint64_t pc) {
 }
 
 static void svc_body(Cpu *c, uint32_t imm, uint64_t pc) {
-    __atomic_fetch_add(&g_svcs, 1, __ATOMIC_RELAXED);
+    if ((++tls_svcs & 4095u) == 0) __atomic_fetch_add(&g_svcs, 4096, __ATOMIC_RELAXED);
     if (rt_trace & RT_TRACE_SVC) {
         char at[160];
         rt_log("svc %#x at %s x0=%#llx x1=%#llx x2=%#llx x3=%#llx", imm, ldr_describe(pc, at, sizeof at),

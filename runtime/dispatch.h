@@ -34,6 +34,8 @@ void rt_register_host(uint64_t addr, GuestFn fn);
 // rt_dispatch_set_hostfn, then toggle only the active count with rt_dispatch_set_hostfn_slots (0 disables).
 void rt_dispatch_set_hostfn(GuestFn entry, uint64_t slots);
 void rt_dispatch_set_hostfn_slots(uint64_t slots);
+void *rt_dispatch_dcache_alloc(void);
+void rt_dispatch_dcache_free(void *dcache);
 
 // Build the table from the modules (kept by pointer; they must outlive the process). Call it once, before any guest
 // thread starts: thread creation publishes the table to the threads. Fatal on a malformed table:
