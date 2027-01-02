@@ -76,7 +76,7 @@ int rt_knob(const char *name, const char *def) { (void)name; (void)def; return 1
 int rt_ab(void) { return 1; }
 
 // Mock write-watch backing for mem_written_pages (used by ww_stamp and mem_decommit_cb).
-#define MOCK_WW_MAX 4096
+#define MOCK_WW_MAX 16384
 static uint64_t mock_ww_pages[MOCK_WW_MAX];
 static uint64_t mock_ww_n;
 static int mock_ww_untracked;
@@ -255,11 +255,19 @@ static void test_cpu_written_and_decommit(void) {
     plat_mutex_lock(&gen_lock);
     CHECK(ww_stamp(staged.lo, staged.lo + staged.size, ++gen_now, 0) == 1);
     plat_mutex_unlock(&gen_lock);
-    CHECK(mock_ww_calls == 2); // 1024 + 78
+    uint64_t ww_cap = sizeof gen_pages / sizeof gen_pages[0];
+    CHECK(mock_ww_calls == (1102 + ww_cap - 1) / ww_cap);
     CHECK(cpu_written_bit(staged.lo + 0x0));
     CHECK(cpu_written_bit(staged.lo + 0x2000));
     CHECK(!cpu_written_bit(staged.lo + 0x3000)); // GPU-only stays clear
     for (uint64_t k = 0; k < 1100; k++) CHECK(cpu_written_bit(staged.lo + 0x40000 + k * 0x1000));
+    // Multi-batch ww_stamp exceeding gen_pages capacity.
+    mock_ww_reset();
+    for (uint64_t k = 0; k < ww_cap + 64; k++) mock_ww_add(0x110000000ull + k * 0x1000);
+    plat_mutex_lock(&gen_lock);
+    CHECK(ww_stamp(0x110000000ull, 0x110000000ull + (ww_cap + 64) * 0x1000, ++gen_now, 0) == 1);
+    plat_mutex_unlock(&gen_lock);
+    CHECK(mock_ww_calls == 2);
 
     // 4. cpu_written_mark_range (used by staged_wb_done, staged_fetch, own_settle_failed) and vk_guest_written.
     cpu_written_mark_range(staged.lo + 0x20100, 0x2f01); // spans pages 0x20000, 0x21000, 0x22000, 0x23000

@@ -589,10 +589,16 @@ static void completion_main(void *arg) {
             if (reached > issued) reached = issued;
         }
         while (qn && queue[qhead].fence <= reached) {
-            Pending p = queue[qhead++];
-            qn--;
+            Pending batch[32];
+            int nb = 0;
+            uint64_t f0 = queue[qhead].fence;
+            while (nb < 32 && qn && queue[qhead].fence == f0) {
+                batch[nb++] = queue[qhead++];
+                qn--;
+            }
+            if (!qn) qhead = 0;
             plat_mutex_unlock(&st_lock);
-            p.fn(p.arg);
+            for (int i = 0; i < nb; i++) batch[i].fn(batch[i].arg);
             plat_mutex_lock(&st_lock);
         }
         if (reached > done) {

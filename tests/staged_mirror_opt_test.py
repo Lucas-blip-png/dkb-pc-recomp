@@ -68,6 +68,7 @@ def main():
         statement(src, 'static uint64_t gen_pages'),
         line(src, '#define REG_SHIFT '),
         statement(src, 'static uint32_t reg_max'),
+        statement(src, 'static uint8_t reg_refuse_strikes'),
         statement(src, 'static uint32_t *own_chunk'),
         line(src, '#define CPU_WRITTEN_WORDS '),
         statement(src, 'static uint64_t *cpu_written_chunk'),
@@ -86,7 +87,6 @@ def main():
         definition(src, 'static int ww_stamp('),
         definition(src, 'static uint32_t *gen_slot('),
         definition(src, 'static void stamp_page('),
-        definition(src, 'static void stamp_page_gpu_only('),
         definition(src, 'static void stamp_range('),
         definition(src, 'void vk_guest_written('),
         definition(src, 'void vk_gpu_written_into('),
@@ -98,6 +98,7 @@ def main():
         line(src, '#define ST_OBUF '),
         statement(src, 'static StRange *st_obuf'),
         statement(src, 'static int st_obuf_cap'),
+        definition(src, 'static inline int cr_range_any('),
         definition(src, 'static void staged_split_own('),
     ])
 

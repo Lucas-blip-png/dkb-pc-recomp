@@ -265,7 +265,8 @@ static int freeze_locked(uint64_t r, int *why) {
     uint64_t a = r << FRZ_SHIFT, end = a + FRZ_SIZE, run[256][2];
     int n = 0;
     int held = prb_held(a, FRZ_SIZE);
-    if (held == 2 || (held == 1 && !frz_lazy)) return *why = FRZ_NO_GUARD, 0;
+    if (held == 2 || (held && !frz_lazy)) return *why = FRZ_NO_GUARD, 0;
+    if (held == 3) return *why = FRZ_NO_STATE, 0;
     for (uint64_t x = a, y; x < end; x = y) {
         int st = plat_mem_state(x, end, &y);
         if (st == PLAT_PROT_RW) {
@@ -375,19 +376,25 @@ static uint32_t *prb_slot(uint64_t a) {
 }
 
 // Whether a page of [a, a+n) (inside one chunk of states) is guarded or claimed (freeze_locked).
-// Returns: 0 none, 1 only settled PRB_OWN pages, 2 a claimed (PRB_BUSY) or read-probe (PRB_ON) page.
+// Returns: 0 none, 1 only settled PRB_OWN pages (<= 32 non-OWN runs), 2 a claimed (PRB_BUSY) or read-probe (PRB_ON)
+// page, 3 settled PRB_OWN pages fragmenting the region into > 32 non-OWN runs (freeze_locked caps RW runs at 32).
 static int prb_held(uint64_t a, uint64_t n) {
     if (a >= RT_ADDRESS_LIMIT) return 0;
     const uint32_t *c = __atomic_load_n(&prb[a >> PRB_CHUNK_SHIFT], __ATOMIC_ACQUIRE);
     if (!c) return 0;
-    int own = 0;
-    for (uint64_t p = a; p < a + n; p += PAGE) {
-        uint32_t v = __atomic_load_n(&c[(p >> 12) & (PRB_PER_CHUNK - 1)], __ATOMIC_ACQUIRE);
-        if (!v) continue;
+    int own = 0, runs = 0, in_zero = 0;
+    uint64_t base = (a >> 12) & (PRB_PER_CHUNK - 1), count = n >> 12;
+    for (uint64_t i = 0; i < count; i++) {
+        uint32_t v = __atomic_load_n(&c[base + i], __ATOMIC_ACQUIRE);
+        if (!v) {
+            if (!in_zero) runs++, in_zero = 1;
+            continue;
+        }
         if (v != PRB_OWN) return 2;
         own = 1;
+        in_zero = 0;
     }
-    return own;
+    return !own ? 0 : runs > 32 ? 3 : 1;
 }
 
 // Whether every page of [a, b) (inside one chunk of states) is a settled GPU-owned page (PRB_OWN).
@@ -636,6 +643,38 @@ void mem_probe_copy(void *dst, uint64_t src, uint64_t n) {
     }
 }
 
+// Copies n slices (offs[k]..offs[k]+lens[k] within the 4 KiB page `page`) consecutively into dst, opening and
+// re-protecting a guarded page once for the entire batch instead of once per slice (vk_memory.c staged_upload).
+void mem_probe_copy_page(uint64_t page, void *dst, const uint32_t *offs, const uint32_t *lens, int n) {
+    uint8_t *d = dst;
+    uint32_t *s = prb_slot(page);
+    if (!s || !__atomic_load_n(s, __ATOMIC_ACQUIRE)) {
+        for (int k = 0; k < n; k++) {
+            memcpy(d, (const void *)(uintptr_t)(page + offs[k]), lens[k]);
+            d += lens[k];
+        }
+        return;
+    }
+    uint32_t v = prb_claim(s);
+    int g = (v & PRB_ON) || v == PRB_OWN;
+    if (g) {
+        frz_lock_take();
+        plat_mem_protect(page, PAGE, PLAT_PROT_READ);
+        plat_mutex_unlock(&frz_lock);
+        prb_add(&prb_acc[0].own_reads, 1);
+    }
+    for (int k = 0; k < n; k++) {
+        memcpy(d, (const void *)(uintptr_t)(page + offs[k]), lens[k]);
+        d += lens[k];
+    }
+    if (g) {
+        frz_lock_take();
+        plat_mem_protect(page, PAGE, PLAT_PROT_NONE);
+        plat_mutex_unlock(&frz_lock);
+    }
+    __atomic_store_n(s, v, __ATOMIC_RELEASE);
+}
+
 // ---- GPU-owned pages (vk_memory.c staged mirror, DKB_STAGED_WB=fault)
 // The same page states and fault path as the read probe: an owned page is PAGE_NOACCESS, and its first access (or a
 // kernel-path release) calls the hook with the page made read-write and its state PRB_BUSY; the hook copies the
@@ -732,17 +771,51 @@ int mem_guard_own_range(uint64_t a, uint64_t n, int *failed) {
 int mem_guard_drop(uint64_t a, uint64_t n, int *claimed) {
     int opened = 0;
     *claimed = 0;
-    for (uint64_t p = a & ~(PAGE - 1); p < a + n; p += PAGE) {
-        uint32_t *s = prb_slot(p), v = PRB_OWN;
-        if (!s || !__atomic_compare_exchange_n(s, &v, PRB_BUSY, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-            if (v == PRB_BUSY) ++*claimed;
+    if (!n || a >= RT_ADDRESS_LIMIT) return 0;
+    uint64_t end = n > RT_ADDRESS_LIMIT - a ? RT_ADDRESS_LIMIT : a + n;
+    uint64_t r0 = 0, r1 = 0;   // contiguous run of claimed PRB_OWN pages inside a single 2 MiB region
+    for (uint64_t p = a & ~(PAGE - 1);; p += PAGE) {
+        int got = 0;
+        if (p < end) {
+            uint64_t ci = p >> PRB_CHUNK_SHIFT;
+            uint32_t *c = __atomic_load_n(&prb[ci], __ATOMIC_ACQUIRE);
+            if (!c) {
+                if (r1 > r0) {
+                    frz_lock_take();
+                    plat_mem_protect(r0, r1 - r0, frz[r0 >> FRZ_SHIFT] ? PLAT_PROT_READ : PLAT_PROT_RW);
+                    plat_mutex_unlock(&frz_lock);
+                    uint32_t *rc = __atomic_load_n(&prb[r0 >> PRB_CHUNK_SHIFT], __ATOMIC_ACQUIRE);
+                    for (uint64_t q = r0; q < r1; q += PAGE)
+                        __atomic_store_n(&rc[(q >> 12) & (PRB_PER_CHUNK - 1)], 0, __ATOMIC_RELEASE);
+                    opened += (int)((r1 - r0) / PAGE);
+                    r0 = r1 = 0;
+                }
+                uint64_t next = (ci + 1) << PRB_CHUNK_SHIFT;
+                if (next >= end) return opened;
+                p = next - PAGE;
+                continue;
+            }
+            uint32_t *s = &c[(p >> 12) & (PRB_PER_CHUNK - 1)], v = PRB_OWN;
+            if (__atomic_compare_exchange_n(s, &v, PRB_BUSY, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) got = 1;
+            else if (v == PRB_BUSY) ++*claimed;
+        }
+        if (got && r1 == p && (p >> FRZ_SHIFT) == (r0 >> FRZ_SHIFT)) {
+            r1 += PAGE;
             continue;
         }
-        prb_unprotect(p);
-        __atomic_store_n(s, 0, __ATOMIC_RELEASE);
-        opened++;
+        if (r1 > r0) {
+            frz_lock_take();
+            plat_mem_protect(r0, r1 - r0, frz[r0 >> FRZ_SHIFT] ? PLAT_PROT_READ : PLAT_PROT_RW);
+            plat_mutex_unlock(&frz_lock);
+            uint32_t *rc = __atomic_load_n(&prb[r0 >> PRB_CHUNK_SHIFT], __ATOMIC_ACQUIRE);
+            for (uint64_t q = r0; q < r1; q += PAGE)
+                __atomic_store_n(&rc[(q >> 12) & (PRB_PER_CHUNK - 1)], 0, __ATOMIC_RELEASE);
+            opened += (int)((r1 - r0) / PAGE);
+            r0 = r1 = 0;
+        }
+        if (p >= end) return opened;
+        if (got) r0 = p, r1 = p + PAGE;
     }
-    return opened;
 }
 
 // One line of counts since the last (final: the totals instead), then the first PRB_LOG faults and kernel-path
